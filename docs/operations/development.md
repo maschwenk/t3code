@@ -339,9 +339,10 @@ Quitting the app ends every agent turn and terminal inside it, so when the app i
 install step moves to a detached process and the command returns. That process waits until no
 agent turn is working, or 15 minutes at most, then quits, replaces, and relaunches the app; turns
 waiting on an answer or approval don't hold it up. `--grace` sets that limit (`--grace 45`,
-`--grace 90s`, `--grace forever`), and `--now` skips the wait. Turns the quit cuts short are
-continued by the app after it relaunches, as with any restart when **Continue threads after
-restarts** is on (the default). The installer records them in
+`--grace 90s`, `--grace forever`), and `--now` skips the wait. If the app refuses the quit
+request, the installer sends it SIGTERM, which runs the same clean shutdown. Turns the quit cuts
+short are continued by the app after it relaunches, as with any restart when **Continue threads
+after restarts** is on (the default). The installer records them in
 `release/fork/restart-<time>.json` before quitting, then checks that each was continued and shows
 a notification with the result. A turn the app did not continue (the thread is snoozed, settled
 or archived, or its project turned continuing off) is listed with a `t3 thread send` command to
