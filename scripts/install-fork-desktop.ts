@@ -529,6 +529,48 @@ function installInBackground() {
   console.log(`[fork-install] Log: ${installLog}. Cancel: kill ${child.pid}.`);
 }
 
+function waitForAppExit(ms: number): boolean {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline && appIsRunning()) {
+    NodeChildProcess.spawnSync("sleep", ["0.5"]);
+  }
+  return !appIsRunning();
+}
+
+/**
+ * An app that has run for days has refused AppleScript's quit (-128) without starting its
+ * shutdown. SIGTERM runs the same clean shutdown, and a second one after its 10-second stall
+ * threshold exits. Only the main process gets it; the shutdown stops the app's children.
+ */
+function quitRunningApp() {
+  console.log(`[fork-install] Quitting the running ${PRODUCT_NAME}`);
+  const asked = NodeChildProcess.spawnSync(
+    "osascript",
+    [
+      "-e",
+      `if application id "${BUNDLE_ID}" is running then tell application id "${BUNDLE_ID}" to quit`,
+    ],
+    { cwd: repoRoot, stdio: "inherit" },
+  );
+  if (asked.status !== 0) {
+    console.log(`[fork-install] ${PRODUCT_NAME} refused the quit request`);
+  }
+  if (waitForAppExit(asked.status === 0 ? 15_000 : 0)) return;
+  const mainCommand = `${INSTALLED_APP}/Contents/MacOS/${PRODUCT_NAME}`;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const main = appBinaryProcesses().find((candidate) => candidate.command === mainCommand);
+    if (!main) break;
+    console.log(`[fork-install] Sending SIGTERM to ${PRODUCT_NAME} (pid ${main.pid})`);
+    try {
+      process.kill(main.pid, "SIGTERM");
+    } catch {
+      // It already exited.
+    }
+    if (waitForAppExit(15_000)) return;
+  }
+  throw new Error(`${PRODUCT_NAME} did not quit; leaving the installed app in place.`);
+}
+
 function installBuiltApp(builtApp: string) {
   const identity = resolveSigningIdentity();
   if (identity) {
@@ -541,18 +583,7 @@ function installBuiltApp(builtApp: string) {
   let restart: RestartRecord | null = null;
   if (NodeFS.existsSync(INSTALLED_APP)) {
     if (appIsRunning()) restart = recordRestart();
-    console.log(`[fork-install] Quitting the running ${PRODUCT_NAME}`);
-    run("osascript", [
-      "-e",
-      `if application id "${BUNDLE_ID}" is running then tell application id "${BUNDLE_ID}" to quit`,
-    ]);
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline && appIsRunning()) {
-      NodeChildProcess.spawnSync("sleep", ["0.5"]);
-    }
-    if (appIsRunning()) {
-      throw new Error(`${PRODUCT_NAME} did not quit; leaving the installed app in place.`);
-    }
+    quitRunningApp();
     stopToolDaemons();
     NodeFS.rmSync(INSTALLED_APP, { recursive: true, force: true });
   }
