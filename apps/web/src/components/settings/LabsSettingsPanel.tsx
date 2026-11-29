@@ -250,7 +250,7 @@ function FastWorktreeCheckoutRow() {
       serverScoped
       {...searchableSetting("worktree-fast-checkout")}
       settingKeys={["fastWorktreeCheckout"]}
-      description="On a Mac, new worktrees clone a checkout cached in the T3 home folder, so they open faster and use almost no disk until files change. Falls back to a normal checkout. Turning it off deletes the cache."
+      description="On a Mac, new worktrees clone a checkout T3 caches per repository, so they open faster and add almost no disk beyond the cache. Falls back to a normal checkout. Turning it off deletes the cache."
       control={
         <ScopedSwitch
           settingKeys={["fastWorktreeCheckout"]}

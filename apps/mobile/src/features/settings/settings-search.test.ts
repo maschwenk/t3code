@@ -64,6 +64,16 @@ describe("filterSettingsSections", () => {
     expect(visible(query)).toEqual(expected);
   });
 
+  it.each(["disk space", "storage"])("finds fast worktree checkout by %s", (query) => {
+    const sections = [
+      { title: "Labs", rows: [{ id: "SettingsLabs", label: "Labs" }] },
+      { title: "About", rows: [{ id: "SettingsAbout", label: "About" }] },
+    ];
+    expect(filterSettingsSections(sections, query).map((section) => section.title)).toContain(
+      "Labs",
+    );
+  });
+
   it("drops sections that start empty", () => {
     expect(filterSettingsSections([{ rows: [] }, ...SECTIONS], "").length).toBe(SECTIONS.length);
   });
