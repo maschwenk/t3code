@@ -367,6 +367,10 @@
       "types": "./src/state/promptSuggestion.ts",
       "default": "./src/state/promptSuggestion.ts"
     },
+    "./state/next-steps": {
+      "types": "./src/state/nextSteps.ts",
+      "default": "./src/state/nextSteps.ts"
+    },
     "./state/thread-activity-announcement": {
       "types": "./src/state/threadActivityAnnouncement.ts",
       "default": "./src/state/threadActivityAnnouncement.ts"
