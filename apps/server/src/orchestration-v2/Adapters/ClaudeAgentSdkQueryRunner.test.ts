@@ -17,6 +17,8 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import { ChildProcessSpawner } from "effect/process";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -661,6 +663,59 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* Effect.promise(() => leftoverStopped);
     }),
   );
+
+  // `ps -A` lists every process on the machine, so its cost must not grow with open sessions.
+  it.effect("open sessions share one process scan per poll", () => {
+    let scans = 0;
+    const emptyProcessTable = ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(1),
+      exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+      isRunning: Effect.succeed(false),
+      kill: () => Effect.void,
+      unref: Effect.succeed(Effect.void),
+      stdin: Sink.drain,
+      stdout: Stream.empty,
+      stderr: Stream.empty,
+      all: Stream.empty,
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+    });
+    const countingScans = Layer.effect(
+      ChildProcessSpawner.ChildProcessSpawner,
+      Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+        ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || command.command !== "ps") {
+            return spawner.spawn(command);
+          }
+          scans++;
+          return Effect.succeed(emptyProcessTable);
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const cli = fakeClaudeCli("cat > /dev/null");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true })),
+      );
+      const sessions = yield* Effect.forEach([1, 2, 3], () => openFakeCli(cli));
+      yield* TestClock.adjust("3 seconds");
+
+      // One scan when the sessions open, then one per second for all three.
+      assert.strictEqual(scans, 4);
+      yield* Effect.forEach(sessions, (session) => session.close, { discard: true });
+    }).pipe(
+      Effect.provide(
+        layerQueryRunner.pipe(
+          Layer.provide(PortScanner.layerTest),
+          Layer.provide(
+            Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+          ),
+          Layer.provide(countingScans),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  });
 
   // Live clock: the job is found by polling while the CLI runs, and the CLI exits on its own.
   it.live("stops a job the CLI started in its own process group when the CLI exits", () =>

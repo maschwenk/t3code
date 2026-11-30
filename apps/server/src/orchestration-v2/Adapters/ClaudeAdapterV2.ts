@@ -1426,6 +1426,12 @@ export const layerQueryRunner: Layer.Layer<
         Effect.map((result) => (result.code === 0 ? parseClaudeProcessTable(result.stdout) : [])),
         Effect.orElseSucceed(() => []),
       );
+    // `ps -A` lists every process on the machine, so open sessions share one scan per poll
+    // instead of each running its own.
+    const polledProcessTable = yield* Effect.cachedWithTTL(
+      readProcessTable,
+      CLAUDE_DESCENDANT_POLL,
+    );
     // Without an agent scope, a job that left the CLI's group escapes the group kill and is
     // re-parented once the CLI exits. So the CLI's tree is recorded while it runs, and what is
     // still the same process (pid and start time) is stopped after it exits.
@@ -1435,8 +1441,9 @@ export const layerQueryRunner: Layer.Layer<
       // After exit the CLI's pid may belong to an unrelated process, so only tracked jobs are roots.
       const refresh = Effect.fn("ClaudeAgentSdkQueryRunner.trackDescendants")(function* (
         cliRunning: boolean,
+        processTable: Effect.Effect<ReadonlyArray<ClaudeProcessRow>>,
       ) {
-        const rows = yield* readProcessTable;
+        const rows = yield* processTable;
         const running = new Set(rows.map(identity));
         const roots = [
           ...(cliRunning ? [cliPid] : []),
@@ -1445,14 +1452,20 @@ export const layerQueryRunner: Layer.Layer<
         for (const row of claudeDescendants(rows, roots)) tracked.set(identity(row), row);
         return running;
       });
-      const stop = refresh(false).pipe(
+      // Close and stop read a fresh table: a shared one can predate the CLI's newest jobs, and
+      // the kill must see what is running now.
+      const stop = refresh(false, readProcessTable).pipe(
         Effect.map((running) => {
           for (const row of tracked.values()) {
             if (running.has(identity(row))) killClaudeDescendant(row);
           }
         }),
       );
-      return { refresh: refresh(true).pipe(Effect.asVoid), stop };
+      return {
+        poll: refresh(true, polledProcessTable).pipe(Effect.asVoid),
+        refresh: refresh(true, readProcessTable).pipe(Effect.asVoid),
+        stop,
+      };
     };
 
     // The open span below is the tracing boundary for both attempts.
@@ -1559,7 +1572,7 @@ export const layerQueryRunner: Layer.Layer<
             if (unit === undefined && child.pid !== undefined) {
               const tracker = trackDescendants(child.pid);
               const polling = runFork(
-                tracker.refresh.pipe(Effect.repeat(Schedule.spaced(CLAUDE_DESCENDANT_POLL))),
+                tracker.poll.pipe(Effect.repeat(Schedule.spaced(CLAUDE_DESCENDANT_POLL))),
               );
               child.once("exit", () =>
                 runFork(Fiber.interrupt(polling).pipe(Effect.andThen(tracker.stop))),
