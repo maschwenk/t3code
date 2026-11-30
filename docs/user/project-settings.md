@@ -245,6 +245,14 @@ the T3 home directory. A new worktree is cloned from one of them with APFS copy-
 about twice as fast as writing every file and makes the first `git status` in it fast as well.
 Turning it off deletes the cache.
 
+A cloned worktree shares disk blocks with the cache until its files change, so it adds almost no
+disk for tracked files; dependencies and build output such as `node_modules` take space as usual.
+The cache itself is a full checkout, and T3 keeps up to three per repository. A repository's
+checkouts are deleted once its cache has gone unused for 30 days, the next time another repository's
+cache is filled. With one full checkout for the cache and one for the first worktree, the setting
+breaks even at a repository's second worktree and saves disk from the third. On a 119,000-file
+repository a normal checkout added 1.18 GiB and a cloned one almost nothing.
+
 The first worktree of a repository uses Git's normal checkout and fills the cache. It needs Git 2.42
 or newer. Git's normal checkout is also used for worktrees on a different drive from the T3 home
 directory, sparse checkouts, repositories whose attributes use filters such as Git LFS, and

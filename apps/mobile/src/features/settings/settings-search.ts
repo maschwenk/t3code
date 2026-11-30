@@ -116,6 +116,8 @@ const SETTINGS_SEARCH_TERMS = {
     "link machine",
     "fast worktree checkout",
     "clone cache",
+    "worktree disk space",
+    "worktree storage",
     "suggest next prompt",
     "autocomplete",
   ],

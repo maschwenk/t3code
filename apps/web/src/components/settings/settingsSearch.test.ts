@@ -178,6 +178,23 @@ describe("searchSettings", () => {
     );
   });
 
+  it("finds fast worktree checkout by its disk words on a Mac host", () => {
+    const items = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+      hasFastWorktreeCheckoutEnvironment: true,
+    });
+    for (const query of ["disk space", "storage"]) {
+      expect(searchSettings(query, items).map((item) => item.id)).toContain(
+        "worktree-fast-checkout",
+      );
+    }
+  });
+
   it("finds the Welcome page only where a primary computer can open it", () => {
     const availability = {
       hasCloudPublicConfig: true,
