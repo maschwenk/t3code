@@ -20,6 +20,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { environmentSession, sessionHasScope } from "../../state/session";
 import { isDirectPushBuild } from "./capabilities";
+import { quickReplyConnectionsAtom, saveQuickReplyRoutes } from "./quickReplyRoutes";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
 
 export type DirectPushComputerStatus =
@@ -229,6 +230,12 @@ export function installDirectPushRegistration(): () => void {
     () => void syncDirectPushRegistrations(),
     { immediate: true },
   );
+  // Notification buttons answer from native code, which reads each computer's route from here.
+  const unsubscribeRoutes = appAtomRegistry.subscribe(
+    quickReplyConnectionsAtom,
+    saveQuickReplyRoutes,
+    { immediate: true },
+  );
   const tokenSubscription = Notifications.addPushTokenListener((event) => {
     const token = pushTokenValue(event);
     if (token === undefined || token === knownPushToken) return;
@@ -241,6 +248,7 @@ export function installDirectPushRegistration(): () => void {
   });
   return () => {
     unsubscribe();
+    unsubscribeRoutes();
     tokenSubscription.remove();
     appStateSubscription.remove();
   };
