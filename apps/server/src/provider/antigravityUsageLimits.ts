@@ -1,5 +1,4 @@
 import type { AntigravitySettings, ServerProviderUsageWindow } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -8,40 +7,23 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientRequest } from "effect/http";
 
 import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
+import { isProcessAlive } from "../serverRuntimeState.ts";
 
 export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
   return `antigravity/hub/2.24.0 (aidev_client; os_type=${platform}; arch=${architecture}; cl=963137146)`;
 }
 
-const DAILY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
-const PROD_ENDPOINT = "https://cloudcode-pa.googleapis.com";
-// The ACP runtime meters consumer tiers on the daily host and GCP-terms tiers on prod.
-// The sign-in method stands in for the tier.
-const ENDPOINTS = {
-  "oauth-personal": [DAILY_ENDPOINT, PROD_ENDPOINT],
-  "oauth-business": [PROD_ENDPOINT, DAILY_ENDPOINT],
-};
 const SUMMARY_WINDOW_MINS = new Map([
   ["5h", 5 * 60],
   ["weekly", 7 * 24 * 60],
 ]);
-const MANUAL_REDIRECT: RequestInit = { redirect: "manual" };
-const TokenFile = Schema.Struct({
-  client_id: Schema.NonEmptyString,
-  client_secret: Schema.NonEmptyString,
-  refresh_token: Schema.NonEmptyString,
-  project_id: Schema.optional(Schema.String),
-});
-const TokenResponse = Schema.Struct({
-  access_token: Schema.NonEmptyString,
-  expires_in: Schema.Number.check(Schema.isGreaterThan(0)),
-});
 const UserInfo = Schema.Struct({ id: Schema.NonEmptyString });
 const Quota = Schema.Struct({
   remainingFraction: Schema.optional(Schema.Number),
@@ -66,22 +48,11 @@ const Summary = Schema.Struct({
   ),
   buckets: Schema.optional(Schema.Array(Bucket)),
 });
-const Models = Schema.Struct({
-  models: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      modelProvider: Schema.optional(Schema.String),
-      quotaInfo: Schema.optional(Quota),
-      weeklyQuotaInfo: Schema.optional(Quota),
-    }),
-  ),
-});
+const LocalSummary = Schema.Struct({ response: Summary });
 
-const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(TokenFile));
-const decodeTokenResponse = Schema.decodeUnknownEffect(TokenResponse);
 const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
 const decodeSummary = Schema.decodeUnknownEffect(Summary);
-const decodeModels = Schema.decodeUnknownEffect(Models);
+const decodeLocalSummary = Schema.decodeUnknownEffect(LocalSummary);
 
 function iso(value: string | undefined): string | undefined {
   const parsed = value ? DateTime.make(value) : Option.none();
@@ -174,188 +145,120 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
   return [...windows.values()];
 }
 
-/** Older accounts expose model quotas without a window length. Do not invent a reset cadence. */
-function modelWindows(models: typeof Models.Type) {
-  const windows = new Map<string, ServerProviderUsageWindow>();
-  for (const [modelId, model] of Object.entries(models.models)) {
-    const family =
-      model.modelProvider === "MODEL_PROVIDER_GOOGLE" || modelId.startsWith("gemini-")
-        ? "Gemini"
-        : model.modelProvider === "MODEL_PROVIDER_ANTHROPIC" || modelId.startsWith("claude-")
-          ? "Claude"
-          : model.modelProvider === "MODEL_PROVIDER_OPENAI" || modelId.startsWith("gpt-")
-            ? "GPT"
-            : undefined;
-    if (!family) continue;
-    for (const [suffix, quota] of [
-      ["quota", model.quotaInfo],
-      ["weekly", model.weeklyQuotaInfo],
-    ] as const) {
-      if (!quota) continue;
-      const window = quotaWindow(
-        `${family.toLowerCase()}-${suffix}`,
-        `${family} · ${suffix === "weekly" ? "Weekly" : "Reported quota"}`,
-        quota,
-        suffix === "weekly" ? "weekly" : "other",
-        suffix === "weekly" ? 7 * 24 * 60 : undefined,
-      );
-      if (!window) continue;
-      const previous = windows.get(window.id);
-      if (!previous || window.usedPercent > previous.usedPercent) windows.set(window.id, window);
-    }
-  }
-  return [...windows.values()];
-}
+const SESSION_LOG = /^acp-server-\d{8}_\d{6}-(\d+)\.log$/;
+const LANGUAGE_SERVER_HTTP_PORT = /Language server listening on random port at (\d+) for HTTP$/m;
+const SIGNED_IN_EMAIL = /applyAuthResult: email=([^,\s]+)/;
+// Both lines sit in the first ~10 KB of a session log.
+const LOG_HEAD_BYTES = 64 * 1024;
+const MAX_SESSIONS = 4;
+const QUOTA_SUMMARY_PATH = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
 
+/**
+ * Reads limits from the language server inside a running Antigravity session, which fetches them
+ * from Google itself. T3 never calls Google's internal APIs: Google has said that can flag the
+ * account. Without a running session there is nothing to ask, so the last reading stays.
+ */
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
+  readonly isProcessAlive?: (pid: number) => boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
   const crypto = yield* Digest.Digest;
-  const platform = yield* HostProcess.Platform;
-  const architecture = yield* HostProcess.Architecture;
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "acp_token.json");
-  let cached:
-    | { fingerprint: string; account: string; accessToken: string; expiresAt: number }
-    | undefined;
-  let generation = 0;
+  const isAlive = input.isProcessAlive ?? isProcessAlive;
+  const logDirectory = path.join(input.profileDirectory, "antigravity-acp", "log");
+  let hasReading = false;
 
-  const request = (request: HttpClientRequest.HttpClientRequest) =>
-    client.execute(request).pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, MANUAL_REDIRECT),
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.json),
-      Effect.timeout("10 seconds"),
+  const readLogHead = (file: string) =>
+    Stream.runCollect(fs.stream(file, { bytesToRead: LOG_HEAD_BYTES })).pipe(
+      Effect.map((chunks) => {
+        const decoder = new TextDecoder();
+        return chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join("");
+      }),
     );
+
+  /** Each session log names its process; only a live one still serves the port it logged. */
+  const liveSessions = Effect.gen(function* () {
+    const names = yield* fs.readDirectory(logDirectory).pipe(Effect.orElseSucceed(() => []));
+    const sessions: Array<{ readonly port: number; readonly email: string | undefined }> = [];
+    for (const name of names.toSorted().toReversed()) {
+      if (sessions.length === MAX_SESSIONS) break;
+      const pid = Number(name.match(SESSION_LOG)?.[1]);
+      if (!Number.isInteger(pid) || !isAlive(pid)) continue;
+      const head = yield* readLogHead(path.join(logDirectory, name)).pipe(
+        Effect.orElseSucceed(() => ""),
+      );
+      const port = Number(head.match(LANGUAGE_SERVER_HTTP_PORT)?.[1]);
+      if (!Number.isInteger(port) || port <= 0 || port > 65_535) continue;
+      sessions.push({ port, email: head.match(SIGNED_IN_EMAIL)?.[1]?.toLowerCase() });
+    }
+    return sessions;
+  });
+
+  const readSession = Effect.fn("AntigravityUsageProbe.readSession")(function* (port: number) {
+    const requestedAt = yield* Clock.currentTimeMillis;
+    const response = yield* client
+      .execute(
+        HttpClientRequest.post(`http://localhost:${port}${QUOTA_SUMMARY_PATH}`).pipe(
+          HttpClientRequest.bodyJsonUnsafe({}),
+        ),
+      )
+      .pipe(
+        Effect.flatMap((response) => response.json),
+        Effect.timeout("10 seconds"),
+      );
+    return summaryWindows((yield* decodeLocalSummary(response)).response, requestedAt);
+  });
+
+  const noSession = (checkedAt: string) =>
+    // A failed probe keeps the last reading; before one, say nothing rather than warn.
+    hasReading
+      ? makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: "Antigravity limits refresh while an Antigravity session is running.",
+        })
+      : makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: "Antigravity limits appear once an Antigravity session runs.",
+        });
+
   const read = Effect.gen(function* () {
-    const startedGeneration = generation;
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    if (!(yield* fs.exists(tokenPath))) {
-      cached = undefined;
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: "Sign in with Google to see Antigravity limits.",
-      });
+    for (const session of yield* liveSessions) {
+      const windows = yield* readSession(session.port).pipe(Effect.orElseSucceed(() => []));
+      if (windows.length === 0) continue;
+      hasReading = true;
+      // An e-mail names the account the same way in every profile and environment.
+      const account = session.email
+        ? `google-account-email\0${session.email}`
+        : `antigravity-profile\0${input.profileDirectory}`;
+      return {
+        ...makeUsageLimits({ checkedAt, windows }),
+        credentialFingerprint: yield* sha256(account),
+      };
     }
-    const token = yield* fs.readFileString(tokenPath).pipe(Effect.flatMap(decodeTokenFile));
-    const fingerprint = yield* sha256(
-      `${token.client_id}\0${token.refresh_token}\0${token.project_id ?? ""}`,
-    );
-    const now = yield* Clock.currentTimeMillis;
-    let accessToken: string;
-    let account: string;
-    if (cached?.fingerprint !== fingerprint || cached.expiresAt <= now + 60_000) {
-      cached = undefined;
-      const refreshed = yield* request(
-        HttpClientRequest.post("https://oauth2.googleapis.com/token").pipe(
-          HttpClientRequest.bodyUrlParams({
-            client_id: token.client_id,
-            client_secret: token.client_secret,
-            refresh_token: token.refresh_token,
-            grant_type: "refresh_token",
-          }),
-        ),
-      ).pipe(Effect.flatMap(decodeTokenResponse));
-      accessToken = refreshed.access_token;
-      // Use Google account IDs to merge accounts across environments; refresh tokens differ per machine.
-      account = yield* request(
-        HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
-          HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
-        ),
-      ).pipe(
-        Effect.flatMap(antigravityAccountFingerprint),
-        Effect.orElseSucceed(() => fingerprint),
-      );
-      if (generation === startedGeneration) {
-        cached = {
-          fingerprint,
-          account,
-          accessToken,
-          expiresAt: now + refreshed.expires_in * 1000,
-        };
-      }
-    } else {
-      accessToken = cached.accessToken;
-      account = cached.account;
-    }
-    const endpoints = ENDPOINTS[input.authMethod];
-    // Merge endpoints because quota groups differ; the metered host's reading of a bucket wins.
-    const fetchWindows = Effect.fn("AntigravityUsageProbe.fetchWindows")(function* <E>(
-      operation: string,
-      parse: (
-        response: unknown,
-        requestedAt: number,
-      ) => Effect.Effect<ServerProviderUsageWindow[], E>,
-    ) {
-      const responses = yield* Effect.forEach(
-        endpoints,
-        (endpoint) =>
-          Effect.gen(function* () {
-            // Capture each request after auth, so refresh latency does not widen the tolerance.
-            const requestedAt = yield* Clock.currentTimeMillis;
-            return yield* request(
-              HttpClientRequest.post(`${endpoint}/v1internal:${operation}`).pipe(
-                HttpClientRequest.setHeaders({
-                  Authorization: `Bearer ${accessToken}`,
-                  "User-Agent": antigravityUserAgent(platform, architecture),
-                }),
-                HttpClientRequest.bodyJsonUnsafe(
-                  token.project_id ? { project: token.project_id } : {},
-                ),
-              ),
-            ).pipe(
-              Effect.flatMap((response) => parse(response, requestedAt)),
-              Effect.orElseSucceed(() => []),
-            );
-          }),
-        { concurrency: "unbounded" },
-      );
-      const windows = new Map<string, ServerProviderUsageWindow>();
-      for (const window of responses.flat()) {
-        if (!windows.has(window.id)) windows.set(window.id, window);
-      }
-      return [...windows.values()];
-    });
-    const summary = yield* fetchWindows("retrieveUserQuotaSummary", antigravitySummaryWindows);
-    const windows = summary.length
-      ? summary
-      : yield* fetchWindows("fetchAvailableModels", (response) =>
-          decodeModels(response).pipe(Effect.map(modelWindows)),
-        );
-    if (windows.length === 0) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: "Antigravity did not return usable quota information.",
-      });
-    }
-    return { ...makeUsageLimits({ checkedAt, windows }), credentialFingerprint: account };
+    return noSession(checkedAt);
   });
   const probe = read.pipe(
     Effect.provideService(Digest.Digest, crypto),
     Effect.timeout("30 seconds"),
     Effect.catch(() =>
       Effect.gen(function* () {
-        return makeUnavailableUsageLimits({
-          checkedAt: DateTime.formatIso(yield* DateTime.now),
-          reason: "probeFailed",
-          message: "Could not read Antigravity limits. Refresh provider status to retry.",
-        });
+        return noSession(DateTime.formatIso(yield* DateTime.now));
       }),
     ),
   );
   return {
     probe,
     clear: Effect.sync(() => {
-      cached = undefined;
-      generation++;
+      hasReading = false;
     }),
   };
 });
