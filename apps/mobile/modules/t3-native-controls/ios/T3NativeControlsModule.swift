@@ -112,6 +112,21 @@ public final class T3NativeControlsModule: Module {
       self.filePreviewActivity.withLock { self.finishedFilePreview == identifier }
     }
 
+    // Duo rail experiment: how the app handles stacked rail pockets (see T3RailPocketBlur.swift).
+    Function("railBlurMode") { () -> String in T3RailBlurMode.current.rawValue }
+
+    Function("setRailBlurMode") { (mode: String) in
+      guard let value = T3RailBlurMode(rawValue: mode) else { return }
+      UserDefaults.standard.set(value.rawValue, forKey: T3RailBlurMode.defaultsKey)
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { T3RailPocketBlur.modeDidChange() }
+      }
+    }
+
+    Function("railBlurStatus") { () -> String in
+      UserDefaults.standard.string(forKey: T3RailBlurMode.statusKey) ?? ""
+    }
+
     // A nil URL marks the item as one that could not be resolved.
     AsyncFunction("updateFile") { (identifier: String, index: Int, url: URL?) in
       if self.imageViewer?.identifier == identifier { self.imageViewer?.update(index: index, url: url) }
