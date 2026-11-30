@@ -87,13 +87,22 @@ function iosMajorVersion(): number {
   return Number.isFinite(major) ? major : 18;
 }
 
-async function readPushToken(): Promise<string | undefined> {
-  const permissions = await Notifications.getPermissionsAsync();
-  if (!permissions.granted) return undefined;
-  const token = await Notifications.getDevicePushTokenAsync().catch(() => null);
+function pushTokenValue(token: Notifications.DevicePushToken | null): string | undefined {
   return token?.type === "ios" && typeof token.data === "string" && token.data.trim().length > 0
     ? token.data.trim()
     : undefined;
+}
+
+// Every token read fires the token listener with the same token, so the listener re-registers
+// only for a token it has not seen; otherwise each registration would start the next one.
+let knownPushToken: string | undefined;
+
+async function readPushToken(): Promise<string | undefined> {
+  const permissions = await Notifications.getPermissionsAsync();
+  if (!permissions.granted) return undefined;
+  const token = pushTokenValue(await Notifications.getDevicePushTokenAsync().catch(() => null));
+  if (token !== undefined) knownPushToken = token;
+  return token;
 }
 
 // A Release build installed straight to a device is development-signed, so its token is a sandbox
@@ -220,9 +229,12 @@ export function installDirectPushRegistration(): () => void {
     () => void syncDirectPushRegistrations(),
     { immediate: true },
   );
-  const tokenSubscription = Notifications.addPushTokenListener(
-    () => void syncDirectPushRegistrations({ force: true }),
-  );
+  const tokenSubscription = Notifications.addPushTokenListener((event) => {
+    const token = pushTokenValue(event);
+    if (token === undefined || token === knownPushToken) return;
+    knownPushToken = token;
+    void syncDirectPushRegistrations({ force: true });
+  });
   // Re-register on return: a computer may have gained a key or dropped this phone meanwhile.
   const appStateSubscription = AppState.addEventListener("change", (state) => {
     if (state === "active") void syncDirectPushRegistrations({ force: true });
