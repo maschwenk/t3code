@@ -17,3 +17,21 @@ export const DirectPushDeviceUnregisterRequest = Schema.Struct({
   deviceId: TrimmedNonEmptyString,
 });
 export type DirectPushDeviceUnregisterRequest = typeof DirectPushDeviceUnregisterRequest.Type;
+
+/**
+ * Hands the environment the push token of the phone's Live Activity card, so it can update the
+ * card itself. Null clears it, when another computer takes over the card.
+ */
+export const DirectPushLiveActivityRegistrationRequest = Schema.Struct({
+  deviceId: TrimmedNonEmptyString,
+  activityPushToken: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type DirectPushLiveActivityRegistrationRequest =
+  typeof DirectPushLiveActivityRegistrationRequest.Type;
+
+export const DirectPushLiveActivityRegistrationResult = Schema.Struct({
+  // False when this environment has no record of the device; register the device first.
+  registered: Schema.Boolean,
+});
+export type DirectPushLiveActivityRegistrationResult =
+  typeof DirectPushLiveActivityRegistrationResult.Type;

@@ -95,10 +95,16 @@ import {
   RelayEnvironmentHealthResponse,
   RelayEnvironmentLinkProof,
   RelayEnvironmentMintResponse,
+  RelayAgentActivitySnapshotResponse,
   RelayDeviceRegistrationRequest,
   RelayLinkProofRequest,
 } from "./relay.ts";
-import { DirectPushDeviceUnregisterRequest, DirectPushRegistrationResult } from "./directPush.ts";
+import {
+  DirectPushDeviceUnregisterRequest,
+  DirectPushLiveActivityRegistrationRequest,
+  DirectPushLiveActivityRegistrationResult,
+  DirectPushRegistrationResult,
+} from "./directPush.ts";
 
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
@@ -1082,6 +1088,21 @@ class EnvironmentPushHttpApi extends HttpApiGroup.make("push")
       headers: OptionalBearerHeaders,
       payload: DirectPushDeviceUnregisterRequest,
       success: Schema.Void,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("registerLiveActivity", "/api/push/live-activity", {
+      headers: OptionalBearerHeaders,
+      payload: DirectPushLiveActivityRegistrationRequest,
+      success: DirectPushLiveActivityRegistrationResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("agentActivity", "/api/push/agent-activity", {
+      headers: OptionalBearerHeaders,
+      success: RelayAgentActivitySnapshotResponse,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}

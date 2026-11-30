@@ -45,7 +45,7 @@ import {
   startAgentLiveActivity,
 } from "./agentLiveActivity";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
-import { supportsAgentAwarenessPush } from "./capabilities";
+import { isDirectPushBuild, supportsAgentAwarenessPush } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
@@ -221,8 +221,11 @@ export function setAgentAwarenessRelayTokenProvider(
       activeLiveActivityRegistrationRetry = null;
     }
     // Signed-out activities would be orphaned because the relay can no longer update or end them.
-    endLocalLiveActivities("live activity cleanup after cloud sign-out failed");
-    publishWidget({ kind: "signed-out" });
+    // Direct push builds are never signed in; their computers own the card and the widget.
+    if (!isDirectPushBuild()) {
+      endLocalLiveActivities("live activity cleanup after cloud sign-out failed");
+      publishWidget({ kind: "signed-out" });
+    }
     setRegistrationStatus("unknown");
     void clearAgentAwarenessRegistrationRecord().catch((error: unknown) => {
       logRegistrationError("clear registration record on sign-out failed", error);

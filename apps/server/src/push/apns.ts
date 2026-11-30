@@ -33,6 +33,15 @@ export interface ApnsAlertRequest {
   readonly alert: ApnsAlert;
 }
 
+export interface ApnsLiveActivityRequest {
+  readonly token: string;
+  /** The app's bundle identifier; Live Activity pushes go to its `.push-type.liveactivity` topic. */
+  readonly topic: string;
+  readonly environment: ApnsEnvironment;
+  readonly priority: "5" | "10";
+  readonly payload: unknown;
+}
+
 export interface ApnsResponse {
   readonly status: number;
   readonly reason: string | null;
@@ -102,7 +111,7 @@ function reasonFromBody(body: string): string | null {
   return body;
 }
 
-// Alerts are a few per hour, so each send opens and closes its own connection instead of keeping one alive.
+// Sends are at most a few per minute, so each opens and closes its own connection instead of keeping one alive.
 function postOverHttp2(input: {
   readonly origin: string;
   readonly path: string;
@@ -151,6 +160,10 @@ export class ApnsSender extends Context.Service<
       credentials: ApnsCredentials,
       request: ApnsAlertRequest,
     ) => Effect.Effect<ApnsResponse, ApnsRequestError>;
+    readonly sendLiveActivity: (
+      credentials: ApnsCredentials,
+      request: ApnsLiveActivityRequest,
+    ) => Effect.Effect<ApnsResponse, ApnsRequestError>;
   }
 >()("t3/push/apns/ApnsSender") {}
 
@@ -173,32 +186,63 @@ const make = Effect.sync(() => {
     return jwt;
   };
 
+  const send = Effect.fnUntraced(function* (
+    credentials: ApnsCredentials,
+    request: {
+      readonly token: string;
+      readonly topic: string;
+      readonly environment: ApnsEnvironment;
+      readonly headers: Record<string, string>;
+      readonly payload: unknown;
+    },
+  ) {
+    const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1_000);
+    return yield* Effect.tryPromise({
+      try: () =>
+        postOverHttp2({
+          origin:
+            request.environment === "production"
+              ? "https://api.push.apple.com"
+              : "https://api.sandbox.push.apple.com",
+          path: `/3/device/${request.token}`,
+          headers: {
+            authorization: `bearer ${providerToken(credentials, nowSeconds)}`,
+            ...request.headers,
+          },
+          payload: request.payload,
+        }),
+      catch: (cause) =>
+        new ApnsRequestError({
+          topic: request.topic,
+          environment: request.environment,
+          tokenSuffix: request.token.slice(-8),
+          cause,
+        }),
+    });
+  });
+
   return ApnsSender.of({
     sendAlert: Effect.fn("ApnsSender.sendAlert")(function* (credentials, request) {
-      const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1_000);
-      return yield* Effect.tryPromise({
-        try: () =>
-          postOverHttp2({
-            origin:
-              request.environment === "production"
-                ? "https://api.push.apple.com"
-                : "https://api.sandbox.push.apple.com",
-            path: `/3/device/${request.token}`,
-            headers: {
-              authorization: `bearer ${providerToken(credentials, nowSeconds)}`,
-              "apns-push-type": "alert",
-              "apns-priority": "10",
-              "apns-topic": request.topic,
-            },
-            payload: makeApnsAlertPayload(request.alert),
-          }),
-        catch: (cause) =>
-          new ApnsRequestError({
-            topic: request.topic,
-            environment: request.environment,
-            tokenSuffix: request.token.slice(-8),
-            cause,
-          }),
+      return yield* send(credentials, {
+        ...request,
+        headers: {
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+          "apns-topic": request.topic,
+        },
+        payload: makeApnsAlertPayload(request.alert),
+      });
+    }),
+    sendLiveActivity: Effect.fn("ApnsSender.sendLiveActivity")(function* (credentials, request) {
+      const topic = `${request.topic}.push-type.liveactivity`;
+      return yield* send(credentials, {
+        ...request,
+        topic,
+        headers: {
+          "apns-push-type": "liveactivity",
+          "apns-priority": request.priority,
+          "apns-topic": topic,
+        },
       });
     }),
   });

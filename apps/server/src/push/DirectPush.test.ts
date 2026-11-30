@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as Apns from "./apns.ts";
@@ -91,6 +92,10 @@ const makeDirectPush = Effect.fnUntraced(function* (
     status: 200,
     reason: null,
   }),
+  respondToLiveActivity: (request: Apns.ApnsLiveActivityRequest) => Apns.ApnsResponse = () => ({
+    status: 200,
+    reason: null,
+  }),
 ) {
   const values = new Map<string, Uint8Array>([
     [
@@ -112,6 +117,7 @@ const makeDirectPush = Effect.fnUntraced(function* (
     getOrCreateRandom: () => Effect.die("unused"),
   });
   const requests: Array<Apns.ApnsAlertRequest> = [];
+  const liveActivityRequests: Array<Apns.ApnsLiveActivityRequest> = [];
   const push = yield* DirectPush.make.pipe(
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(
@@ -122,10 +128,15 @@ const makeDirectPush = Effect.fnUntraced(function* (
             requests.push(request);
             return respond(request);
           }),
+        sendLiveActivity: (_credentials, request) =>
+          Effect.sync(() => {
+            liveActivityRequests.push(request);
+            return respondToLiveActivity(request);
+          }),
       }),
     ),
   );
-  return { push, secrets, requests };
+  return { push, secrets, requests, liveActivityRequests };
 });
 
 describe("DirectPush", () => {
@@ -187,6 +198,215 @@ describe("DirectPush", () => {
       );
       assert.isFalse(yield* push.hasDevices);
       assert.deepStrictEqual(yield* DirectPush.readDirectPushDevices(secrets), []);
+    }),
+  );
+});
+
+interface CardContent {
+  readonly event: string;
+  readonly subtitle: string | null;
+  readonly activeCount: number | null;
+  readonly rows: ReadonlyArray<string>;
+}
+
+// What the phone's card shows after a push: the event and the rows inside content-state.
+function cardContent(request: Apns.ApnsLiveActivityRequest): CardContent {
+  const aps = (
+    request.payload as {
+      readonly aps: {
+        readonly event: string;
+        readonly "content-state"?: { readonly props: string };
+      };
+    }
+  ).aps;
+  const props = aps["content-state"]
+    ? (JSON.parse(aps["content-state"].props) as {
+        readonly subtitle: string;
+        readonly activeCount: number;
+        readonly activities: ReadonlyArray<{ readonly threadId: string; readonly status: string }>;
+      })
+    : null;
+  return {
+    event: aps.event,
+    subtitle: props?.subtitle ?? null,
+    activeCount: props?.activeCount ?? null,
+    rows: props?.activities.map((row) => `${row.threadId}: ${row.status}`) ?? [],
+  };
+}
+
+const NOW = "2026-11-16T12:01:00.000Z";
+const at = (iso: string) => TestClock.setTime(Date.parse(iso));
+const cardPhone = phone({
+  preferences: { ...phone().preferences, liveActivitiesEnabled: true },
+});
+
+describe("DirectPush Live Activity card", () => {
+  it.effect("shows this computer's threads and repaints only when the card would change", () =>
+    Effect.gen(function* () {
+      yield* at(NOW);
+      const { push, liveActivityRequests } = yield* makeDirectPush();
+      yield* push.registerDevice(cardPhone);
+      yield* push.publish({ threadId: THREAD_ID, state: activity("running", NOW) });
+
+      const result = yield* push.registerLiveActivity({
+        deviceId: "phone-1",
+        activityPushToken: "card-1",
+      });
+      assert.isTrue(result.registered);
+      yield* push.publish({ threadId: THREAD_ID, state: activity("running", NOW) });
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("waiting_for_approval", "2026-11-16T12:01:05.000Z"),
+      });
+
+      assert.deepStrictEqual(liveActivityRequests.map(cardContent), [
+        {
+          event: "update",
+          subtitle: "Agent work in progress",
+          activeCount: 1,
+          rows: ["thread-1: Working"],
+        },
+        {
+          event: "update",
+          subtitle: "Agent work in progress",
+          activeCount: 1,
+          rows: ["thread-1: Approval"],
+        },
+      ]);
+      assert.deepStrictEqual(
+        liveActivityRequests.map((request) => [request.token, request.topic, request.priority]),
+        [
+          ["card-1", "com.example.t3fork", "10"],
+          ["card-1", "com.example.t3fork", "10"],
+        ],
+      );
+    }),
+  );
+
+  it.effect("keeps finished work on the card for 15 minutes, then ends it", () =>
+    Effect.gen(function* () {
+      yield* at(NOW);
+      const { push, secrets, liveActivityRequests } = yield* makeDirectPush();
+      yield* push.registerDevice(cardPhone);
+      yield* push.registerLiveActivity({ deviceId: "phone-1", activityPushToken: "card-1" });
+      yield* push.publish({ threadId: THREAD_ID, state: activity("running", NOW) });
+      yield* push.publish({ threadId: THREAD_ID, state: activity("completed", NOW) });
+
+      yield* at("2026-11-16T12:10:00.000Z");
+      yield* push.sweepLiveActivities;
+      yield* at("2026-11-16T12:16:30.000Z");
+      yield* push.sweepLiveActivities;
+      yield* push.sweepLiveActivities;
+
+      assert.deepStrictEqual(
+        liveActivityRequests.map((request) => cardContent(request).event),
+        ["update", "update", "end"],
+      );
+      assert.deepStrictEqual(cardContent(liveActivityRequests[1]!), {
+        event: "update",
+        subtitle: "Agent work completed",
+        activeCount: 0,
+        rows: ["thread-1: Done"],
+      });
+      const [stored] = yield* DirectPush.readDirectPushDevices(secrets);
+      assert.isUndefined(stored?.activityPushToken);
+      assert.isNull(yield* push.agentActivity);
+    }),
+  );
+
+  it.effect("gives a card started with nothing to show two minutes before ending it", () =>
+    Effect.gen(function* () {
+      yield* at(NOW);
+      const { push, liveActivityRequests } = yield* makeDirectPush();
+      yield* push.registerDevice(cardPhone);
+      yield* push.registerLiveActivity({ deviceId: "phone-1", activityPushToken: "card-1" });
+
+      yield* at("2026-11-16T12:02:30.000Z");
+      yield* push.sweepLiveActivities;
+      assert.equal(liveActivityRequests.length, 0);
+
+      yield* at("2026-11-16T12:03:30.000Z");
+      yield* push.sweepLiveActivities;
+      assert.deepStrictEqual(liveActivityRequests.map(cardContent), [
+        { event: "end", subtitle: null, activeCount: null, rows: [] },
+      ]);
+    }),
+  );
+
+  it.effect("re-sends a quiet card every five minutes so it never shows as stale", () =>
+    Effect.gen(function* () {
+      yield* at(NOW);
+      const { push, liveActivityRequests } = yield* makeDirectPush();
+      yield* push.registerDevice(cardPhone);
+      yield* push.registerLiveActivity({ deviceId: "phone-1", activityPushToken: "card-1" });
+      yield* push.publish({ threadId: THREAD_ID, state: activity("running", NOW) });
+
+      yield* at("2026-11-16T12:04:00.000Z");
+      yield* push.sweepLiveActivities;
+      yield* at("2026-11-16T12:06:30.000Z");
+      yield* push.sweepLiveActivities;
+
+      assert.deepStrictEqual(
+        liveActivityRequests.map((request) => [cardContent(request).event, request.priority]),
+        [
+          ["update", "10"],
+          ["update", "5"],
+        ],
+      );
+    }),
+  );
+
+  it.effect("forgets a card Apple rejects but keeps sending the phone banners", () =>
+    Effect.gen(function* () {
+      yield* at(NOW);
+      const { push, secrets, requests, liveActivityRequests } = yield* makeDirectPush(
+        undefined,
+        () => ({ status: 400, reason: "BadDeviceToken" }),
+      );
+      yield* push.registerDevice(cardPhone);
+      yield* push.registerLiveActivity({ deviceId: "phone-1", activityPushToken: "card-1" });
+      yield* push.publish({ threadId: THREAD_ID, state: activity("running", NOW) });
+      yield* push.publish({ threadId: THREAD_ID, state: activity("waiting_for_input", NOW) });
+
+      // Registering with nothing to show sends nothing; Apple rejects the running update.
+      assert.equal(liveActivityRequests.length, 1);
+      assert.deepStrictEqual(
+        requests.map((request) => request.alert.body),
+        ["Input: t3code"],
+      );
+      const [stored] = yield* DirectPush.readDirectPushDevices(secrets);
+      assert.equal(stored?.pushToken, "token-1");
+      assert.isUndefined(stored?.activityPushToken);
+    }),
+  );
+
+  it.effect("keeps the card across the phone re-registering, and drops it when cleared", () =>
+    Effect.gen(function* () {
+      yield* at(NOW);
+      const { push, liveActivityRequests } = yield* makeDirectPush();
+      yield* push.registerDevice(cardPhone);
+      yield* push.registerLiveActivity({ deviceId: "phone-1", activityPushToken: "card-1" });
+      yield* push.registerDevice(cardPhone);
+      yield* push.publish({ threadId: THREAD_ID, state: activity("running", NOW) });
+
+      yield* push.registerLiveActivity({ deviceId: "phone-1", activityPushToken: null });
+      yield* push.publish({ threadId: THREAD_ID, state: activity("waiting_for_input", NOW) });
+
+      assert.deepStrictEqual(
+        liveActivityRequests.map((request) => cardContent(request).rows),
+        [["thread-1: Working"]],
+      );
+    }),
+  );
+
+  it.effect("asks a phone this computer has never seen to register first", () =>
+    Effect.gen(function* () {
+      const { push } = yield* makeDirectPush();
+      const result = yield* push.registerLiveActivity({
+        deviceId: "unknown-phone",
+        activityPushToken: "card-1",
+      });
+      assert.isFalse(result.registered);
     }),
   );
 });

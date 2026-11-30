@@ -19,15 +19,8 @@ import { loadOrCreateAgentAwarenessDeviceId, loadPreferences } from "../../persi
 import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { environmentSession, sessionHasScope } from "../../state/session";
+import { isDirectPushBuild } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
-
-/**
- * A build signed by your own Apple team sits outside T3's APNs topic, so T3 Connect's relay
- * cannot alert it. Each connected computer sends its alerts itself with your APNs key instead.
- */
-export function isDirectPushBuild(): boolean {
-  return Platform.OS === "ios" && Constants.expoConfig?.extra?.directPush === true;
-}
 
 export type DirectPushComputerStatus =
   | "registering"
@@ -42,7 +35,7 @@ export interface DirectPushComputer {
   readonly status: DirectPushComputerStatus;
 }
 
-const directPushConnectionsAtom = Atom.make((get) => {
+export const directPushConnectionsAtom = Atom.make((get) => {
   const connections = new Map<EnvironmentId, PreparedConnection>();
   for (const environmentId of get(connectedEnvironmentIdsAtom)) {
     if (
@@ -137,7 +130,7 @@ async function makeRegistration(): Promise<RelayDeviceRegistrationRequest> {
 }
 
 // Expo's native fetch honors redirect: "error"; React Native's XMLHttpRequest fetch follows redirects.
-function runEnvironmentRequest<A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) {
+export function runEnvironmentRequest<A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) {
   return Effect.runPromiseExit(
     AtomRegistry.getResult(appAtomRegistry, connectionAtomRuntime).pipe(
       Effect.flatMap((context) =>

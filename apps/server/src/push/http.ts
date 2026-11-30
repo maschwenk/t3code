@@ -37,6 +37,22 @@ export const pushHttpApiLayer = HttpApiBuilder.group(
             .unregisterDevice(args.payload.deviceId)
             .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
         }),
+      )
+      .handle(
+        "registerLiveActivity",
+        Effect.fn("environment.push.registerLiveActivity")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* push
+            .registerLiveActivity(args.payload)
+            .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+        }),
+      )
+      .handle(
+        "agentActivity",
+        Effect.fn("environment.push.agentActivity")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return { aggregate: yield* push.agentActivity };
+        }),
       );
   }),
 );
