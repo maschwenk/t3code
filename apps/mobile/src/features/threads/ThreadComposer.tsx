@@ -8,8 +8,11 @@ import { AsyncResult } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
+import { nextStepSnoozeUntil } from "@t3tools/client-runtime/state/next-steps";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_SNOOZE_PRESETS,
+  type NextStepPill,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ChatAttachment,
@@ -105,7 +108,10 @@ import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
-import { usePromptSuggestion } from "./usePromptSuggestion";
+import { useThreadListActions } from "../home/useThreadListActions";
+import { NextStepPillsRow } from "./NextStepPillsRow";
+import { resolveNextStepRow } from "./nextStepPills.logic";
+import { useNextSteps } from "./useNextSteps";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
@@ -151,8 +157,10 @@ export interface ThreadComposerProps {
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly offersSideChat?: boolean;
-  /** False while an approval, question or queued edit owns the composer. */
+  /** False while an approval, question or queued edit owns the composer; hides next-step pills. */
   readonly offersPromptSuggestion?: boolean;
+  /** Snoozed now, on the screen's lifecycle clock; hides the Snooze pill. */
+  readonly threadSnoozed?: boolean;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
   readonly activeThreadBusy: boolean;
@@ -448,17 +456,39 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     voiceInput.elapsedSeconds,
   );
   const isVoiceInputPresented = voicePresentation.statusKind === "active";
-  const promptSuggestion = usePromptSuggestion(
+  const nextSteps = useNextSteps(
     props.selectedThread,
     props.offersPromptSuggestion === true &&
       !props.isDraft &&
       props.canOperateThread &&
-      // Older servers decode the missing setting as false, so true also proves the method exists.
-      props.serverConfig?.settings.promptSuggestionsEnabled === true,
+      // Threads another agent drives have no one to tap a pill.
+      props.selectedThread.lineage.relationshipToParent !== "subagent" &&
+      props.selectedThread.delegatedFrom == null &&
+      props.serverConfig?.settings.promptSuggestionsEnabled === true &&
+      props.serverConfig.environment.capabilities.nextStepPills === true,
   );
-  // Shown as the empty composer's placeholder, and accepted from the idle send slot. The editor
-  // shows its placeholder only while the draft is empty, whitespace included. After /clear the
-  // next message starts a session that cannot see what the suggestion refers to.
+  const threadActions = useThreadListActions();
+  const [heldPill, setHeldPill] = useState<NextStepPill | null>(null);
+  const nextStepRow = resolveNextStepRow({
+    runEnded: nextSteps.runEnded,
+    blocked:
+      props.activeThreadBusy ||
+      props.canStopThread ||
+      props.onResumeQueue !== null ||
+      queuedEdit !== null ||
+      draftAttachments.length > 0 ||
+      isSubmissionLocked ||
+      isVoiceInputPresented ||
+      freshSessionArmed === true,
+    offer: nextSteps.offer,
+    draft: draftMessage,
+    heldPill,
+    settled: props.selectedThread.settledOverride === "settled",
+    snoozed: props.threadSnoozed === true,
+  });
+  // The first pill is the empty composer's placeholder, and accepted from the idle send slot. The
+  // editor shows its placeholder only while the draft is empty, whitespace included. After /clear
+  // the next message starts a session that cannot see what the pill refers to.
   const offeredPromptSuggestion =
     draftMessage.length === 0 &&
     !hasContent &&
@@ -468,19 +498,32 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !isSubmissionLocked &&
     !isVoiceInputPresented &&
     freshSessionArmed !== true
-      ? promptSuggestion
+      ? (nextStepRow?.pills[0]?.message ?? null)
       : null;
-  const acceptPromptSuggestion = async () => {
-    const suggestion = offeredPromptSuggestion;
-    if (suggestion === null) return;
+  /** Fills the empty box with `text`; false when the user typed or /clear armed a fresh session. */
+  const fillEmptyDraft = async (text: string) => {
     // The tap can commit a pending autocorrection; text it leaves in the draft wins. Write the
     // draft checked here: a queued edit can become the active draft during the flush, and /clear
-    // can arm a fresh session that can't see what the suggestion refers to.
+    // can arm a fresh session that can't see what the pill refers to.
     await inputRef.current?.flushPendingInput();
     const draft = getComposerDraftSnapshot(composerDraftKey);
-    if (draft.text !== "" || draft.freshContext === true) return;
-    setComposerDraftText(composerDraftKey, suggestion);
-    composerMenu.onSelectionChange({ start: suggestion.length, end: suggestion.length });
+    if (draft.freshContext === true || (draft.text !== "" && draft.text !== text)) return false;
+    setComposerDraftText(composerDraftKey, text);
+    composerMenu.onSelectionChange({ start: text.length, end: text.length });
+    return true;
+  };
+  const acceptPromptSuggestion = async () => {
+    if (offeredPromptSuggestion !== null) await fillEmptyDraft(offeredPromptSuggestion);
+  };
+  const editNextStep = async (pill: NextStepPill) => {
+    if (!(await fillEmptyDraft(pill.message))) return;
+    setHeldPill(pill);
+    inputRef.current?.focus();
+  };
+  const sendNextStep = async (pill: NextStepPill) => {
+    if (isSubmissionLocked || sendBlockedReason !== null) return;
+    if (!(await fillEmptyDraft(pill.message))) return;
+    await dispatchDraft();
   };
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
@@ -575,10 +618,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       if (openUsageLimits()) onChangeDraftMessage("");
       return;
     }
+    await inputRef.current?.flushPendingInput();
+    await dispatchDraft(followUp);
+  };
+  /** Sends the draft as it now stands; callers flush the native editor first. */
+  const dispatchDraft = async (followUp?: ActiveTurnComposerAction) => {
     const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
     if (inFlightThreadIdsRef.current.has(threadKey)) return;
     inFlightThreadIdsRef.current.add(threadKey);
-    await inputRef.current?.flushPendingInput();
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
     const stillSendable = () => {
       const draft = getComposerDraftSnapshot(composerDraftKey);
@@ -804,6 +851,24 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
+        {nextStepRow !== null ? (
+          <NextStepPillsRow
+            row={nextStepRow}
+            disabled={isSubmissionLocked || sendBlockedReason !== null}
+            onSend={(pill) => void sendNextStep(pill)}
+            onEdit={(pill) => void editNextStep(pill)}
+            onSettle={() => void threadActions.settleThread(props.selectedThread)}
+            onSnooze={() =>
+              void threadActions.snoozeThread(
+                props.selectedThread,
+                nextStepSnoozeUntil(
+                  props.serverConfig?.settings.snoozePresets ?? DEFAULT_SNOOZE_PRESETS,
+                  new Date(),
+                ),
+              )
+            }
+          />
+        ) : null}
         <ComposerSurface
           animateLayout={false}
           style={{

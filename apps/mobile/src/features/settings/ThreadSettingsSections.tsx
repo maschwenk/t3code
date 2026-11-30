@@ -66,11 +66,11 @@ export function SettingsLabsRouteScreen() {
           description="On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache."
         />
         <MachineBetaSection
-          title="Suggest next prompt"
+          title="Next-step pills"
           icon="square.and.pencil"
-          capability="promptSuggestions"
+          capability="nextStepPills"
           setting="promptSuggestionsEnabled"
-          description="After a Claude or Codex turn, show a predicted next message in the empty composer. Tap the insert button in the composer to fill it in. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart."
+          description="After a turn ends, a small model offers your likely next messages as buttons above the message box. Tap to send; long-press to edit first."
         />
       </ScrollView>
     </SettingsScreen>
@@ -349,7 +349,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "promptSuggestions";
+  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "nextStepPills";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {

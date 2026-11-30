@@ -363,10 +363,6 @@
       "types": "./src/state/threads.ts",
       "default": "./src/state/threads.ts"
     },
-    "./state/prompt-suggestion": {
-      "types": "./src/state/promptSuggestion.ts",
-      "default": "./src/state/promptSuggestion.ts"
-    },
     "./state/next-steps": {
       "types": "./src/state/nextSteps.ts",
       "default": "./src/state/nextSteps.ts"

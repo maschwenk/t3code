@@ -1827,6 +1827,7 @@ function ThreadDetailBody(
                           props.activePendingApproval === null &&
                           props.activePendingUserInput === null
                         }
+                        threadSnoozed={snoozed}
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
