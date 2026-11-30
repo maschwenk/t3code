@@ -179,6 +179,13 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         tag: ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion,
         idleTtlMs: 0,
       }),
+      // The open thread's next-step pills, while its composer is mounted. Subscribing is what
+      // asks for pills after a scheduled or automated run.
+      nextSteps: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:next-steps",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribeNextSteps,
+        idleTtlMs: 0,
+      }),
     },
     turnDiff: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:turn-diff",
