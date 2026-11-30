@@ -10,6 +10,43 @@ import type * as NodeSqlite from "node:sqlite";
 export const WORKING_RUN_STATUSES = ["preparing", "queued", "starting", "running"] as const;
 /** A run waiting on an approval or answer keeps its question across a restart. */
 const WAITING_RUN_STATUS = "waiting";
+/**
+ * True for a run that waits on the user, which the server keeps rather than continues after a
+ * restart (`restartContinuationBlocked`). An open question, approval or secret request usually
+ * leaves the run `running`, so the status alone misses it. Requests answered by a new message
+ * (kept from an earlier restart) don't count: the turn may still be working.
+ */
+const WAITING_ON_USER_SQL = `(
+  runs.status = '${WAITING_RUN_STATUS}'
+  OR EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_runtime_requests AS requests
+     WHERE requests.thread_id = runs.thread_id
+       AND requests.status = 'pending'
+       AND requests.kind NOT IN ('dynamic_tool_call', 'auth_refresh')
+       AND json_extract(requests.payload_json, '$.responseCapability.type') IS NOT 'message'
+  )
+  OR EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_turn_items AS items
+     WHERE items.thread_id = runs.thread_id
+       AND items.type = 'secret_request'
+       AND items.run_id = runs.run_id
+       AND json_extract(items.payload_json, '$.secretStatus') = 'pending'
+  )
+)`;
+
+/** Titles of the turns an install waits for: working, and not just waiting on the user. */
+export function readWorkingTurns(db: NodeSqlite.DatabaseSync): ReadonlyArray<string> {
+  return db
+    .prepare(
+      `SELECT coalesce(threads.title, runs.thread_id) AS title
+         FROM orchestration_v2_projection_runs AS runs
+         LEFT JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
+        WHERE runs.status IN (${WORKING_RUN_STATUSES.map(() => "?").join(", ")})
+          AND NOT ${WAITING_ON_USER_SQL}`,
+    )
+    .all(...WORKING_RUN_STATUSES)
+    .map((row) => String(row.title));
+}
 /** Runs that ended on their own before the app quit. A run cut by the restart becomes `cancelled`. */
 const SETTLED_RUN_STATUSES = new Set(["completed", "failed", "interrupted"]);
 
@@ -107,6 +144,7 @@ interface RunRow {
   readonly archivedAt: string | null;
   readonly deletedAt: string | null;
   readonly threadPayload: string;
+  readonly waitingOnUser: 0 | 1;
 }
 
 const LAST_REQUEST_CHARS = 200;
@@ -133,7 +171,7 @@ export function readRestartThreads(
               runs.requested_at AS requestedAt, threads.title AS title,
               threads.project_id AS projectId, projects.title AS projectTitle,
               threads.archived_at AS archivedAt, threads.deleted_at AS deletedAt,
-              threads.payload_json AS threadPayload
+              threads.payload_json AS threadPayload, ${WAITING_ON_USER_SQL} AS waitingOnUser
          FROM orchestration_v2_projection_runs AS runs
          JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
          LEFT JOIN projection_projects AS projects ON projects.project_id = threads.project_id
@@ -167,7 +205,7 @@ export function readRestartThreads(
       lastRequest: lastUserRequest(
         lastMessages.all(row.threadId) as unknown as ReadonlyArray<{ payload: string }>,
       ),
-      waitingOnUser: row.runStatus === WAITING_RUN_STATUS,
+      waitingOnUser: row.waitingOnUser === 1,
       child: typeof lineage.parentThreadId === "string",
       expectedResume: resumeSkipReason(row, thread, settings, nowMs) ?? "yes",
     };

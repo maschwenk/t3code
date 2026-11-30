@@ -18,10 +18,10 @@ import {
   readRestartThreads,
   readResumeOutcome,
   readResumeSettings,
+  readWorkingTurns,
   type RestartThread,
   type ResumeOutcome,
   summarizeOutcomes,
-  WORKING_RUN_STATUSES,
 } from "./lib/fork-install-restarts.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 
@@ -330,15 +330,7 @@ function workingAgentTurns(): ReadonlyArray<string> {
     );
   }
   try {
-    return db
-      .prepare(
-        `SELECT coalesce(threads.title, runs.thread_id) AS title
-           FROM orchestration_v2_projection_runs AS runs
-           LEFT JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
-          WHERE runs.status IN (${WORKING_RUN_STATUSES.map(() => "?").join(", ")})`,
-      )
-      .all(...WORKING_RUN_STATUSES)
-      .map((row) => String(row.title));
+    return readWorkingTurns(db);
   } finally {
     db.close();
   }

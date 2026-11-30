@@ -8,6 +8,7 @@ import {
   readRestartThreads,
   readResumeOutcome,
   readResumeSettings,
+  readWorkingTurns,
   summarizeOutcomes,
 } from "./fork-install-restarts.ts";
 
@@ -32,6 +33,14 @@ const makeDb = () => {
     );
     CREATE TABLE orchestration_v2_effect_outbox (
       effect_id TEXT PRIMARY KEY, status TEXT NOT NULL, last_error TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runtime_requests (
+      runtime_request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, kind TEXT NOT NULL,
+      status TEXT NOT NULL, payload_json TEXT NOT NULL
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, type TEXT NOT NULL,
+      payload_json TEXT NOT NULL
     );
   `);
   db.prepare(`INSERT INTO projection_projects VALUES (?, ?), (?, ?)`).run(
@@ -177,6 +186,55 @@ describe("restart threads", () => {
     assert.strictEqual(byId.get("archived")!.expectedResume, "archived");
     assert.strictEqual(byId.get("off")!.expectedResume, "resume off");
     assert.isTrue(byId.get("child")!.child);
+  });
+
+  // On Nov 30, seven threads that were only asking a question held an install for its full
+  // 15 minutes and were then reported as "not resumed (server declined)".
+  it("counts a running turn with an open question, approval or secret request as waiting on the user", () => {
+    const db = makeDb();
+    const request = db.prepare(
+      `INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, ?, ?, ?)`,
+    );
+    const addRequest = (threadId: string, kind: string, status: string, capability: string) =>
+      request.run(
+        `request:${threadId}`,
+        threadId,
+        kind,
+        status,
+        JSON.stringify({ responseCapability: { type: capability } }),
+      );
+    addThread(db, "working");
+    addThread(db, "asking");
+    addRequest("asking", "user_input", "pending", "live");
+    addThread(db, "approving");
+    addRequest("approving", "command", "pending", "live");
+    addThread(db, "secret");
+    db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)`).run(
+      "item:secret",
+      "secret",
+      "run:secret",
+      "secret_request",
+      JSON.stringify({ secretStatus: "pending" }),
+    );
+    // A question kept by an earlier restart is answered by a new message; the turn may be working.
+    addThread(db, "kept-question");
+    addRequest("kept-question", "user_input", "pending", "message");
+    addThread(db, "tool-call");
+    addRequest("tool-call", "dynamic_tool_call", "pending", "live");
+    addThread(db, "answered");
+    addRequest("answered", "user_input", "resolved", "live");
+
+    const waiting = readRestartThreads(db, readResumeSettings({}), NOW)
+      .filter((thread) => thread.waitingOnUser)
+      .map((thread) => thread.threadId)
+      .toSorted();
+    assert.deepStrictEqual(waiting, ["approving", "asking", "secret"]);
+    assert.deepStrictEqual([...readWorkingTurns(db)].toSorted(), [
+      "Thread answered",
+      "Thread kept-question",
+      "Thread tool-call",
+      "Thread working",
+    ]);
   });
 
   it("follows the global resume setting unless a project overrides it", () => {
