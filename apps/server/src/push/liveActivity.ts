@@ -16,14 +16,14 @@ type Phase = RelayAgentActivityState["phase"];
 
 const LIVE_ACTIVITY_NAME = "AgentActivity";
 // A finished row stays on the card this long, then the card ends.
-export const TERMINAL_DISPLAY_TTL_MS = 15 * 60 * 1_000;
+const TERMINAL_DISPLAY_TTL_MS = 15 * 60 * 1_000;
 // An environment that dies mid-run never publishes the end; expire its rows instead.
 const RUNNING_ROW_TTL_MS = 2 * 60 * 60 * 1_000;
 const WAITING_ROW_TTL_MS = 24 * 60 * 60 * 1_000;
 // iOS budgets Live Activity pushes; text-only changes wait this long between sends.
-export const MIN_UPDATE_INTERVAL_MS = 15_000;
+const MIN_UPDATE_INTERVAL_MS = 15_000;
 // A card nobody updates turns stale; healthy runs can go quiet for minutes between events.
-export const STALE_AFTER_SECONDS = 10 * 60;
+const STALE_AFTER_SECONDS = 10 * 60;
 const DISMISS_AFTER_SECONDS = 5 * 60;
 const CONTENTLESS_DISMISS_AFTER_SECONDS = 15;
 const MAX_PAYLOAD_BYTES = 4096;
@@ -72,7 +72,7 @@ export function isDisplayable(state: RelayAgentActivityState, nowMs: number): bo
   return isTerminal(state.phase) ? isRecentTerminal(state, nowMs) : !isExpired(state, nowMs);
 }
 
-export function statusForPhase(phase: Phase): string {
+function statusForPhase(phase: Phase): string {
   switch (phase) {
     case "waiting_for_approval":
       return "Approval";

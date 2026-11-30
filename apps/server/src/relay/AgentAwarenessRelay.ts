@@ -53,6 +53,7 @@ import {
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as CompletionNotificationTriage from "../orchestration-v2/CompletionNotificationTriage.ts";
+import { lastFinishedReply } from "../orchestration-v2/CompletionNotificationTriage.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -544,7 +545,11 @@ export const make = Effect.gen(function* () {
       readonly reason: string;
     }) {
       // Repeats of a published state are not transitions, so relay retries cannot double-alert here.
-      yield* directPush.publish({ threadId, state: input.state });
+      yield* directPush.publish({
+        threadId,
+        state: input.state,
+        lastReply: yield* readCompletedReply(input.state),
+      });
       if (relayConfig === null) return;
       if (cachedRelayClient === undefined) {
         cachedRelayClient = yield* makeRelayClient(relayConfig);
@@ -758,6 +763,24 @@ export const make = Effect.gen(function* () {
     threads
       .getAgentAwarenessSnapshot(threadId)
       .pipe(Effect.map((snapshot) => snapshot.threads[0] ?? null));
+
+  // Direct push alerts say what a finished run did. Only they read it: the reply never goes to the relay.
+  const readCompletedReply = Effect.fnUntraced(
+    function* (state: RelayAgentActivityState | null) {
+      if (state?.phase !== "completed" || !(yield* directPush.hasDevices)) return undefined;
+      const runId = (yield* readAwarenessThread(state.threadId))?.latestRunId;
+      if (runId == null) return undefined;
+      const { messages } = yield* threads.getThreadRecords(state.threadId, ["messages"], {
+        messageRunIds: [runId],
+      });
+      return lastFinishedReply(messages, runId);
+    },
+    Effect.catchCause((cause) =>
+      Effect.logDebug("direct push alert falls back to the plain completion text", { cause }).pipe(
+        Effect.as(undefined),
+      ),
+    ),
+  );
 
   // The subagent helpers below are untraced: they run per event inside
   // publishThreadUnsafe, whose span already covers them.

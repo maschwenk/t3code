@@ -30,6 +30,10 @@ export const DIRECT_PUSH_APNS_CREDENTIALS_SECRET = "direct-push-apns-credentials
 
 const MAX_DEVICES = 20;
 const MAX_ALERT_TEXT_LENGTH = 120;
+// A lock screen banner shows about four lines of body text.
+const MAX_SUMMARY_LENGTH = 180;
+// A sentence shorter than this ("Done.") says little; the summary takes the next one too.
+const MIN_SUMMARY_LENGTH = 40;
 // Matches the relay: a completion older than this is a replay, not news.
 const TERMINAL_ALERT_FRESHNESS_MS = 2 * 60 * 1_000;
 // Apple's answers for a token that will never work again.
@@ -177,10 +181,70 @@ const STATUS_BY_PHASE: Partial<Record<Phase, string>> = {
   failed: "Failed",
 };
 
-function alertForState(state: RelayAgentActivityState): Apns.ApnsAlert {
+function isDecorationLine(line: string): boolean {
+  return (
+    /^#{1,6}\s/.test(line) ||
+    line.startsWith("|") ||
+    line.startsWith("<!--") ||
+    /^([-*_])\1{2,}$/.test(line) ||
+    // A line that is only a bold label, such as "**What changed**".
+    /^(\*\*|__)[^*_]+(\*\*|__):?$/.test(line)
+  );
+}
+
+/**
+ * The opening of an agent's reply as plain text: its first sentence, or two when the first is
+ * very short. Markdown, code blocks, headings and tables are dropped. Undefined when nothing is left.
+ */
+export function replySummary(reply: string): string | undefined {
+  const lines = reply
+    .replace(/```[\s\S]*?(```|$)/g, "\n\n")
+    .split("\n")
+    .map((line) => line.trim());
+  const paragraph: Array<string> = [];
+  for (const line of lines) {
+    if (line === "") {
+      if (paragraph.length > 0) break;
+      continue;
+    }
+    if (isDecorationLine(line)) {
+      if (paragraph.length > 0) break;
+      continue;
+    }
+    paragraph.push(line.replace(/^([-*+]|\d+[.)])\s+/, "").replace(/^>\s*/, ""));
+  }
+  const plain = paragraph
+    .join(" ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|`|~~/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain === "") return undefined;
+  const sentences = plain.split(/(?<=[.!?])\s+(?=[A-Z0-9"'([])/);
+  let summary = "";
+  for (const sentence of sentences) {
+    const next = summary === "" ? sentence : `${summary} ${sentence}`;
+    if (summary !== "" && next.length > MAX_SUMMARY_LENGTH) break;
+    summary = next;
+    if (summary.length >= MIN_SUMMARY_LENGTH) break;
+  }
+  return summary.length <= MAX_SUMMARY_LENGTH
+    ? summary
+    : `${summary.slice(0, MAX_SUMMARY_LENGTH - 3).trimEnd()}...`;
+}
+
+function alertForState(
+  state: RelayAgentActivityState,
+  lastReply: string | undefined,
+): Apns.ApnsAlert {
+  const summary =
+    state.phase === "completed" && lastReply !== undefined ? replySummary(lastReply) : undefined;
   return {
     title: truncate(state.threadTitle),
-    body: truncate(`${STATUS_BY_PHASE[state.phase] ?? state.headline}: ${state.projectTitle}`),
+    body:
+      summary ??
+      truncate(`${STATUS_BY_PHASE[state.phase] ?? state.headline}: ${state.projectTitle}`),
     environmentId: state.environmentId,
     threadId: state.threadId,
     deepLink: state.deepLink,
@@ -204,6 +268,8 @@ export class DirectPush extends Context.Service<
     readonly publish: (input: {
       readonly threadId: ThreadId;
       readonly state: RelayAgentActivityState | null;
+      /** The finished run's last reply; a completion alert opens with it. */
+      readonly lastReply?: string | undefined;
     }) => Effect.Effect<void>;
     readonly registerLiveActivity: (
       request: DirectPushLiveActivityRegistrationRequest,
@@ -303,7 +369,10 @@ export const make = Effect.gen(function* () {
     return { apnsConfigured };
   });
 
-  const sendToDevices = Effect.fnUntraced(function* (state: RelayAgentActivityState) {
+  const sendToDevices = Effect.fnUntraced(function* (
+    state: RelayAgentActivityState,
+    lastReply: string | undefined,
+  ) {
     const devices = (yield* loadDevices).filter((device) => deviceWantsAlert(device, state.phase));
     if (devices.length === 0) return;
     const credentials = yield* readApnsCredentials(secrets);
@@ -313,7 +382,7 @@ export const make = Effect.gen(function* () {
       });
       return;
     }
-    const alert = alertForState(state);
+    const alert = alertForState(state, lastReply);
     const results = yield* Effect.forEach(
       devices,
       (device) =>
@@ -517,7 +586,7 @@ export const make = Effect.gen(function* () {
         yield* Effect.gen(function* () {
           const nowMs = (yield* DateTime.now).epochMilliseconds;
           if (!shouldAlertForState({ previous, state, startedAtMs, nowMs })) return;
-          yield* sendToDevices(state);
+          yield* sendToDevices(state, input.lastReply);
         }).pipe(Effect.catchCause((cause) => Effect.logWarning("direct push failed", { cause })));
       }
       yield* deliverLiveActivities;

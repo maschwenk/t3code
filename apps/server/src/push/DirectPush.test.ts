@@ -202,6 +202,48 @@ describe("DirectPush", () => {
   );
 });
 
+describe("completion alert text", () => {
+  it.effect("opens a completion alert with what the run said it did", () =>
+    Effect.gen(function* () {
+      const { push, requests } = yield* makeDirectPush();
+      yield* push.registerDevice(phone());
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("completed"),
+        lastReply:
+          "## Summary\n\nThe flaky test was a **race** in `startServer`; it now waits for the port. CI is green.",
+      });
+      const failedThread = ThreadId.make("thread-2");
+      yield* push.publish({
+        threadId: failedThread,
+        state: activity("failed", undefined, failedThread),
+        lastReply: "I started on it.",
+      });
+
+      assert.deepStrictEqual(
+        requests.map((request) => request.alert.body),
+        ["The flaky test was a race in startServer; it now waits for the port.", "Failed: t3code"],
+      );
+    }),
+  );
+
+  it("skips headings, bold labels, code and tables, and adds a second sentence to a short first", () => {
+    assert.equal(
+      DirectPush.replySummary(
+        "**What changed**\n\n```ts\nconst x = 1;\n```\n\nDone. Live Activities ship in [the PR](https://example.com/1) once it merges.\n\n| a | b |",
+      ),
+      "Done. Live Activities ship in the PR once it merges.",
+    );
+    assert.isUndefined(DirectPush.replySummary("```\nonly code\n```"));
+  });
+
+  it("caps a long opening sentence at about four lines", () => {
+    const summary = DirectPush.replySummary(`${"word ".repeat(80)}end.`);
+    assert.isAtMost(summary?.length ?? 0, 180);
+    assert.isTrue(summary?.endsWith("..."));
+  });
+});
+
 interface CardContent {
   readonly event: string;
   readonly subtitle: string | null;

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as DateTime from "effect/DateTime";
 
 import * as LiveActivity from "./liveActivity.ts";
 
@@ -19,7 +20,7 @@ function state(
     phase,
     headline: "Agent update",
     modelTitle: "claude-opus-5-5",
-    updatedAt: new Date(NOW_MS - index * 1_000).toISOString(),
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(NOW_MS - index * 1_000)),
     deepLink: `/threads/env-1/thread-${index}`,
   };
 }
