@@ -1,7 +1,13 @@
-import type { DirectPushRegistrationResult, ThreadId } from "@t3tools/contracts";
+import type {
+  DirectPushLiveActivityRegistrationRequest,
+  DirectPushLiveActivityRegistrationResult,
+  DirectPushRegistrationResult,
+  ThreadId,
+} from "@t3tools/contracts";
 import {
   RelayAgentAwarenessPreferences,
   RelayApnsEnvironment,
+  type RelayAgentActivityAggregateState,
   type RelayAgentActivityState,
   type RelayDeviceRegistrationRequest,
 } from "@t3tools/contracts/relay";
@@ -11,16 +17,23 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as Apns from "./apns.ts";
+import * as LiveActivity from "./liveActivity.ts";
 
 const DIRECT_PUSH_DEVICES_SECRET = "direct-push-devices";
 export const DIRECT_PUSH_APNS_CREDENTIALS_SECRET = "direct-push-apns-credentials";
 
 const MAX_DEVICES = 20;
 const MAX_ALERT_TEXT_LENGTH = 120;
+// A lock screen banner shows about four lines of body text.
+const MAX_SUMMARY_LENGTH = 180;
+// A sentence shorter than this ("Done.") says little; the summary takes the next one too.
+const MIN_SUMMARY_LENGTH = 40;
 // Matches the relay: a completion older than this is a replay, not news.
 const TERMINAL_ALERT_FRESHNESS_MS = 2 * 60 * 1_000;
 // Apple's answers for a token that will never work again.
@@ -29,6 +42,11 @@ const PERMANENT_TOKEN_REASONS = new Set([
   "DeviceTokenNotForTopic",
   "Unregistered",
 ]);
+// A card the phone just started may be waiting on its thread's first publish; don't end it yet.
+const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
+// Re-sends an unchanged card this often while work runs, so it never reaches its stale date.
+const QUIET_CARD_REFRESH_MS = 5 * 60 * 1_000;
+const LIVE_ACTIVITY_SWEEP_INTERVAL = "1 minute";
 
 const AppleId = Schema.String.check(
   Schema.makeFilter((value) => /^[A-Z0-9]{10}$/.test(value), {
@@ -51,10 +69,21 @@ const StoredDevice = Schema.Struct({
   pushToken: Schema.String,
   preferences: RelayAgentAwarenessPreferences,
   registeredAt: Schema.String,
+  // The phone's Live Activity card, while this environment drives it.
+  activityPushToken: Schema.optional(Schema.String),
+  activityRegisteredAt: Schema.optional(Schema.String),
 });
 export type StoredDevice = typeof StoredDevice.Type;
 
 const StoredDevices = Schema.Struct({ devices: Schema.Array(StoredDevice) });
+
+interface LiveActivitySend {
+  readonly device: StoredDevice;
+  readonly token: string;
+  readonly event: "update" | "end";
+  readonly state: RelayAgentActivityAggregateState | null;
+  readonly highPriority: boolean;
+}
 
 const decodeStoredDevices = Schema.decodeUnknownOption(Schema.fromJsonString(StoredDevices));
 const encodeStoredDevices = Schema.encodeSync(Schema.fromJsonString(StoredDevices));
@@ -152,10 +181,70 @@ const STATUS_BY_PHASE: Partial<Record<Phase, string>> = {
   failed: "Failed",
 };
 
-function alertForState(state: RelayAgentActivityState): Apns.ApnsAlert {
+function isDecorationLine(line: string): boolean {
+  return (
+    /^#{1,6}\s/.test(line) ||
+    line.startsWith("|") ||
+    line.startsWith("<!--") ||
+    /^([-*_])\1{2,}$/.test(line) ||
+    // A line that is only a bold label, such as "**What changed**".
+    /^(\*\*|__)[^*_]+(\*\*|__):?$/.test(line)
+  );
+}
+
+/**
+ * The opening of an agent's reply as plain text: its first sentence, or two when the first is
+ * very short. Markdown, code blocks, headings and tables are dropped. Undefined when nothing is left.
+ */
+export function replySummary(reply: string): string | undefined {
+  const lines = reply
+    .replace(/```[\s\S]*?(```|$)/g, "\n\n")
+    .split("\n")
+    .map((line) => line.trim());
+  const paragraph: Array<string> = [];
+  for (const line of lines) {
+    if (line === "") {
+      if (paragraph.length > 0) break;
+      continue;
+    }
+    if (isDecorationLine(line)) {
+      if (paragraph.length > 0) break;
+      continue;
+    }
+    paragraph.push(line.replace(/^([-*+]|\d+[.)])\s+/, "").replace(/^>\s*/, ""));
+  }
+  const plain = paragraph
+    .join(" ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|`|~~/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain === "") return undefined;
+  const sentences = plain.split(/(?<=[.!?])\s+(?=[A-Z0-9"'([])/);
+  let summary = "";
+  for (const sentence of sentences) {
+    const next = summary === "" ? sentence : `${summary} ${sentence}`;
+    if (summary !== "" && next.length > MAX_SUMMARY_LENGTH) break;
+    summary = next;
+    if (summary.length >= MIN_SUMMARY_LENGTH) break;
+  }
+  return summary.length <= MAX_SUMMARY_LENGTH
+    ? summary
+    : `${summary.slice(0, MAX_SUMMARY_LENGTH - 3).trimEnd()}...`;
+}
+
+function alertForState(
+  state: RelayAgentActivityState,
+  lastReply: string | undefined,
+): Apns.ApnsAlert {
+  const summary =
+    state.phase === "completed" && lastReply !== undefined ? replySummary(lastReply) : undefined;
   return {
     title: truncate(state.threadTitle),
-    body: truncate(`${STATUS_BY_PHASE[state.phase] ?? state.headline}: ${state.projectTitle}`),
+    body:
+      summary ??
+      truncate(`${STATUS_BY_PHASE[state.phase] ?? state.headline}: ${state.projectTitle}`),
     environmentId: state.environmentId,
     threadId: state.threadId,
     deepLink: state.deepLink,
@@ -172,11 +261,26 @@ export class DirectPush extends Context.Service<
       deviceId: string,
     ) => Effect.Effect<void, ServerSecretStore.SecretStoreError>;
     readonly hasDevices: Effect.Effect<boolean>;
-    /** Alerts registered devices when a confirmed thread state is news. Never fails. */
+    /**
+     * Alerts registered devices when a confirmed thread state is news, and repaints their Live
+     * Activity cards. Never fails.
+     */
     readonly publish: (input: {
       readonly threadId: ThreadId;
       readonly state: RelayAgentActivityState | null;
+      /** The finished run's last reply; a completion alert opens with it. */
+      readonly lastReply?: string | undefined;
     }) => Effect.Effect<void>;
+    readonly registerLiveActivity: (
+      request: DirectPushLiveActivityRegistrationRequest,
+    ) => Effect.Effect<
+      DirectPushLiveActivityRegistrationResult,
+      ServerSecretStore.SecretStoreError
+    >;
+    /** What a newly started card should show: this environment's current threads. */
+    readonly agentActivity: Effect.Effect<RelayAgentActivityAggregateState | null>;
+    /** Ends idle cards, sends throttled changes, and keeps quiet cards from going stale. */
+    readonly sweepLiveActivities: Effect.Effect<void>;
   }
 >()("t3/push/DirectPush") {}
 
@@ -185,6 +289,14 @@ export const make = Effect.gen(function* () {
   const apns = yield* Apns.ApnsSender;
   const startedAtMs = (yield* DateTime.now).epochMilliseconds;
   const lastPhaseByThread = new Map<ThreadId, Phase>();
+  // Every published state, the card's source; publishes stop when a thread goes quiet.
+  const statesByThread = new Map<ThreadId, RelayAgentActivityState>();
+  // What each card last received, keyed by its push token, so repeats are not re-sent.
+  const sentByActivityToken = new Map<
+    string,
+    { readonly aggregate: RelayAgentActivityAggregateState; readonly atMs: number }
+  >();
+  const liveActivityLock = yield* Semaphore.make(1);
   // This process is the only writer, so the stored list is read once and written through.
   const devicesRef = yield* Ref.make<ReadonlyArray<StoredDevice> | null>(null);
 
@@ -215,6 +327,7 @@ export const make = Effect.gen(function* () {
   )(function* (request) {
     const apnsConfigured = (yield* readApnsCredentials(secrets)) !== null;
     const devices = yield* loadDevices;
+    const existing = devices.find((device) => device.deviceId === request.deviceId);
     // A reinstall keeps the APNs token but makes a new device id; one entry per token avoids double alerts.
     const others = devices.filter(
       (device) => device.deviceId !== request.deviceId && device.pushToken !== request.pushToken,
@@ -242,6 +355,12 @@ export const make = Effect.gen(function* () {
         pushToken,
         preferences: request.preferences,
         registeredAt,
+        ...(existing?.activityPushToken === undefined
+          ? {}
+          : {
+              activityPushToken: existing.activityPushToken,
+              activityRegisteredAt: existing.activityRegisteredAt ?? registeredAt,
+            }),
       },
     ]
       .toSorted((a, b) => b.registeredAt.localeCompare(a.registeredAt))
@@ -250,7 +369,10 @@ export const make = Effect.gen(function* () {
     return { apnsConfigured };
   });
 
-  const sendToDevices = Effect.fnUntraced(function* (state: RelayAgentActivityState) {
+  const sendToDevices = Effect.fnUntraced(function* (
+    state: RelayAgentActivityState,
+    lastReply: string | undefined,
+  ) {
     const devices = (yield* loadDevices).filter((device) => deviceWantsAlert(device, state.phase));
     if (devices.length === 0) return;
     const credentials = yield* readApnsCredentials(secrets);
@@ -260,7 +382,7 @@ export const make = Effect.gen(function* () {
       });
       return;
     }
-    const alert = alertForState(state);
+    const alert = alertForState(state, lastReply);
     const results = yield* Effect.forEach(
       devices,
       (device) =>
@@ -309,6 +431,140 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const setActivityToken = Effect.fnUntraced(function* (
+    deviceId: string,
+    activityPushToken: string | null,
+  ) {
+    const devices = yield* loadDevices;
+    const registeredAt = DateTime.formatIso(yield* DateTime.now);
+    yield* saveDevices(
+      devices.map((device) => {
+        if (device.deviceId !== deviceId) return device;
+        const { activityPushToken: _token, activityRegisteredAt: _at, ...rest } = device;
+        return activityPushToken === null
+          ? rest
+          : { ...rest, activityPushToken, activityRegisteredAt: registeredAt };
+      }),
+    );
+  });
+
+  const deliverLiveActivitiesUnsafe = Effect.fnUntraced(function* () {
+    const devices = (yield* loadDevices).flatMap((device) =>
+      device.activityPushToken === undefined ? [] : [{ device, token: device.activityPushToken }],
+    );
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+    for (const [threadId, state] of statesByThread) {
+      if (!LiveActivity.isDisplayable(state, nowMs)) statesByThread.delete(threadId);
+    }
+    if (devices.length === 0) return;
+    const aggregate = LiveActivity.makeAggregateState({
+      states: [...statesByThread.values()],
+      nowMs,
+    });
+    const sends = devices.flatMap(({ device, token }): ReadonlyArray<LiveActivitySend> => {
+      const sent = sentByActivityToken.get(token) ?? null;
+      const wanted = device.preferences.liveActivitiesEnabled;
+      if (!wanted || aggregate === null) {
+        const armedAt = Option.flatMap(
+          Option.fromUndefinedOr(device.activityRegisteredAt),
+          DateTime.make,
+        );
+        if (
+          wanted &&
+          Option.isSome(armedAt) &&
+          nowMs - armedAt.value.epochMilliseconds < FRESHLY_ARMED_GRACE_MS
+        ) {
+          return [];
+        }
+        return [{ device, token, event: "end", state: null, highPriority: true }];
+      }
+      const quietTooLong =
+        sent !== null && aggregate.activeCount > 0 && nowMs - sent.atMs >= QUIET_CARD_REFRESH_MS;
+      if (
+        !quietTooLong &&
+        !LiveActivity.shouldUpdate({
+          previous: sent?.aggregate ?? null,
+          next: aggregate,
+          lastSentAtMs: sent?.atMs ?? null,
+          nowMs,
+        })
+      ) {
+        return [];
+      }
+      return [
+        {
+          device,
+          token,
+          event: "update",
+          state: aggregate,
+          highPriority: sent === null || LiveActivity.isTransition(sent.aggregate, aggregate),
+        },
+      ];
+    });
+    if (sends.length === 0) return;
+    const credentials = yield* readApnsCredentials(secrets);
+    if (credentials === null) return;
+    const nowSeconds = Math.floor(nowMs / 1_000);
+    yield* Effect.forEach(
+      sends,
+      Effect.fnUntraced(function* (send: LiveActivitySend) {
+        const push = LiveActivity.makeLiveActivityPush({ ...send, nowSeconds });
+        const response = yield* apns
+          .sendLiveActivity(credentials, {
+            token: send.token,
+            topic: send.device.bundleId,
+            environment: send.device.apsEnvironment,
+            priority: push.priority,
+            payload: push.payload,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("direct push live activity send failed", {
+                deviceId: send.device.deviceId,
+                event: send.event,
+                error: error.message,
+              }).pipe(Effect.as(null)),
+            ),
+          );
+        if (response === null) return;
+        const delivered = response.status >= 200 && response.status < 300;
+        const tokenIsDead =
+          response.reason !== null && PERMANENT_TOKEN_REASONS.has(response.reason);
+        if (delivered && send.state !== null && send.event === "update") {
+          sentByActivityToken.set(send.token, { aggregate: send.state, atMs: nowMs });
+        }
+        if ((delivered && send.event === "end") || tokenIsDead) {
+          sentByActivityToken.delete(send.token);
+          yield* setActivityToken(send.device.deviceId, null);
+        }
+        if (!delivered) {
+          yield* Effect.logWarning("APNs rejected a Live Activity push", {
+            deviceId: send.device.deviceId,
+            event: send.event,
+            status: response.status,
+            reason: response.reason,
+            droppingCard: tokenIsDead,
+          });
+          return;
+        }
+        yield* Effect.logInfo("direct push live activity sent", {
+          deviceId: send.device.deviceId,
+          event: send.event,
+          activeCount: send.state?.activeCount ?? 0,
+        });
+      }),
+      { concurrency: 4, discard: true },
+    );
+  });
+
+  const deliverLiveActivities = liveActivityLock
+    .withPermit(deliverLiveActivitiesUnsafe())
+    .pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("direct push live activity failed", { cause }),
+      ),
+    );
+
   return DirectPush.of({
     registerDevice,
     unregisterDevice: Effect.fn("DirectPush.unregisterDevice")(function* (deviceId) {
@@ -318,21 +574,54 @@ export const make = Effect.gen(function* () {
       Effect.map((devices) => devices.length > 0),
       Effect.orElseSucceed(() => false),
     ),
-    publish: Effect.fn("DirectPush.publish")(
-      function* (input) {
-        const previous = lastPhaseByThread.get(input.threadId);
-        if (input.state === null) {
-          lastPhaseByThread.delete(input.threadId);
-          return;
-        }
+    publish: Effect.fn("DirectPush.publish")(function* (input) {
+      const previous = lastPhaseByThread.get(input.threadId);
+      if (input.state === null) {
+        lastPhaseByThread.delete(input.threadId);
+        statesByThread.delete(input.threadId);
+      } else {
         lastPhaseByThread.set(input.threadId, input.state.phase);
-        const nowMs = (yield* DateTime.now).epochMilliseconds;
-        if (!shouldAlertForState({ previous, state: input.state, startedAtMs, nowMs })) return;
-        yield* sendToDevices(input.state);
-      },
-      Effect.catchCause((cause) => Effect.logWarning("direct push failed", { cause })),
-    ),
+        statesByThread.set(input.threadId, input.state);
+        const state = input.state;
+        yield* Effect.gen(function* () {
+          const nowMs = (yield* DateTime.now).epochMilliseconds;
+          if (!shouldAlertForState({ previous, state, startedAtMs, nowMs })) return;
+          yield* sendToDevices(state, input.lastReply);
+        }).pipe(Effect.catchCause((cause) => Effect.logWarning("direct push failed", { cause })));
+      }
+      yield* deliverLiveActivities;
+    }),
+    registerLiveActivity: Effect.fn("DirectPush.registerLiveActivity")(function* (request) {
+      const device = (yield* loadDevices).find(
+        (candidate) => candidate.deviceId === request.deviceId,
+      );
+      if (device === undefined) return { registered: false };
+      if (device.activityPushToken !== request.activityPushToken) {
+        if (device.activityPushToken !== undefined) {
+          sentByActivityToken.delete(device.activityPushToken);
+        }
+        yield* setActivityToken(request.deviceId, request.activityPushToken);
+      }
+      // Paint a card the phone just started with this environment's rows right away.
+      if (request.activityPushToken !== null) yield* deliverLiveActivities;
+      return { registered: true };
+    }),
+    agentActivity: Effect.gen(function* () {
+      const nowMs = (yield* DateTime.now).epochMilliseconds;
+      return LiveActivity.makeAggregateState({ states: [...statesByThread.values()], nowMs });
+    }),
+    sweepLiveActivities: deliverLiveActivities,
   });
 });
 
-export const layer = Layer.effect(DirectPush, make).pipe(Layer.provide(Apns.layer));
+export const layer = Layer.effect(
+  DirectPush,
+  Effect.gen(function* () {
+    const directPush = yield* make;
+    yield* directPush.sweepLiveActivities.pipe(
+      Effect.repeat(Schedule.spaced(LIVE_ACTIVITY_SWEEP_INTERVAL)),
+      Effect.forkScoped,
+    );
+    return directPush;
+  }),
+).pipe(Layer.provide(Apns.layer));

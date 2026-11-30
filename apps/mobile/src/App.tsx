@@ -37,6 +37,7 @@ import {
   installAgentNotificationNavigation,
   setAgentNotificationPathname,
 } from "./features/agent-awareness/notificationNavigation";
+import { installDirectPushLiveActivity } from "./features/agent-awareness/directPushLiveActivity";
 import { installDirectPushRegistration } from "./features/agent-awareness/directPushRegistration";
 import {
   installAppShortcuts,
@@ -212,6 +213,7 @@ const appServiceDisposers = [
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
   installDirectPushRegistration(),
+  installDirectPushLiveActivity(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),

@@ -336,6 +336,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
             apnsRequests.push(request);
             return { status: 200, reason: null };
           }),
+        sendLiveActivity: () => Effect.die("no Live Activity is registered in these tests"),
       }),
     ),
   );
