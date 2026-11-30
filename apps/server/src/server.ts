@@ -56,6 +56,7 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import * as DirectPush from "./push/DirectPush.ts";
 import { pushHttpApiLayer } from "./push/http.ts";
+import * as QuickReplySource from "./push/quickReplySource.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -723,11 +724,14 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(CompletionNotificationTriage.layer),
     // Merged out so the push routes register devices on the instance the relay publishes through.
     Layer.provideMerge(DirectPush.layer),
+    // Merged out so the push routes answer taps with the source that made the buttons.
+    Layer.provideMerge(QuickReplySource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    // Merged out too: alerts and the thread view share one set of pills per run.
+    Layer.provideMerge(layerNextStepPills),
   ),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
-  layerNextStepPills,
   layerNextStepProfileWorker,
   layerQuietRunRecorderWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),

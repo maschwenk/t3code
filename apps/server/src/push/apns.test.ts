@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { assert, describe, it } from "@effect/vitest";
+import { RunId } from "@t3tools/contracts";
 
 import { makeApnsAlertPayload, makeApnsProviderToken } from "./apns.ts";
 
@@ -60,5 +61,34 @@ describe("makeApnsAlertPayload", () => {
         },
       },
     );
+  });
+
+  const alertWithButtons = (titles: ReadonlyArray<string>) => ({
+    title: "Fix the flaky test",
+    body: "Done: t3code",
+    environmentId: "env-1",
+    threadId: "thread-1",
+    deepLink: "/threads/env-1/thread-1",
+    quickReplies: {
+      key: "alert-1",
+      runId: RunId.make("run-1"),
+      buttons: titles.map((title, index) => ({ id: `pill.${index}`, title })),
+    },
+  });
+
+  it("wakes the app's notification extension and hands it the buttons", () => {
+    const payload = makeApnsAlertPayload(alertWithButtons(["Merge it", "Run the tests"]));
+    assert.equal(payload.aps["mutable-content"], 1);
+    assert.deepStrictEqual(payload.body.quickReplies?.buttons, [
+      { id: "pill.0", title: "Merge it" },
+      { id: "pill.1", title: "Run the tests" },
+    ]);
+  });
+
+  it("drops the buttons rather than send a payload Apple would reject as too big", () => {
+    const payload = makeApnsAlertPayload(alertWithButtons(Array(80).fill("x".repeat(48))));
+    assert.notProperty(payload.aps, "mutable-content");
+    assert.notProperty(payload.body, "quickReplies");
+    assert.isAtMost(Buffer.byteLength(JSON.stringify(payload)), 4_096);
   });
 });

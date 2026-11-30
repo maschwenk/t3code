@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp2 from "node:http2";
 
+import type { DirectPushQuickReplies } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,8 @@ export interface ApnsAlert {
   readonly environmentId: string;
   readonly threadId: string;
   readonly deepLink: string;
+  /** Buttons the phone's notification extension shows; the alert still works without them. */
+  readonly quickReplies?: DirectPushQuickReplies | undefined;
 }
 
 export interface ApnsAlertRequest {
@@ -80,9 +83,27 @@ export function makeApnsProviderToken(
   return `${signingInput}.${signature.toString("base64url")}`;
 }
 
+// Apple rejects alert payloads over 4 KB; leave room for the JSON framing APNs counts.
+const MAX_ALERT_PAYLOAD_BYTES = 4_000;
+
+export interface ApnsAlertPayload {
+  readonly aps: {
+    readonly alert: { readonly title: string; readonly body: string };
+    readonly sound: string;
+    readonly "thread-id": string;
+    readonly "mutable-content"?: 1;
+  };
+  readonly body: {
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly deepLink: string;
+    readonly quickReplies?: DirectPushQuickReplies;
+  };
+}
+
 /** Same shape as the relay's alerts, so the app's tap handling opens the thread either way. */
-export function makeApnsAlertPayload(alert: ApnsAlert) {
-  return {
+export function makeApnsAlertPayload(alert: ApnsAlert): ApnsAlertPayload {
+  const payload: ApnsAlertPayload = {
     aps: {
       alert: { title: alert.title, body: alert.body },
       sound: "default",
@@ -96,6 +117,15 @@ export function makeApnsAlertPayload(alert: ApnsAlert) {
       deepLink: alert.deepLink,
     },
   };
+  if (alert.quickReplies === undefined || alert.quickReplies.buttons.length === 0) return payload;
+  // `mutable-content` wakes the app's notification extension, which turns `quickReplies` into buttons.
+  const withButtons: ApnsAlertPayload = {
+    aps: { ...payload.aps, "mutable-content": 1 },
+    body: { ...payload.body, quickReplies: alert.quickReplies },
+  };
+  return Buffer.byteLength(JSON.stringify(withButtons)) <= MAX_ALERT_PAYLOAD_BYTES
+    ? withButtons
+    : payload;
 }
 
 function reasonFromBody(body: string): string | null {

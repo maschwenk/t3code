@@ -7,6 +7,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type Project,
+  type RunId,
   type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -58,6 +59,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as DirectPush from "../push/DirectPush.ts";
+import { DirectPushQuickReplySource } from "../push/quickReplies.ts";
 import { forkParked } from "../serverActivation.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
@@ -437,6 +439,7 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const completionTriage = yield* CompletionNotificationTriage.CompletionNotificationTriage;
   const directPush = yield* DirectPush.DirectPush;
+  const quickReplySource = yield* DirectPushQuickReplySource;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
@@ -545,10 +548,20 @@ export const make = Effect.gen(function* () {
       readonly reason: string;
     }) {
       // Repeats of a published state are not transitions, so relay retries cannot double-alert here.
+      const subject = yield* readAlertSubject(input.state);
+      const alertState = input.state;
       yield* directPush.publish({
         threadId,
         state: input.state,
-        lastReply: yield* readCompletedReply(input.state),
+        lastReply: subject.lastReply,
+        quickReplies:
+          alertState === null
+            ? undefined
+            : quickReplySource.forAlert({
+                state: alertState,
+                runId: subject.runId,
+                requestId: subject.requestId,
+              }),
       });
       if (relayConfig === null) return;
       if (cachedRelayClient === undefined) {
@@ -664,7 +677,13 @@ export const make = Effect.gen(function* () {
     // alerts on every move into completed.
     const requiresConfirmation = snapshot.state === null || snapshot.state?.phase === "completed";
     if (requiresConfirmation) {
-      if (snapshot.state?.phase === "completed") heldCompletions.add(threadId);
+      if (snapshot.state?.phase === "completed") {
+        heldCompletions.add(threadId);
+        // The alert is now certain, so its pill buttons can start before the hold ends.
+        if (threadShell?.latestRunId != null && (yield* directPush.hasDevices)) {
+          yield* quickReplySource.prepare(threadId, threadShell.latestRunId);
+        }
+      }
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       const deadline = publishConfirmDeadlines.get(threadId);
       if (deadline === undefined) {
@@ -765,12 +784,9 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.map((snapshot) => snapshot.threads[0] ?? null));
 
   // Direct push alerts say what a finished run did. Only they read it: the reply never goes to the relay.
-  const readCompletedReply = Effect.fnUntraced(
-    function* (state: RelayAgentActivityState | null) {
-      if (state?.phase !== "completed" || !(yield* directPush.hasDevices)) return undefined;
-      const runId = (yield* readAwarenessThread(state.threadId))?.latestRunId;
-      if (runId == null) return undefined;
-      const { messages } = yield* threads.getThreadRecords(state.threadId, ["messages"], {
+  const readRunReply = Effect.fnUntraced(
+    function* (threadId: ThreadId, runId: RunId) {
+      const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
         messageRunIds: [runId],
       });
       return lastFinishedReply(messages, runId);
@@ -781,6 +797,37 @@ export const make = Effect.gen(function* () {
       ),
     ),
   );
+
+  // What a direct push alert reports: the finished run and its reply, or the pending question.
+  // Its buttons answer that run or question.
+  const readAlertSubject = Effect.fnUntraced(function* (
+    state: RelayAgentActivityState | null,
+  ): Effect.fn.Return<{
+    readonly runId?: RunId;
+    readonly requestId?: RuntimeRequestId;
+    readonly lastReply?: string | undefined;
+  }> {
+    if (
+      (state?.phase !== "completed" && state?.phase !== "waiting_for_input") ||
+      !(yield* directPush.hasDevices)
+    ) {
+      return {};
+    }
+    const thread = yield* readAwarenessThread(state.threadId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logDebug("direct push alert goes without its run or question", { cause }).pipe(
+          Effect.as(null),
+        ),
+      ),
+    );
+    if (state.phase === "waiting_for_input") {
+      const pending = thread?.pendingRuntimeRequest;
+      return pending?.kind === "user_input" ? { requestId: pending.id } : {};
+    }
+    const runId = thread?.latestRunId;
+    if (runId == null) return {};
+    return { runId, lastReply: yield* readRunReply(state.threadId, runId) };
+  });
 
   // The subagent helpers below are untraced: they run per event inside
   // publishThreadUnsafe, whose span already covers them.

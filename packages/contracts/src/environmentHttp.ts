@@ -103,6 +103,8 @@ import {
   DirectPushDeviceUnregisterRequest,
   DirectPushLiveActivityRegistrationRequest,
   DirectPushLiveActivityRegistrationResult,
+  DirectPushQuickReplyRequest,
+  DirectPushQuickReplyResult,
   DirectPushRegistrationResult,
 } from "./directPush.ts";
 
@@ -1103,6 +1105,14 @@ class EnvironmentPushHttpApi extends HttpApiGroup.make("push")
     HttpApiEndpoint.get("agentActivity", "/api/push/agent-activity", {
       headers: OptionalBearerHeaders,
       success: RelayAgentActivitySnapshotResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("quickReply", "/api/push/quick-reply", {
+      headers: OptionalBearerHeaders,
+      payload: DirectPushQuickReplyRequest,
+      success: DirectPushQuickReplyResult,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
