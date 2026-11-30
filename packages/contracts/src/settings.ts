@@ -1495,6 +1495,11 @@ export const ServerSettings = Schema.Struct({
    * worth an alert, and stay quiet when it did not.
    */
   notificationTriage: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Phone alerts for finished threads say what the run did in one sentence the text generation
+   * model writes. Off, they open with the reply's first sentence instead.
+   */
+  notificationSummaries: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
@@ -1978,6 +1983,7 @@ export const ServerSettingsPatch = Schema.Struct({
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   autoRenameRecentThreads: Schema.optionalKey(Schema.Boolean),
   notificationTriage: Schema.optionalKey(Schema.Boolean),
+  notificationSummaries: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),

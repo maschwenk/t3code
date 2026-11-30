@@ -45,6 +45,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as Apns from "../push/apns.ts";
 import * as DirectPush from "../push/DirectPush.ts";
+import * as AlertText from "../push/alertText.ts";
 import { DirectPushQuickReplySource } from "../push/quickReplies.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
@@ -178,6 +179,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly triage?: (runId: RunId) => Effect.Effect<boolean>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly quickReplies?: DirectPushQuickReplySource["Service"];
+    readonly alertText?: AlertText.AlertText["Service"];
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -352,6 +354,15 @@ const makeTestRelay = Effect.fnUntraced(function* (
           prepare: () => Effect.void,
           forAlert: () => Effect.undefined,
           commandFor: () => Effect.succeed(null),
+        }),
+    ),
+    Effect.provideService(
+      AlertText.AlertText,
+      options.alertText ??
+        AlertText.AlertText.of({
+          prepare: () => Effect.void,
+          completionSummary: () => Effect.undefined,
+          requestText: () => Effect.undefined,
         }),
     ),
     Effect.provideService(CompletionNotificationTriage.CompletionNotificationTriage, triage),
@@ -1360,6 +1371,54 @@ describe("direct push through the publish pipeline", () => {
         ["Done: Project"],
       );
     }),
+  );
+
+  it.effect(
+    "opens a finished thread's alert with its summary and an approval's alert with what it runs",
+    () =>
+      Effect.gen(function* () {
+        const runId = RunId.make("run:summarized");
+        const prepared: Array<string> = [];
+        const { relay, currentShell, directPush, secrets, apnsRequests } = yield* makeTestRelay({
+          linked: false,
+          alertText: AlertText.AlertText.of({
+            prepare: (_threadId, preparedRunId) =>
+              Effect.sync(() => void prepared.push(preparedRunId)),
+            completionSummary: (_threadId, summarizedRunId) =>
+              Effect.succeed(
+                summarizedRunId === runId ? "Merged the fix and CI is green." : undefined,
+              ),
+            requestText: (_threadId, requestId) =>
+              Effect.succeed(requestId === "request-run-tests" ? "Run: pnpm test" : undefined),
+          }),
+        });
+        yield* storeApnsKey(secrets);
+        yield* directPush.registerDevice(PHONE);
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(currentShell, shell({ status: "completed", latestRunId: runId }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepStrictEqual(prepared, [runId], "the hold starts the summary");
+
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        yield* directPush.awaitAlerts;
+        yield* Ref.set(
+          currentShell,
+          shell({
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("request-run-tests"),
+              kind: "command",
+              createdAt: DateTime.makeUnsafe(NOW),
+            },
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+
+        assert.deepStrictEqual(
+          sentAlerts(apnsRequests).map((alert) => alert.body),
+          ["Merged the fix and CI is green.", "Run: pnpm test"],
+        );
+      }),
   );
 
   it.effect(

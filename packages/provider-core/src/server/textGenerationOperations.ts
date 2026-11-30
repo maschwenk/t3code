@@ -9,6 +9,7 @@ import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildCompletionSummaryPrompt,
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
   buildNextStepProfilePrompt,
@@ -209,6 +210,17 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     });
   });
 
+  const summarizeCompletion: ProviderTextGeneration["summarizeCompletion"] = Effect.fn(
+    `${name}.summarizeCompletion`,
+  )(function* (input) {
+    return yield* run({
+      operation: "summarizeCompletion",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildCompletionSummaryPrompt(input),
+    });
+  });
+
   const checkSettlementReply: ProviderTextGeneration["checkSettlementReply"] = Effect.fn(
     `${name}.checkSettlementReply`,
   )(function* (input) {
@@ -249,6 +261,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateThreadTitle,
     generateReviewGuide,
     triageCompletion,
+    summarizeCompletion,
     checkSettlementReply,
     suggestNextPrompt,
     summarizeNextStepProfile,

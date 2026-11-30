@@ -5,6 +5,7 @@ import { type BranchNamingOptions, type ChatAttachment, NextStepPill } from "@t3
 
 import { limitSection } from "./textGenerationUtils.ts";
 import type {
+  CompletionSummaryInput,
   NextStepExample,
   NextStepProfileInput,
   NextStepsInput,
@@ -578,6 +579,36 @@ export function buildCompletionTriagePrompt(input: CompletionTriagePromptInput) 
   ].join("\n");
 
   return { prompt, outputSchema: Schema.Struct({ notify: Schema.Boolean }) };
+}
+
+export type CompletionSummaryPromptInput = Omit<CompletionSummaryInput, "cwd" | "modelSelection">;
+
+/** Asks for the sentence a phone alert shows when a run finishes. */
+export function buildCompletionSummaryPrompt(input: CompletionSummaryPromptInput) {
+  // Replies often end with their outcome, so a long reply keeps its end.
+  const reply =
+    input.reply.length <= 12_000
+      ? input.reply
+      : `${EARLIER_CONTENT_TRUNCATION_MARKER}${input.reply.slice(-12_000)}`;
+  const prompt = [
+    "A coding agent just finished a turn. Write the body of the phone notification that tells the user what came of it.",
+    "Return a JSON object with key: summary (string).",
+    "- One sentence of plain text, at most 120 characters. No markdown, quotes, or emoji.",
+    "- Lead with the outcome: what was done, found, or decided, or what the agent now needs from the user.",
+    '- Say it plainly, as a status the user can act on. Don\'t start with "The agent", "I", or "Done".',
+    "- Use the reply's own names for things and add nothing it doesn't say.",
+    "- The notification already shows the thread title above this sentence, so don't repeat it.",
+    "",
+    `Thread title: ${limitSection(input.title, 200)}`,
+    "",
+    "Message that started the turn:",
+    limitSection(input.request, 4_000),
+    "",
+    "Agent's final reply:",
+    reply,
+  ].join("\n");
+
+  return { prompt, outputSchema: Schema.Struct({ summary: Schema.String }) };
 }
 
 export type SettlementReplyPromptInput = Omit<SettlementReplyCheckInput, "cwd" | "modelSelection">;
