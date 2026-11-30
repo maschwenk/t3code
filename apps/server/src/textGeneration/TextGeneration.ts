@@ -50,7 +50,8 @@ type TextGenerationOp =
   | "generateTranscriptionPostProcessing"
   | "triageCompletion"
   | "checkSettlementReply"
-  | "suggestNextPrompt";
+  | "suggestNextPrompt"
+  | "summarizeNextStepProfile";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -227,6 +228,17 @@ export const make = Effect.gen(function* () {
         service.suggestNextPrompt({ ...input, modelSelection }),
       );
     }),
+    summarizeNextStepProfile: Effect.fn("TextGeneration.summarizeNextStepProfile")(
+      function (input) {
+        return generate(
+          "summarizeNextStepProfile",
+          input.modelSelection,
+          null,
+          (service, modelSelection) =>
+            service.summarizeNextStepProfile({ ...input, modelSelection }),
+        );
+      },
+    ),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
       return generate(
         "generateThreadTitle",

@@ -1,11 +1,13 @@
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { limitTitleMessage } from "./threadTitleContext.ts";
-import type { BranchNamingOptions, ChatAttachment } from "@t3tools/contracts";
+import { type BranchNamingOptions, type ChatAttachment, NextStepPill } from "@t3tools/contracts";
 
 import { limitSection } from "./textGenerationUtils.ts";
 import type {
-  PromptSuggestionInput,
+  NextStepExample,
+  NextStepProfileInput,
+  NextStepsInput,
   ReviewGuideStackLayer,
   SettlementReplyCheckInput,
 } from "./textGeneration.ts";
@@ -624,44 +626,122 @@ export function buildSettlementReplyPrompt(input: SettlementReplyPromptInput) {
   return { prompt, outputSchema: Schema.Struct({ needsUser: Schema.Boolean }) };
 }
 
-export type PromptSuggestionPromptInput = Omit<PromptSuggestionInput, "cwd" | "modelSelection">;
+export type NextStepsPromptInput = Omit<NextStepsInput, "cwd" | "modelSelection">;
 
-/** Predicts the user's next message after a run, for the composer to offer as ghost text. */
-export function buildPromptSuggestionPrompt(input: PromptSuggestionPromptInput) {
+const NEXT_STEP_ORIGIN: Record<NextStepsPromptInput["requestOrigin"], string> = {
+  user: "the user",
+  scheduled: "a scheduled task",
+  automated: "an automated wake-up, such as a background job finishing or another agent",
+};
+
+const NEXT_STEP_OUTCOME: Record<NextStepsPromptInput["outcome"], string | null> = {
+  completed: null,
+  failed: "The run failed before the agent finished.",
+  stopped: "The user stopped the run before the agent finished.",
+};
+
+/** Formats earlier pills and what the user did with them for a model to read. */
+function formatNextStepExamples(examples: ReadonlyArray<NextStepExample>): string {
+  return examples
+    .map((example) => {
+      const offered = example.offered.map((label) => `"${label}"`).join(", ");
+      return `- In "${limitSection(example.title, 80)}", offered ${offered || "nothing"}; the user ${limitSection(example.action, 400)}`;
+    })
+    .join("\n");
+}
+
+/** Offers the messages the user is likely to send after a run, as tappable pills. */
+export function buildNextStepsPrompt(input: NextStepsPromptInput) {
   // What the user answers usually sits at the end of the reply, so a long reply keeps its end.
   const reply =
-    input.reply.length <= 12_000
-      ? input.reply
-      : `${EARLIER_CONTENT_TRUNCATION_MARKER}${input.reply.slice(-12_000)}`;
+    input.reply === null
+      ? null
+      : input.reply.length <= 10_000
+        ? input.reply
+        : `${EARLIER_CONTENT_TRUNCATION_MARKER}${input.reply.slice(-10_000)}`;
   const earlierRequests = input.earlierRequests ?? [];
+  const steering = input.steering ?? [];
+  const examples = input.examples ?? [];
+  const profile = input.profile?.trim() ?? "";
+  const outcome = NEXT_STEP_OUTCOME[input.outcome];
   const prompt = [
-    "A coding agent just finished a turn. Predict the next message the user will type into the chat, so the app can offer it for them to send with one key.",
-    "Return a JSON object with key: suggestion (string).",
-    'Predict what the user would type, not what you think they should do. The test: would they think "I was just about to type that"?',
-    '- When the reply tells the user to say a word or phrase to go ahead (Say "send", Reply "submit"), suggest exactly that word or phrase.',
-    '- When the reply asks whether to continue or asks a yes-or-no question, suggest the short answer the user would most likely give ("yes", "go ahead").',
-    "- When the reply offers options, suggest the one the user would most likely pick, based on the conversation.",
-    '- When the work is done and the next step is obvious from what the user asked for, suggest it ("run the tests", "push it").',
-    "- Match the user's style from their messages: length, casing, and punctuation.",
-    'Never suggest thanks or praise, a question, the agent\'s own voice ("Let me...", "I\'ll..."), new ideas the user did not ask about, or more than one sentence.',
-    "Use at most 12 words. Return an empty suggestion when the next step is not obvious from what the user said, after an error or misunderstanding, or when a suggestion could be unsafe or touch a sensitive topic.",
-    "",
+    "A coding agent just finished a turn. Offer the messages the user is most likely to send next, as buttons above the message box. Tapping a button sends its message to the agent right away, as if the user typed it.",
+    "Return a JSON object with key: pills (array of objects with keys: label, message, detail).",
+    '- label: the button text, 2 to 6 words, naming the exact action ("Push and open draft PR", "Retry with Sonnet", "Yes, merge it"). Never a vague label such as "Continue", "Go ahead", "Tell me more", or "Sounds good".',
+    "- message: what is sent when tapped, written the way this user writes (match their length, casing, and punctuation). Usually one short sentence that asks for exactly what the label says.",
+    "- detail: one short line saying what the agent will do.",
+    "How to choose:",
+    "- Predict what this user would send, not what you think is best. Use how they answered before to guess.",
+    "- Put the likeliest message first.",
+    "- When the reply ends by offering to do something or asking the user to say go, the first button accepts exactly that offer.",
+    "- When the reply asks a question or offers options, offer the answers the user would most likely give, using the option names the agent used.",
+    '- When the reply offers several actions the user may well want together, one button does all of them ("Do both", "Merge all three").',
+    "- When the work is done, offer the next step the user's request implies, such as opening or merging the pull request, running the tests, deploying, or having another agent review the work. Do not invent new work.",
+    "- When the run failed or was stopped, offer to retry or fix it, or to show the error.",
+    "- Users mostly answer with an instruction. Offer a status check or a request to show something (progress, a diff, a log) only when the reply leaves the user unable to decide without it.",
+    "- Offer 2 to 4 buttons. Leave out any the user is unlikely to tap; fewer is better than filler.",
+    "- Never offer thanks or praise, a message in the agent's voice, or settling, archiving, or snoozing the thread: the app has its own buttons for those.",
+    ...(profile === "" ? [] : ["", "How this user answers:", limitSection(profile, 4_000)]),
+    ...(examples.length === 0
+      ? []
+      : [
+          "",
+          "Earlier buttons and what the user did, newest first:",
+          formatNextStepExamples(examples),
+        ]),
+    ...(input.title ? ["", `Thread: ${limitSection(input.title, 200)}`] : []),
     ...(earlierRequests.length === 0
       ? []
       : [
-          "Earlier messages from the user, newest first:",
+          "",
+          "The user's earlier messages in this thread, newest first:",
           ...earlierRequests.flatMap((text, index) => [
             `[${index + 1}]`,
             limitSection(text, 1_000),
           ]),
-          "",
         ]),
-    "Message that started the turn:",
+    "",
+    `Message that started the turn, from ${NEXT_STEP_ORIGIN[input.requestOrigin]}:`,
     limitSection(input.request, 4_000),
+    ...(steering.length === 0
+      ? []
+      : [
+          "",
+          "Messages the user sent while the agent worked:",
+          ...steering.map((text) => limitSection(text, 1_000)),
+        ]),
+    ...(outcome === null ? [] : ["", outcome]),
+    ...(input.error ? ["", "Error:", limitSection(input.error, 1_000)] : []),
     "",
     "Agent's final reply:",
-    reply,
+    reply ?? "(none)",
   ].join("\n");
 
-  return { prompt, outputSchema: Schema.Struct({ suggestion: Schema.String }) };
+  return { prompt, outputSchema: Schema.Struct({ pills: Schema.Array(NextStepPill) }) };
+}
+
+export type NextStepProfilePromptInput = Omit<NextStepProfileInput, "cwd" | "modelSelection">;
+
+/** Rewrites the learned profile of how the user answers next-step pills. */
+export function buildNextStepProfilePrompt(input: NextStepProfilePromptInput) {
+  const prompt = [
+    "An app offers a user buttons with likely next messages after each turn of their coding agent. Below is what the user did with recent buttons: tapped one, edited one, typed something else, settled or snoozed the thread, or ignored them.",
+    "Write a short profile of how this user answers, for the model that picks the buttons. Return a JSON object with key: learned (string).",
+    "- Plain Markdown bullets, at most 15, each one line.",
+    "- Cover what they tap and what they skip, the actions they ask for most, what they type instead of the buttons and how (length, casing, tone, common phrases), and when they settle or snooze instead of answering.",
+    "- Quote short phrases they actually typed when they help.",
+    "- Only patterns seen more than once. Keep a point from the previous profile only when the new examples do not contradict it.",
+    "- Do not repeat or contradict the user's own notes; they win.",
+    ...(input.notes.trim() === ""
+      ? []
+      : ["", "The user's own notes:", limitSection(input.notes, 4_000)]),
+    ...(input.previous.trim() === ""
+      ? []
+      : ["", "Previous profile:", limitSection(input.previous, 4_000)]),
+    "",
+    "Recent buttons and what the user did, newest first:",
+    formatNextStepExamples(input.examples),
+  ].join("\n");
+
+  return { prompt, outputSchema: Schema.Struct({ learned: Schema.String }) };
 }

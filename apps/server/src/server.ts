@@ -229,7 +229,8 @@ import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
-import * as PromptSuggestionFallback from "./orchestration-v2/PromptSuggestionFallback.ts";
+import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
+import * as NextStepOffers from "./persistence/NextStepOffers.ts";
 import * as QuietRunRecorder from "./orchestration-v2/QuietRunRecorder.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
@@ -649,9 +650,10 @@ const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
-const layerPromptSuggestionFallbackWorker = Layer.effectDiscard(
-  PromptSuggestionFallback.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(ProjectionStoreV2.layer));
+const layerNextStepPills = NextStepPills.layer.pipe(
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(NextStepOffers.layer),
+);
 
 const layerQuietRunRecorderWorker = Layer.effectDiscard(
   QuietRunRecorder.make.pipe(Effect.flatMap((service) => service.start())),
@@ -720,7 +722,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
-  layerPromptSuggestionFallbackWorker,
+  layerNextStepPills,
   layerQuietRunRecorderWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(

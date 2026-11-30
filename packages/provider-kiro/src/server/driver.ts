@@ -57,6 +57,7 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     triageCompletion: () => unsupported("triageCompletion"),
     checkSettlementReply: () => unsupported("checkSettlementReply"),
     suggestNextPrompt: () => unsupported("suggestNextPrompt"),
+    summarizeNextStepProfile: () => unsupported("summarizeNextStepProfile"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
   };
 })();

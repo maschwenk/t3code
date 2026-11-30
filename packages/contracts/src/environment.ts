@@ -117,6 +117,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   /** Honors `promptSuggestionsEnabled`; hide its switch where this is absent. */
   promptSuggestions: Schema.optionalKey(Schema.Boolean),
+  /** Serves `orchestration.subscribeNextSteps` and `nextStepPillsModelSelection`. */
+  nextStepPills: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlementScope: Schema.optionalKey(Schema.Boolean),
   threadRestartContinuation: Schema.optionalKey(Schema.Boolean),
   projectSettingsOverrides: Schema.optionalKey(Schema.Boolean),
