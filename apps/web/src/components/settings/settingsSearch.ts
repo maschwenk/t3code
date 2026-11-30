@@ -528,10 +528,19 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "prompt-suggestions-beta",
-    title: "Suggest next prompt",
+    title: "Next-step pills",
     to: "/settings/labs",
     scope: "environment",
-    searchTerms: ["beta tab autocomplete predict next message claude codex ghost text"],
+    searchTerms: [
+      "beta suggest next prompt buttons tab autocomplete predict next message ghost text settle snooze",
+    ],
+  },
+  {
+    id: "next-step-pills-model",
+    title: "Next-step pill model",
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: ["beta next prompt suggestion buttons small model haiku"],
   },
   {
     id: "simlock-hosts",

@@ -1,14 +1,32 @@
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import { managedCapabilityDenial } from "@t3tools/contracts";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import { defaultNextStepPillsModelSelection } from "@t3tools/shared/serverSettings";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import {
+  getTextGenerationModelOptionsByInstance,
+  resolveAppModelSelectionState,
+} from "../../modelSelection";
+import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { useEnvironmentProviders } from "../../state/environments";
+import { useTextGenerationTargets } from "../../textGenerators";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
 import { ScopedSwitch } from "./ScopedSwitch";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SETTINGS_PICKER_TRIGGER_CLASSNAME,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
+import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
@@ -175,7 +193,7 @@ function PromptSuggestionsRow() {
       serverScoped
       {...searchableSetting("prompt-suggestions-beta")}
       settingKeys={["promptSuggestionsEnabled"]}
-      description="Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart."
+      description="After a turn ends, a small model offers your likely next messages as buttons above the composer. Click sends one, Option-click edits it first, ⌥1–⌥4 pick one."
       control={
         <ScopedSwitch
           settingKeys={["promptSuggestionsEnabled"]}
@@ -183,8 +201,100 @@ function PromptSuggestionsRow() {
           onCheckedChange={(checked) =>
             updateSettings({ promptSuggestionsEnabled: Boolean(checked) })
           }
-          aria-label="Suggest next prompt"
+          aria-label="Next-step pills"
         />
+      }
+    >
+      {settings.promptSuggestionsEnabled ? (
+        <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
+          <NextStepPillsModelRow />
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+/** Its own setting: changing the thread title model never changes it, or the reverse. */
+function NextStepPillsModelRow() {
+  const { environment, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const providersByEnvironment = useEnvironmentProviders();
+  const providers =
+    (environment?.serverConfig
+      ? providersByEnvironment.get(environment.environmentId)
+      : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const pillsSelection =
+    settings.nextStepPillsModelSelection ?? defaultNextStepPillsModelSelection(settings);
+  const targets = useTextGenerationTargets({
+    environmentId: environment?.environmentId ?? null,
+    settings,
+    providers: providers.filter((provider) => provider.supportsTextGeneration !== false),
+    projectId: null,
+    selections: [pillsSelection],
+  });
+  const instanceEntries = targets.entries;
+  const selection = resolveAppModelSelectionState(
+    { ...settings, textGenerationModelSelection: pillsSelection },
+    targets.providers,
+  );
+  const modelOptionsByInstance = getTextGenerationModelOptionsByInstance(
+    settings,
+    targets.providers,
+    selection.instanceId,
+    selection.model,
+  );
+  const instanceEntry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
+  const modelDisabledReason = useScopedModelDisabledReason(settings, instanceEntries, true);
+  const setModel = (next: ReturnType<typeof createModelSelection>) => {
+    const reason = modelDisabledReason(next.instanceId, next.model);
+    if (reason) {
+      toastManager.add({ type: "error", title: "Pill model not saved", description: reason });
+      return;
+    }
+    updateSettings({ nextStepPillsModelSelection: next });
+  };
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["nextStepPillsModelSelection"]}
+      {...searchableSetting("next-step-pills-model")}
+      description="The small model that picks the buttons. Pick a fast one: after 10 seconds only Settle and Snooze show."
+      control={
+        connectedEnvironments.length === 0 ? (
+          <span className="text-sm text-muted-foreground">Connect an environment first.</span>
+        ) : instanceEntry === undefined ? (
+          <span className="text-sm text-muted-foreground">
+            No text generation providers available.
+          </span>
+        ) : (
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+            <ProviderModelPicker
+              environmentId={environment?.environmentId ?? null}
+              activeInstanceId={selection.instanceId}
+              model={selection.model}
+              lockedProvider={null}
+              instanceEntries={instanceEntries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              getModelDisabledReason={modelDisabledReason}
+              onInstanceModelChange={(instanceId, model) =>
+                setModel(pickModelSelection(selection, instanceId, model))
+              }
+            />
+            <TraitsPicker
+              provider={instanceEntry.driverKind}
+              models={instanceEntry.models}
+              model={selection.model}
+              modelOptions={selection.options ?? []}
+              allowPromptInjectedEffort={false}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              onModelOptionsChange={(options) =>
+                setModel(createModelSelection(selection.instanceId, selection.model, options))
+              }
+            />
+          </div>
+        )
       }
     />
   );

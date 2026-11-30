@@ -27,6 +27,7 @@ import type {
   ChatFileAttachment,
   EnvironmentId,
   ModelSelection,
+  NextStepPill,
   ProjectId,
   PreviewAnnotationPayload,
   ThreadContextRecord,
@@ -50,6 +51,7 @@ import {
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { nextStepSnoozeUntil } from "@t3tools/client-runtime/state/next-steps";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
@@ -270,6 +272,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Kbd } from "../ui/kbd";
 import { useSoftwareKeyboardOpen } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useThreadActions } from "../../hooks/useThreadActions";
 import { usePanelAnimationSettings } from "../../panelAnimations";
 import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
@@ -290,7 +293,8 @@ import {
 } from "./preparingComposerImages";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
-import { usePromptSuggestion } from "./usePromptSuggestion";
+import { NextStepPillsRow } from "./NextStepPillsRow";
+import { useNextSteps } from "./useNextSteps";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
 // The server caches Claude's usage probe for five minutes; refreshing sooner re-reads the same numbers.
@@ -2377,16 +2381,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
 
-  // Escape dismisses the suggestion so Tab moves focus again.
-  const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
-    environmentId,
-    activeThread,
-    activeThreadRuns,
-  );
-  // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
+  // Escape dismisses the grey text so Tab moves focus again.
+  const nextSteps = useNextSteps(environmentId, activeThread, activeThreadRuns);
+  const dismissPromptSuggestion = nextSteps.dismissSuggestion;
+  // After /clear the next message starts a fresh session that cannot see what the pills refer to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
-  // Offered only where the default placeholder would show, so it never hides a pending question.
-  const offeredPromptSuggestion =
+  // Offered only where the default placeholder would show, so a pending question card always wins.
+  const nextStepsAllowed =
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
@@ -2394,10 +2395,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerContextRecords.size === 0 &&
     !isComposerApprovalState &&
     !activePendingProgress &&
+    pendingUserInputs.length === 0 &&
     !projectSelectionRequired &&
-    !showProviderUnavailable
-      ? promptSuggestion
-      : null;
+    !showProviderUnavailable;
+  const offeredPromptSuggestion = nextStepsAllowed ? nextSteps.suggestion : null;
+  const showNextStepPills =
+    nextStepsAllowed && nextSteps.available && canOperateThread && prompt.length === 0;
+  const { settleThread, snoozeThread } = useThreadActions();
+  const sendNextStep = (pill: NextStepPill) => {
+    if (!applyPromptReplacement(0, promptRef.current.length, pill.message)) return;
+    submitComposer();
+  };
+  const editNextStep = (pill: NextStepPill) => {
+    applyPromptReplacement(0, promptRef.current.length, pill.message);
+  };
+  const reportParkFailure = (title: string) => (result: { readonly _tag: string }) => {
+    if (result._tag === "Failure") toastManager.add({ type: "error", title });
+  };
+  const settleFromNextSteps = () => {
+    void settleThread(routeThreadRef).then(reportParkFailure("Failed to settle thread"));
+  };
+  const snoozeFromNextSteps = () => {
+    void snoozeThread(routeThreadRef, nextStepSnoozeUntil(settings.snoozePresets, new Date())).then(
+      reportParkFailure("Failed to snooze thread"),
+    );
+  };
+  const sendNextStepStable = useStableCallback(sendNextStep);
 
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) =>
     composerCommandKeyHandler({
@@ -3478,6 +3501,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
+      {showNextStepPills ? (
+        <NextStepPillsRow
+          pills={nextSteps.offer?.pills ?? []}
+          showSettle={activeThread?.settledOverride !== "settled"}
+          showSnooze={activeThread?.snoozedUntil == null}
+          onSend={sendNextStepStable}
+          onEdit={editNextStep}
+          onSettle={settleFromNextSteps}
+          onSnooze={snoozeFromNextSteps}
+        />
+      ) : null}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />

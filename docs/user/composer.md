@@ -158,21 +158,27 @@ the text is an unedited recalled prompt, with the caret on the first visual line
 the last visual line for `ArrowDown`, counting wrapped lines. Editing a recalled prompt turns it
 into a normal draft.
 
-## Suggested next prompt
+## Next-step pills
 
-Turn on **Suggest next prompt** in Settings > Labs. After a Claude or Codex turn completes, the
-empty composer shows a predicted next message. Fill it in, then edit or send it: on web and
-desktop press `Tab` (or `Escape` to dismiss it), and on mobile tap the button that replaces send.
-On web and desktop, if you start typing the suggestion yourself, the rest of it stays after your
-cursor, and `Tab` finishes it. Each suggestion is one extra request that reuses the turn's prompt
-cache, so it uses a little of your plan's usage. Claude skips suggestions on the first turn of a
-thread and near usage limits, and drops some it writes, such as a one-word reply like "send". When
-a Claude turn has no suggestion 10 seconds after it ends, your text generation model reads the
-turn and writes one, unless the next step isn't clear. Claude's own suggestion replaces it if it
-arrives later. Codex needs version 0.165 or later; if T3 Code manages Codex, update it in
-Settings > Providers. Codex follows a change to the setting at once; open Claude threads follow it
-after they restart. The mobile app's Settings > Labs has the same switch for each connected
-machine; update T3 Code on a machine that isn't listed.
+Turn on **Next-step pills** in Settings > Labs. When a turn ends, a small model reads your request,
+the agent's final reply, and your last few messages, and offers up to four likely next messages as
+buttons above the composer, followed by **Settle** and **Snooze until tomorrow**. Clicking or
+tapping a button sends its message as yours. To edit it first, Option-click it on web and desktop,
+or long-press it on mobile. On web and desktop, hover a button to see what it will do, press
+`⌥1` to `⌥4` to pick one, and press `Tab` to take the first, which also shows as grey text in the
+empty composer (`Escape` hides the grey text). Typing your own message works as usual.
+
+Pick the model under the switch. It is its own setting, so changing your thread title model never
+changes it. Each set of buttons is one request to it; if it fails or takes more than 10 seconds,
+only Settle and Snooze show. After a turn you started, the buttons come as soon as it ends. After
+scheduled tasks and other turns you didn't start, they come when you open the thread, so a
+check-in that runs every few minutes costs nothing until you look. A question from the agent
+always replaces the buttons. Buttons are saved with the turn, so they survive a restart.
+
+The buttons learn from what you do with them: which one you picked and how you edited it, what
+you typed instead, or whether you settled, snoozed, or ignored the thread. Each request includes
+about ten recent examples, from the same project first. To steer them yourself, write how you
+like to answer in `~/.agents/state/t3-next-steps/profile.md` on the machine running the thread.
 
 ## Edit an earlier prompt
 
