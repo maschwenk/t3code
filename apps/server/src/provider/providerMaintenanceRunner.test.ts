@@ -1036,6 +1036,7 @@ describe("providerMaintenanceRunner", () => {
           triageCompletion: () => Effect.die("unused"),
           checkSettlementReply: () => Effect.die("unused"),
           suggestNextPrompt: () => Effect.die("unused"),
+          summarizeNextStepProfile: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generateThreadTitle: () =>
             Effect.sync(() => {

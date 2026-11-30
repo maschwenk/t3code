@@ -150,6 +150,7 @@ const makeUnsupportedTextGeneration = (): ProviderTextGeneration => {
     triageCompletion: () => unsupported("triageCompletion"),
     checkSettlementReply: () => unsupported("checkSettlementReply"),
     suggestNextPrompt: () => unsupported("suggestNextPrompt"),
+    summarizeNextStepProfile: () => unsupported("summarizeNextStepProfile"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
   };
 };

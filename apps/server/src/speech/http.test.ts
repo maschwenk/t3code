@@ -70,6 +70,7 @@ const dependencies = Layer.mergeAll(
       triageCompletion: () => Effect.die("not used"),
       checkSettlementReply: () => Effect.die("not used"),
       suggestNextPrompt: () => Effect.die("not used"),
+      summarizeNextStepProfile: () => Effect.die("not used"),
     }),
   ),
 );

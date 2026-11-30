@@ -174,6 +174,31 @@ export function resolveSpeechPostProcessingModelSelection(
     : settings.textGenerationModelSelection;
 }
 
+const NEXT_STEP_PILLS_DRIVER = ProviderDriverKind.make("claudeAgent");
+const NEXT_STEP_PILLS_MODEL = "claude-haiku-5-5";
+
+/**
+ * The pill model a server saves the first time it starts with next-step pills, so the setting is
+ * its own from then on: Claude Haiku on the Claude instance thread titles use, else on the first
+ * enabled Claude instance, else the thread title model itself.
+ */
+export function defaultNextStepPillsModelSelection(settings: ServerSettings): ModelSelection {
+  const shared = settings.textGenerationModelSelection;
+  const sharedDriver = Object.hasOwn(settings.providerInstances, shared.instanceId)
+    ? settings.providerInstances[shared.instanceId]?.driver
+    : shared.instanceId;
+  if (sharedDriver === NEXT_STEP_PILLS_DRIVER) {
+    return createModelSelection(shared.instanceId, NEXT_STEP_PILLS_MODEL);
+  }
+  const claude = Object.entries(settings.providerInstances).find(
+    ([, instance]) =>
+      instance.driver === NEXT_STEP_PILLS_DRIVER && resolveProviderInstanceEnabled(instance),
+  );
+  return claude === undefined
+    ? shared
+    : createModelSelection(ProviderInstanceId.make(claude[0]), NEXT_STEP_PILLS_MODEL);
+}
+
 export interface PersistedServerObservabilitySettings {
   readonly otlpTracesUrl: string | undefined;
   readonly otlpMetricsUrl: string | undefined;
@@ -608,6 +633,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
+      : {}),
+    ...(patch.nextStepPillsModelSelection !== undefined
+      ? { nextStepPillsModelSelection: patch.nextStepPillsModelSelection }
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }

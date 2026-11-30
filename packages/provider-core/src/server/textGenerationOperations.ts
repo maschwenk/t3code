@@ -11,7 +11,8 @@ import {
   buildCommitMessagePrompt,
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
-  buildPromptSuggestionPrompt,
+  buildNextStepProfilePrompt,
+  buildNextStepsPrompt,
   buildReviewGuidePrompt,
   buildSettlementReplyPrompt,
   buildThreadTitlePrompt,
@@ -226,7 +227,18 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
       operation: "suggestNextPrompt",
       cwd: input.cwd,
       modelSelection: input.modelSelection,
-      ...buildPromptSuggestionPrompt(input),
+      ...buildNextStepsPrompt(input),
+    });
+  });
+
+  const summarizeNextStepProfile: ProviderTextGeneration["summarizeNextStepProfile"] = Effect.fn(
+    `${name}.summarizeNextStepProfile`,
+  )(function* (input) {
+    return yield* run({
+      operation: "summarizeNextStepProfile",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildNextStepProfilePrompt(input),
     });
   });
 
@@ -239,6 +251,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     triageCompletion,
     checkSettlementReply,
     suggestNextPrompt,
+    summarizeNextStepProfile,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
 }

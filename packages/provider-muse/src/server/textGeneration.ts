@@ -33,7 +33,8 @@ import {
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
   buildSettlementReplyPrompt,
-  buildPromptSuggestionPrompt,
+  buildNextStepProfilePrompt,
+  buildNextStepsPrompt,
   buildThreadTitlePrompt,
 } from "@t3tools/provider-core/server/textGenerationPrompts";
 import {
@@ -387,7 +388,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
   )(function* (input) {
     return yield* runMuseJson({
       operation: "suggestNextPrompt",
-      ...buildPromptSuggestionPrompt(input),
+      ...buildNextStepsPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+  });
+  const summarizeNextStepProfile: ProviderTextGeneration["summarizeNextStepProfile"] = Effect.fn(
+    "MuseTextGeneration.summarizeNextStepProfile",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "summarizeNextStepProfile",
+      ...buildNextStepProfilePrompt(input),
       modelSelection: input.modelSelection,
     });
   });
@@ -400,6 +410,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     triageCompletion,
     checkSettlementReply,
     suggestNextPrompt,
+    summarizeNextStepProfile,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
 });

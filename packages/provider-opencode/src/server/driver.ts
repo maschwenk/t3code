@@ -241,6 +241,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.suggestNextPrompt(input),
         v2: v2.suggestNextPrompt(input),
       }),
+    summarizeNextStepProfile: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.summarizeNextStepProfile(input),
+        v2: v2.summarizeNextStepProfile(input),
+      }),
     generateTranscriptionPostProcessing: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateTranscriptionPostProcessing(input),

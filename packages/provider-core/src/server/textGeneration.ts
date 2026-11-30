@@ -2,6 +2,7 @@ import type {
   BranchNamingOptions,
   ChatAttachment,
   ModelSelection,
+  NextStepPill,
   ProjectId,
   PullRequestReviewGuide,
   TextGenerationError,
@@ -111,20 +112,56 @@ export interface SettlementReplyCheckResult {
   needsUser: boolean;
 }
 
-export interface PromptSuggestionInput {
+/** One earlier set of next-step pills and what the user did with it. */
+export interface NextStepExample {
+  /** The thread the pills were offered in. */
+  readonly title: string;
+  /** The labels offered, in order. */
+  readonly offered: ReadonlyArray<string>;
+  /** What the user did, in plain words, such as `tapped "Push and open draft PR"`. */
+  readonly action: string;
+}
+
+export interface NextStepsInput {
   cwd: string;
+  title?: string | undefined;
+  /** Who sent `request`: the user, a scheduled task, or anything else automated. */
+  requestOrigin: "user" | "scheduled" | "automated";
   /** The message that started the run. */
   request: string;
-  /** The agent's last reply in the run. */
-  reply: string;
-  /** Messages the user typed before `request`, newest first, so the guess matches their style. */
-  earlierRequests?: ReadonlyArray<string>;
+  /** Messages the user sent while the run was working, oldest first. */
+  steering?: ReadonlyArray<string> | undefined;
+  outcome: "completed" | "failed" | "stopped";
+  /** The agent's last reply in the run, when it wrote one. */
+  reply: string | null;
+  /** Why the run failed, when it did. */
+  error?: string | null | undefined;
+  /** Messages the user typed before `request`, newest first. */
+  earlierRequests?: ReadonlyArray<string> | undefined;
+  /** Recent pills and what the user did with each, newest first. */
+  examples?: ReadonlyArray<NextStepExample> | undefined;
+  /** How the user answers: their own notes and what was learned from earlier pills. */
+  profile?: string | null | undefined;
   modelSelection: ModelSelection;
 }
 
-export interface PromptSuggestionResult {
-  /** The predicted next message, or empty when the next step is not obvious. */
-  suggestion: string;
+export interface NextStepsResult {
+  pills: ReadonlyArray<NextStepPill>;
+}
+
+export interface NextStepProfileInput {
+  cwd: string;
+  /** The current "Learned" section, empty the first time. */
+  previous: string;
+  /** The user's own notes, which the summary must not repeat or contradict. */
+  notes: string;
+  /** Recent pills and what the user did with each, newest first. */
+  examples: ReadonlyArray<NextStepExample>;
+  modelSelection: ModelSelection;
+}
+
+export interface NextStepProfileResult {
+  learned: string;
 }
 
 export interface ReviewGuideStackLayer {
@@ -197,8 +234,13 @@ export interface ProviderTextGeneration {
     input: SettlementReplyCheckInput,
   ) => Effect.Effect<SettlementReplyCheckResult, TextGenerationError>;
 
-  /** The user's likely next message after a run, for when the provider offered none of its own. */
+  /** The messages the user is likely to send next after a run, offered as pills. */
   readonly suggestNextPrompt: (
-    input: PromptSuggestionInput,
-  ) => Effect.Effect<PromptSuggestionResult, TextGenerationError>;
+    input: NextStepsInput,
+  ) => Effect.Effect<NextStepsResult, TextGenerationError>;
+
+  /** Rewrites the learned part of the user's next-step profile from what they did with pills. */
+  readonly summarizeNextStepProfile: (
+    input: NextStepProfileInput,
+  ) => Effect.Effect<NextStepProfileResult, TextGenerationError>;
 }

@@ -21,6 +21,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "triageCompletion",
   "checkSettlementReply",
   "suggestNextPrompt",
+  "summarizeNextStepProfile",
   "generateTranscriptionPostProcessing",
 ]);
 

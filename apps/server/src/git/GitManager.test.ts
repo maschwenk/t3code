@@ -319,7 +319,8 @@ function createTextGeneration(
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     triageCompletion: () => Effect.succeed({ notify: true }),
     checkSettlementReply: () => Effect.succeed({ needsUser: false }),
-    suggestNextPrompt: () => Effect.succeed({ suggestion: "" }),
+    suggestNextPrompt: () => Effect.succeed({ pills: [] }),
+    summarizeNextStepProfile: () => Effect.succeed({ learned: "" }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
     ...overrides,
@@ -374,6 +375,7 @@ function createTextGeneration(
     triageCompletion: (input) => implementation.triageCompletion(input),
     checkSettlementReply: (input) => implementation.checkSettlementReply(input),
     suggestNextPrompt: (input) => implementation.suggestNextPrompt(input),
+    summarizeNextStepProfile: (input) => implementation.summarizeNextStepProfile(input),
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
   };
