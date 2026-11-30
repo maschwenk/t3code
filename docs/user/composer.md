@@ -177,8 +177,10 @@ always replaces the buttons. Buttons are saved with the turn, so they survive a 
 
 The buttons learn from what you do with them: which one you picked and how you edited it, what
 you typed instead, or whether you settled, snoozed, or ignored the thread. Each request includes
-about ten recent examples, from the same project first. To steer them yourself, write how you
-like to answer in `~/.agents/state/t3-next-steps/profile.md` on the machine running the thread.
+about ten recent examples, from the same project first. They also read
+`~/.agents/state/t3-next-steps/profile.md` when it exists. Write how you like to answer under its
+**My notes** heading. On a Mac, a nightly job around 3 AM Eastern rewrites only its **Learned**
+section from what you did with recent buttons, using the same model; other machines only read it.
 
 ## Edit an earlier prompt
 

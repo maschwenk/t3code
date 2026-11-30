@@ -1,7 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads one profile file in the user's home.
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
-
 import {
   isDelegatedAppThread,
   type NextStepOffer,
@@ -34,6 +30,7 @@ import {
   nextStepsRequestOrigin,
   nextStepsSubject,
 } from "./nextStepsSubject.ts";
+import { nextStepProfilePath } from "./NextStepProfile.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -45,10 +42,6 @@ const REMEMBERED_THREADS = 200;
 /** A sent message this far from every pill, as a share of its length, was typed, not a pill. */
 const TYPED_EDIT_RATIO = 0.5;
 const COMPARED_LENGTH = 600;
-
-/** Written by hand ("My notes") and by the nightly job ("Learned"); read on every machine that has it. */
-const nextStepProfilePath = () =>
-  NodePath.join(NodeOS.homedir(), ".agents", "state", "t3-next-steps", "profile.md");
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
 

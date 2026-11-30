@@ -230,6 +230,7 @@ import * as RunFinalizationService from "./orchestration-v2/RunFinalizationServi
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
+import * as NextStepProfile from "./orchestration-v2/NextStepProfile.ts";
 import * as NextStepOffers from "./persistence/NextStepOffers.ts";
 import * as QuietRunRecorder from "./orchestration-v2/QuietRunRecorder.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
@@ -655,6 +656,10 @@ const layerNextStepPills = NextStepPills.layer.pipe(
   Layer.provide(NextStepOffers.layer),
 );
 
+const layerNextStepProfileWorker = Layer.effectDiscard(
+  NextStepProfile.make.pipe(Effect.flatMap((service) => service.start())),
+).pipe(Layer.provide(NextStepOffers.layer));
+
 const layerQuietRunRecorderWorker = Layer.effectDiscard(
   QuietRunRecorder.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(
@@ -723,6 +728,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerNextStepPills,
+  layerNextStepProfileWorker,
   layerQuietRunRecorderWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
