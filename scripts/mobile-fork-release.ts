@@ -260,8 +260,8 @@ function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
 }
 
 // `phone` keeps one iPhone on main's newest native build: it ships a TestFlight build when main's
-// fingerprint has none, then installs it over Wi-Fi once the phone is locked, re-signed for
-// development from the same archive so main's over-the-air updates still reach it.
+// fingerprint has none, then installs it over Wi-Fi once the phone is locked and holds an older
+// build, re-signed for development from the same archive so main's over-the-air updates reach it.
 
 const PHONE_STATE_DIR = NodePath.join(NodeOS.homedir(), "Library/Caches/t3-fork-phone");
 const PHONE_STATE_FILE = NodePath.join(PHONE_STATE_DIR, "state.json");
@@ -285,6 +285,8 @@ interface PhoneState {
   readonly buildFailures?: BuildFailures;
   /** Problems already reported, so each one notifies once. */
   readonly reported?: ReadonlyArray<string>;
+  /** What the last run found on the phone, so the log records only changes. */
+  readonly lastSeen?: string;
 }
 
 /** A failed build of `commit` retries hourly and gives up after three attempts. */
@@ -299,15 +301,17 @@ export function shouldBuild(
 
 /**
  * What to do about the phone. `installed` is its build number ("" without the app), or null when
- * the Mac can't reach it. Main's build replaces any other, a newer test build from a branch too.
+ * the Mac can't reach it. Only an older build is replaced: the same build from TestFlight, a newer
+ * test build from a branch, and an app the user deleted are left alone.
  */
 export function nextPhoneAction(
   installed: string | null,
   target: string,
   isLocked: () => boolean,
-): "unreachable" | "current" | "wait-for-lock" | "install" {
+): "unreachable" | "absent" | "current" | "wait-for-lock" | "install" {
   if (installed === null) return "unreachable";
-  if (installed === target) return "current";
+  if (installed === "") return "absent";
+  if (!(Number(installed) < Number(target))) return "current";
   return isLocked() ? "install" : "wait-for-lock";
 }
 
@@ -384,17 +388,20 @@ function deliverToPhone(env: NodeJS.ProcessEnv, device: string): void {
   }
 
   const bundleId = env.T3CODE_IOS_BUNDLE_ID ?? "";
-  const action = nextPhoneAction(installedBuild(device, bundleId), target, () =>
-    phoneLocked(device),
-  );
+  const app = installedApp(device, bundleId);
+  noteWhatPhoneHas(app, target);
+  const action = nextPhoneAction(app?.build ?? null, target, () => phoneLocked(device));
   if (action !== "install") return;
   log(`installing build ${target} on ${device}`);
   try {
     const app = developmentApp(target, env.T3CODE_IOS_TEAM_ID ?? "");
     run("xcrun", ["devicectl", "device", "install", "app", "--device", device, "--quiet", app]);
-    const installed = installedBuild(device, bundleId);
-    if (installed !== target) {
-      throw new Error(`the phone reports build ${installed || "none"} after installing ${target}`);
+    const installed = installedApp(device, bundleId);
+    noteWhatPhoneHas(installed, target);
+    if (installed?.build !== target) {
+      throw new Error(
+        `the phone reports build ${installed?.build || "none"} after installing ${target}`,
+      );
     }
   } catch (error) {
     reportOnce(
@@ -431,11 +438,53 @@ function devicectl(args: ReadonlyArray<string>): unknown {
   }
 }
 
-function installedBuild(device: string, bundleId: string): string | null {
-  const result = devicectl(["device", "info", "apps", "--device", device, "--bundle-id", bundleId]);
+interface InstalledApp {
+  /** Its build number, or "" when the phone doesn't have the app. */
+  readonly build: string;
+  /** Signed by a developer, as this Mac's installs are, rather than by Apple for TestFlight. */
+  readonly developerSigned: boolean;
+}
+
+/** The app on the phone, or null when the Mac can't reach it. */
+function installedApp(device: string, bundleId: string): InstalledApp | null {
+  // Without --include-all-apps devicectl lists only developer-signed apps, so a TestFlight copy
+  // would look like no app at all.
+  const result = devicectl([
+    "device",
+    "info",
+    "apps",
+    "--device",
+    device,
+    "--bundle-id",
+    bundleId,
+    "--include-all-apps",
+  ]);
   if (result === null) return null;
-  const apps = (result as { apps?: ReadonlyArray<{ bundleVersion?: string }> }).apps ?? [];
-  return apps[0]?.bundleVersion ?? "";
+  const apps =
+    (
+      result as {
+        apps?: ReadonlyArray<{
+          bundleIdentifier?: string;
+          bundleVersion?: string;
+          builtByDeveloper?: boolean;
+        }>;
+      }
+    ).apps ?? [];
+  const app = apps.find((candidate) => candidate.bundleIdentifier === bundleId);
+  return { build: app?.bundleVersion ?? "", developerSigned: app?.builtByDeveloper === true };
+}
+
+function noteWhatPhoneHas(app: InstalledApp | null, target: string): void {
+  const seen =
+    app === null
+      ? "the phone is out of reach"
+      : app.build === ""
+        ? "the phone has no T3 Fork"
+        : `the phone has build ${app.build} ${app.developerSigned ? "from this Mac" : "from TestFlight"}`;
+  const state = readPhoneState();
+  if (state.lastSeen === seen) return;
+  writePhoneState({ ...state, lastSeen: seen });
+  log(`${seen}; main's newest build is ${target}`);
 }
 
 function phoneLocked(device: string): boolean {
