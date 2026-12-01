@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Release tooling drives eas-cli and xcodebuild as subprocesses.
 
-// T3 Fork TestFlight builds (`testflight`) and over-the-air updates (`update`, `fingerprint`).
+// T3 Fork TestFlight builds (`testflight`), installs straight onto your phone (`phone`), and
+// over-the-air updates (`update`, `fingerprint`).
 // An update reaches only builds with its native fingerprint, which hashes the app config, so both
 // run with apps/mobile/fork-release.env and without the shell's app-config variables.
 
@@ -123,24 +124,41 @@ function buildNumber(now: Date): string {
   return now.toISOString().slice(0, 16).replace(/[-T:]/g, "");
 }
 
+/** A TestFlight build of the checked-out commit, archived on this Mac. */
+interface Build {
+  readonly hash: string;
+  readonly number: string;
+  readonly archive: string;
+}
+
 function testflight(env: NodeJS.ProcessEnv): void {
+  withReleaseLock("fail", () => {
+    requireCleanCheckout();
+    // CI fingerprints a fresh install from the lockfile; a stale node_modules here would not match.
+    run("vp", ["i", "--frozen-lockfile", "--", "--yes"]);
+    shipToTestFlight(env);
+  });
+}
+
+function requireCleanCheckout(): void {
   // Untracked files such as a new module or patch would change this build's fingerprint but not CI's.
   if (run("git", ["status", "--porcelain"], { capture: true }).trim()) {
     throw new Error(
       "Commit, stash or remove changes first: the build and its tag name this commit.",
     );
   }
-  // CI fingerprints a fresh install from the lockfile; a stale node_modules here would not match.
-  run("vp", ["i", "--frozen-lockfile", "--", "--yes"]);
+}
+
+function shipToTestFlight(env: NodeJS.ProcessEnv): Build {
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fork-release-"));
   try {
-    archiveAndUpload(env, scratch);
+    return archiveAndUpload(env, scratch);
   } finally {
     NodeFS.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): void {
+function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
   const hash = fingerprint(env);
   const number = buildNumber(new Date());
   const ios = NodePath.join(MOBILE_ROOT, "ios");
@@ -238,6 +256,360 @@ function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): void {
   NodeProcess.stdout.write(
     `Uploaded TestFlight build ${number} (fingerprint ${hash}) and pushed ${tag}.\n`,
   );
+  return { hash, number, archive };
+}
+
+// `phone` keeps one iPhone on main's newest native build: it ships a TestFlight build when main's
+// fingerprint has none, then installs it over Wi-Fi once the phone is locked, re-signed for
+// development from the same archive so main's over-the-air updates still reach it.
+
+const PHONE_STATE_DIR = NodePath.join(NodeOS.homedir(), "Library/Caches/t3-fork-phone");
+const PHONE_STATE_FILE = NodePath.join(PHONE_STATE_DIR, "state.json");
+const PHONE_APPS_DIR = NodePath.join(PHONE_STATE_DIR, "builds");
+const RELEASE_LOCK_DIR = NodePath.join(PHONE_STATE_DIR, "release.lock");
+const XCODE_ARCHIVES_DIR = NodePath.join(NodeOS.homedir(), "Library/Developer/Xcode/Archives");
+const T3_HOME = NodePath.join(NodeOS.homedir(), ".t3");
+const BUILD_RETRY_MS = 60 * 60 * 1000;
+const BUILD_ATTEMPTS = 3;
+
+interface BuildFailures {
+  readonly commit: string;
+  readonly count: number;
+  readonly lastAt: string;
+}
+
+interface PhoneState {
+  /** The release checkout's commit and its fingerprint, so an unchanged main skips the install. */
+  readonly commit?: string;
+  readonly fingerprint?: string;
+  readonly buildFailures?: BuildFailures;
+  /** Problems already reported, so each one notifies once. */
+  readonly reported?: ReadonlyArray<string>;
+}
+
+/** A failed build of `commit` retries hourly and gives up after three attempts. */
+export function shouldBuild(
+  failures: BuildFailures | undefined,
+  commit: string,
+  nowMs: number,
+): boolean {
+  if (failures === undefined || failures.commit !== commit) return true;
+  return failures.count < BUILD_ATTEMPTS && nowMs - Date.parse(failures.lastAt) >= BUILD_RETRY_MS;
+}
+
+/**
+ * What to do about the phone. `installed` is its build number ("" without the app), or null when
+ * the Mac can't reach it. Main's build replaces any other, a newer test build from a branch too.
+ */
+export function nextPhoneAction(
+  installed: string | null,
+  target: string,
+  isLocked: () => boolean,
+): "unreachable" | "current" | "wait-for-lock" | "install" {
+  if (installed === null) return "unreachable";
+  if (installed === target) return "current";
+  return isLocked() ? "install" : "wait-for-lock";
+}
+
+function phone(): void {
+  if (!NodeProcess.env.FORK_PHONE_DEVICE) {
+    throw new Error(
+      "Set FORK_PHONE_DEVICE to the phone's UDID from `xcrun devicectl list devices`.",
+    );
+  }
+  let status = 0;
+  withReleaseLock("skip", () => {
+    try {
+      followMain();
+    } catch (error) {
+      reportOnce(
+        `checkout:${errorMessage(error)}`,
+        "T3 Fork phone build is stuck",
+        errorMessage(error),
+      );
+      throw error;
+    }
+    // Main's copy of this script runs the rest, so a change to it applies on the run that pulls it.
+    const step = NodeChildProcess.spawnSync(
+      NodeProcess.execPath,
+      [NodeURL.fileURLToPath(import.meta.url), "phone-step"],
+      { stdio: "inherit" },
+    );
+    status = step.status ?? 1;
+  });
+  if (status !== 0) NodeProcess.exit(status);
+}
+
+/** Moves the release checkout to origin/main, unless it has changes of its own. */
+function followMain(): void {
+  run("git", ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+  const head = run("git", ["rev-parse", "HEAD"], { capture: true }).trim();
+  const main = run("git", ["rev-parse", "origin/main"], { capture: true }).trim();
+  if (head === main) return;
+  requireCleanCheckout();
+  run("git", ["checkout", "--quiet", "--detach", "origin/main"]);
+}
+
+function deliverToPhone(env: NodeJS.ProcessEnv, device: string): void {
+  const commit = run("git", ["rev-parse", "HEAD"], { capture: true }).trim();
+  const known = readPhoneState();
+  let hash = known.commit === commit ? known.fingerprint : undefined;
+  if (hash === undefined) {
+    run("vp", ["i", "--frozen-lockfile", "--", "--yes"]);
+    hash = fingerprint(env);
+    writePhoneState({ ...readPhoneState(), commit, fingerprint: hash });
+  }
+
+  let target = newestBuild(buildsWithFingerprint(hash));
+  if (target === undefined) {
+    const state = readPhoneState();
+    if (!shouldBuild(state.buildFailures, commit, Date.now())) return;
+    log(`main ${commit.slice(0, 9)} changed native code; building it for TestFlight`);
+    try {
+      requireCleanCheckout();
+      target = shipToTestFlight(env).number;
+    } catch (error) {
+      const count = state.buildFailures?.commit === commit ? state.buildFailures.count + 1 : 1;
+      writePhoneState({
+        ...readPhoneState(),
+        buildFailures: { commit, count, lastAt: new Date().toISOString() },
+      });
+      reportOnce(
+        `build:${commit}`,
+        "T3 Fork phone build failed",
+        `Main at ${commit.slice(0, 9)} changed native code, and building it failed: ${errorMessage(error)}. It retries hourly, three times in all.`,
+      );
+      throw error;
+    }
+  }
+
+  const bundleId = env.T3CODE_IOS_BUNDLE_ID ?? "";
+  const action = nextPhoneAction(installedBuild(device, bundleId), target, () =>
+    phoneLocked(device),
+  );
+  if (action !== "install") return;
+  log(`installing build ${target} on ${device}`);
+  try {
+    const app = developmentApp(target, env.T3CODE_IOS_TEAM_ID ?? "");
+    run("xcrun", ["devicectl", "device", "install", "app", "--device", device, "--quiet", app]);
+    const installed = installedBuild(device, bundleId);
+    if (installed !== target) {
+      throw new Error(`the phone reports build ${installed || "none"} after installing ${target}`);
+    }
+  } catch (error) {
+    reportOnce(
+      `install:${target}`,
+      "T3 Fork didn't install on your phone",
+      `Build ${target}: ${errorMessage(error)}. It tries again the next time the phone is locked.`,
+    );
+    throw error;
+  }
+  const subject = run("git", ["log", "-1", "--pretty=%s"], { capture: true }).trim();
+  log(`installed build ${target}`);
+  notify("T3 Fork updated", `Build ${target} is on your phone. Main is at: ${subject}`);
+}
+
+function newestBuild(builds: ReadonlyArray<string>): string | undefined {
+  return builds.reduce<string | undefined>(
+    (newest, build) => (newest === undefined || Number(build) > Number(newest) ? build : newest),
+    undefined,
+  );
+}
+
+/** devicectl's JSON result, or null when it fails, as it does while the phone is out of reach. */
+function devicectl(args: ReadonlyArray<string>): unknown {
+  const result = NodeChildProcess.spawnSync(
+    "xcrun",
+    ["devicectl", ...args, "--timeout", "30", "--quiet", "--json-output", "-"],
+    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (result.status !== 0) return null;
+  try {
+    return (JSON.parse(result.stdout) as { result?: unknown }).result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function installedBuild(device: string, bundleId: string): string | null {
+  const result = devicectl(["device", "info", "apps", "--device", device, "--bundle-id", bundleId]);
+  if (result === null) return null;
+  const apps = (result as { apps?: ReadonlyArray<{ bundleVersion?: string }> }).apps ?? [];
+  return apps[0]?.bundleVersion ?? "";
+}
+
+function phoneLocked(device: string): boolean {
+  const result = devicectl(["device", "info", "lockState", "--device", device]);
+  return (result as { passcodeRequired?: boolean } | null)?.passcodeRequired === true;
+}
+
+/** The build's archive re-signed for development and unpacked for devicectl, made once per build. */
+function developmentApp(number: string, teamId: string): string {
+  const dir = NodePath.join(PHONE_APPS_DIR, number);
+  const made = unpackedApp(dir);
+  if (made !== undefined) return made;
+  const archive = findArchive(number);
+  if (archive === undefined) {
+    throw new Error(`this Mac has no archive of build ${number} in ${XCODE_ARCHIVES_DIR}`);
+  }
+  const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fork-phone-"));
+  try {
+    const exportOptions = NodePath.join(scratch, "ExportOptions.plist");
+    NodeFS.writeFileSync(
+      exportOptions,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key><string>debugging</string>
+  <key>teamID</key><string>${teamId}</string>
+  <key>signingStyle</key><string>automatic</string>
+</dict>
+</plist>
+`,
+    );
+    const exported = NodePath.join(scratch, "export");
+    run("xcodebuild", [
+      "-exportArchive",
+      "-archivePath",
+      archive,
+      "-exportOptionsPlist",
+      exportOptions,
+      "-exportPath",
+      exported,
+      "-allowProvisioningUpdates",
+    ]);
+    const ipa = NodeFS.readdirSync(exported).find((name) => name.endsWith(".ipa"));
+    if (ipa === undefined) throw new Error("the development export made no .ipa");
+    // Each copy is a few hundred MB, and only main's newest build is ever installed.
+    NodeFS.rmSync(PHONE_APPS_DIR, { recursive: true, force: true });
+    NodeFS.mkdirSync(dir, { recursive: true });
+    run("ditto", ["-x", "-k", NodePath.join(exported, ipa), dir]);
+  } finally {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+  }
+  const app = unpackedApp(dir);
+  if (app === undefined) throw new Error(`the export of build ${number} holds no app`);
+  return app;
+}
+
+function unpackedApp(dir: string): string | undefined {
+  const payload = NodePath.join(dir, "Payload");
+  if (!NodeFS.existsSync(payload)) return undefined;
+  const app = NodeFS.readdirSync(payload).find((name) => name.endsWith(".app"));
+  return app === undefined ? undefined : NodePath.join(payload, app);
+}
+
+function findArchive(number: string): string | undefined {
+  if (!NodeFS.existsSync(XCODE_ARCHIVES_DIR)) return undefined;
+  for (const day of NodeFS.readdirSync(XCODE_ARCHIVES_DIR)) {
+    const dayDir = NodePath.join(XCODE_ARCHIVES_DIR, day);
+    if (!NodeFS.statSync(dayDir).isDirectory()) continue;
+    const archive = NodeFS.readdirSync(dayDir).find((name) =>
+      name.endsWith(`-${number}.xcarchive`),
+    );
+    if (archive !== undefined) return NodePath.join(dayDir, archive);
+  }
+  return undefined;
+}
+
+/**
+ * One release at a time per Mac: `phone` and `testflight` share the release checkout. A busy lock
+ * makes `phone` wait for its next run and `testflight` fail.
+ */
+function withReleaseLock(whenBusy: "skip" | "fail", work: () => void): void {
+  NodeFS.mkdirSync(PHONE_STATE_DIR, { recursive: true });
+  const pidFile = NodePath.join(RELEASE_LOCK_DIR, "pid");
+  try {
+    NodeFS.mkdirSync(RELEASE_LOCK_DIR);
+  } catch {
+    const holder = Number(NodeFS.existsSync(pidFile) ? NodeFS.readFileSync(pidFile, "utf8") : 0);
+    // A lock without a pid yet was taken a moment ago.
+    const justTaken =
+      holder === 0 && Date.now() - NodeFS.statSync(RELEASE_LOCK_DIR).mtimeMs < 60_000;
+    if (justTaken || (holder > 0 && processAlive(holder))) {
+      if (whenBusy === "skip") return;
+      throw new Error(`Another release is running (lock ${RELEASE_LOCK_DIR}).`);
+    }
+    NodeFS.rmSync(RELEASE_LOCK_DIR, { recursive: true, force: true });
+    NodeFS.mkdirSync(RELEASE_LOCK_DIR);
+  }
+  NodeFS.writeFileSync(pidFile, String(NodeProcess.pid));
+  try {
+    work();
+  } finally {
+    NodeFS.rmSync(RELEASE_LOCK_DIR, { recursive: true, force: true });
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    NodeProcess.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readPhoneState(): PhoneState {
+  try {
+    return JSON.parse(NodeFS.readFileSync(PHONE_STATE_FILE, "utf8")) as PhoneState;
+  } catch {
+    return {};
+  }
+}
+
+function writePhoneState(state: PhoneState): void {
+  NodeFS.mkdirSync(PHONE_STATE_DIR, { recursive: true });
+  NodeFS.writeFileSync(PHONE_STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+function reportOnce(key: string, title: string, body: string): void {
+  const state = readPhoneState();
+  if (state.reported?.includes(key)) return;
+  writePhoneState({ ...state, reported: [...(state.reported ?? []), key].slice(-50) });
+  notify(title, body);
+}
+
+/** A Mac notification, plus a push to every phone registered for direct push from this Mac. */
+function notify(title: string, body: string): void {
+  NodeChildProcess.spawnSync(
+    "osascript",
+    [
+      "-e",
+      "on run argv",
+      "-e",
+      "display notification (item 2 of argv) with title (item 1 of argv)",
+      "-e",
+      "end run",
+      title,
+      body,
+    ],
+    { stdio: "ignore" },
+  );
+  NodeChildProcess.spawnSync(
+    NodeProcess.execPath,
+    [
+      NodePath.join(REPO_ROOT, "apps/server/src/bin.ts"),
+      "push",
+      "send",
+      "--base-dir",
+      T3_HOME,
+      "--title",
+      title,
+      "--body",
+      body,
+    ],
+    { stdio: "ignore" },
+  );
+}
+
+function log(message: string): void {
+  NodeProcess.stdout.write(`${new Date().toISOString()} ${message}\n`);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 if (import.meta.main) {
@@ -246,9 +618,11 @@ if (import.meta.main) {
   if (command === "fingerprint") NodeProcess.stdout.write(`${fingerprint(env)}\n`);
   else if (command === "update") update(env);
   else if (command === "testflight") testflight(env);
+  else if (command === "phone") phone();
+  else if (command === "phone-step") deliverToPhone(env, NodeProcess.env.FORK_PHONE_DEVICE ?? "");
   else {
     NodeProcess.stderr.write(
-      "Usage: node scripts/mobile-fork-release.ts <testflight|update|fingerprint>\n",
+      "Usage: node scripts/mobile-fork-release.ts <testflight|phone|update|fingerprint>\n",
     );
     NodeProcess.exit(1);
   }
