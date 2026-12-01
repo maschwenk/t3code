@@ -65,6 +65,8 @@ export type T3McpToolSummaryAction =
   | "list-prs"
   | "watch-pr"
   | "unwatch-pr"
+  | "watch-command"
+  | "unwatch-command"
   | "write-pr-guides"
   | "read-pr-guide"
   | "list-issues"
@@ -174,6 +176,11 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "task-cancel",
   ),
   schedule_task: tool(["Schedule", "Scheduling", "Scheduled", "a task"], "schedule-create"),
+  watch_command: tool(["Watch", "Watching", "Watching", "a command"], "watch-command"),
+  unwatch_command: tool(
+    ["Stop watching", "Stopping watch", "Stopped watching", "a command"],
+    "unwatch-command",
+  ),
   list_scheduled_tasks: tool(["List", "Listing", "Listed", "scheduled tasks"], "schedule-list"),
   update_scheduled_task: tool(
     ["Update", "Updating", "Updated", "a scheduled task"],
