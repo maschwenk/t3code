@@ -8,10 +8,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -53,17 +54,22 @@ const withWatches = <A, E>(
             return { sequence: world.wakes.length, storedEvents: [] };
           }),
       }),
-      Layer.mock(ProjectService.ProjectService)({ getShell: () => Effect.succeed(Option.none()) }),
+      Layer.mock(ProjectService.ProjectService)({ getShell: () => Effect.succeedNone }),
     );
     const build = CommandWatchService.make.pipe(Effect.provide(dependencies));
-    const service = yield* build;
-    return yield* body({ service, world, dir, restart: build.pipe(Effect.orDie) });
+    const context = yield* Effect.context<Effect.Services<typeof build>>();
+    const restart = build.pipe(Effect.provideContext(context));
+    const service = yield* restart;
+    return yield* body({ service, world, dir, restart });
   }).pipe(
     Effect.scoped,
     // Keeps the server loop parked so each test decides when checks run.
     Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(
+      SqlitePersistence.layerMemory.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
   );
 
 const nextCheck = (service: CommandWatchService.CommandWatchService["Service"], seconds = 60) =>
@@ -218,6 +224,23 @@ it.effect("keeps watching after a server restart without repeating the last wake
       yield* afterRestart.checkDue;
       expect(world.wakes).toHaveLength(2);
       expect(world.wakes[1]!.text).toContain("deploy: red");
+    }),
+  ),
+);
+
+it.effect("streams the thread's watches to the app as they start and stop", () =>
+  withWatches(({ service }) =>
+    Effect.gen(function* () {
+      const snapshots = yield* service
+        .subscribe(threadId)
+        .pipe(Stream.take(3), Stream.runCollect, Effect.forkScoped);
+      yield* Effect.yieldNow;
+      yield* service.watch({ threadId, label: "replies", command: "true" });
+      yield* service.unwatch({ threadId, label: "replies" });
+      const labels = (yield* Fiber.join(snapshots)).map((snapshot) =>
+        snapshot.watches.map((watch) => watch.label),
+      );
+      expect(labels).toEqual([[], ["replies"], []]);
     }),
   ),
 );

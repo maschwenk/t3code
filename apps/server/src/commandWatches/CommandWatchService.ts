@@ -1,4 +1,10 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  CommandWatchesError,
+  type CommandWatchesSnapshot,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -8,8 +14,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -77,6 +85,10 @@ export class CommandWatchService extends Context.Service<
     readonly list: (
       threadId: ThreadId,
     ) => Effect.Effect<ReadonlyArray<CommandWatch>, CommandWatchFailedError>;
+    /** The thread's watches now, then again after each change to them. */
+    readonly subscribe: (
+      threadId: ThreadId,
+    ) => Stream.Stream<CommandWatchesSnapshot, CommandWatchesError>;
     /** Runs every check that is due now. The server loop calls it; tests call it directly. */
     readonly checkDue: Effect.Effect<void>;
   }
@@ -132,6 +144,9 @@ export const make = Effect.gen(function* () {
     digest.digest(Digest.sha256, new TextEncoder().encode(text)).pipe(Effect.map(Hex.encode));
 
   const uuid = random.uuidV4().pipe(Effect.orDie);
+  // Thread ids whose watches changed, for the thread details panel.
+  const changes = yield* PubSub.unbounded<string>();
+  const changed = (threadId: string) => PubSub.publish(changes, threadId);
   const failed = (cause: unknown) => new CommandWatchFailedError({ cause });
   const rejected = (reason: string) => new CommandWatchRejectedError({ reason });
 
@@ -206,6 +221,7 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.mapError(failed));
       const saved = (yield* rowsFor(input.threadId)).find((row) => row.watch_id === id);
       if (saved === undefined) return yield* failed("The watch was not saved.");
+      yield* changed(input.threadId);
       return { watch: toWatch(saved), replaced: previous !== undefined };
     },
   );
@@ -227,11 +243,14 @@ export const make = Effect.gen(function* () {
         Effect.mapError(failed),
       );
     }
+    if (matching.length > 0) yield* changed(input.threadId);
     return { stopped: matching.map((row) => row.label) };
   });
 
   const remove = (row: CommandWatchRow) =>
-    sql`DELETE FROM command_watches WHERE watch_id = ${row.watch_id}`;
+    sql`DELETE FROM command_watches WHERE watch_id = ${row.watch_id}`.pipe(
+      Effect.andThen(changed(row.thread_id)),
+    );
 
   const runCommand = (row: CommandWatchRow, cwd: string) =>
     processes
@@ -335,12 +354,16 @@ export const make = Effect.gen(function* () {
         last_error = ${result.type === "failure" ? result.detail : null}
       WHERE watch_id = ${row.watch_id}
     `;
+    yield* changed(row.thread_id);
   });
 
   const checkDue: CommandWatchService["Service"]["checkDue"] = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     // A watch past its end stops without waking the thread.
-    yield* sql`DELETE FROM command_watches WHERE ends_at_ms <= ${now}`;
+    const ended = yield* sql<{ readonly thread_id: string }>`
+      DELETE FROM command_watches WHERE ends_at_ms <= ${now} RETURNING thread_id
+    `;
+    yield* Effect.forEach(new Set(ended.map((row) => row.thread_id)), changed, { discard: true });
     const due = yield* sql<CommandWatchRow>`
       SELECT * FROM command_watches WHERE next_check_at_ms <= ${now}
       ORDER BY next_check_at_ms LIMIT 50
@@ -363,7 +386,26 @@ export const make = Effect.gen(function* () {
   // Waits for startup recovery like the other server loops; one sweep at a time.
   yield* forkParked(checkDue.pipe(Effect.andThen(Effect.sleep(LOOP_INTERVAL)), Effect.forever));
 
-  return CommandWatchService.of({ watch, unwatch, list, checkDue });
+  const subscribe: CommandWatchService["Service"]["subscribe"] = (threadId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading so a change between the two is not lost.
+        const subscription = yield* PubSub.subscribe(changes);
+        const snapshot = list(threadId).pipe(
+          Effect.map((watches) => ({ watches })),
+          Effect.mapError(() => new CommandWatchesError({ message: "Could not list watches." })),
+        );
+        return Stream.concat(
+          Stream.fromEffect(snapshot),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.filter((changedThreadId) => changedThreadId === threadId),
+            Stream.mapEffect(() => snapshot),
+          ),
+        );
+      }),
+    );
+
+  return CommandWatchService.of({ watch, unwatch, list, subscribe, checkDue });
 });
 
 export const layer = Layer.effect(CommandWatchService, make);
