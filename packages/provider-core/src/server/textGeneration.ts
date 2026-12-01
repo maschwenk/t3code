@@ -94,6 +94,21 @@ export interface CompletionTriageResult {
   notify: boolean;
 }
 
+export interface CompletionSummaryInput {
+  cwd: string;
+  /** The thread's title, which the alert already shows above the summary. */
+  title: string;
+  /** The message that started the run. */
+  request: string;
+  /** The agent's last reply in the run. */
+  reply: string;
+  modelSelection: ModelSelection;
+}
+
+export interface CompletionSummaryResult {
+  summary: string;
+}
+
 export interface SettlementReplyCheckInput {
   cwd: string;
   /** The message that started the run. */
@@ -228,6 +243,11 @@ export interface ProviderTextGeneration {
   readonly triageCompletion: (
     input: CompletionTriageInput,
   ) => Effect.Effect<CompletionTriageResult, TextGenerationError>;
+
+  /** One sentence for a phone alert saying what a finished run did. */
+  readonly summarizeCompletion: (
+    input: CompletionSummaryInput,
+  ) => Effect.Effect<CompletionSummaryResult, TextGenerationError>;
 
   /** Whether a run's last reply still needs the user before its pull request settles the thread. */
   readonly checkSettlementReply: (

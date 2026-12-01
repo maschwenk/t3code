@@ -1034,6 +1034,7 @@ describe("providerMaintenanceRunner", () => {
           generateBranchName: () => Effect.die("unused"),
           generateReviewGuide: () => Effect.die("unused"),
           triageCompletion: () => Effect.die("unused"),
+          summarizeCompletion: () => Effect.die("unused"),
           checkSettlementReply: () => Effect.die("unused"),
           suggestNextPrompt: () => Effect.die("unused"),
           summarizeNextStepProfile: () => Effect.die("unused"),

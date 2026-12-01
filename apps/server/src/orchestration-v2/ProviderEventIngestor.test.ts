@@ -263,6 +263,7 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
         generateReviewGuide: () => Effect.die("unused"),
         generateTranscriptionPostProcessing: () => Effect.die("unused"),
         triageCompletion: () => Effect.die("unused"),
+        summarizeCompletion: () => Effect.die("unused"),
         checkSettlementReply: () => Effect.die("unused"),
         suggestNextPrompt: () => Effect.die("unused"),
         summarizeNextStepProfile: () => Effect.die("unused"),

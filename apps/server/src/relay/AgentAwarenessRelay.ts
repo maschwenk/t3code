@@ -58,9 +58,13 @@ import { lastFinishedReply } from "../orchestration-v2/CompletionNotificationTri
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as AlertText from "../push/alertText.ts";
 import * as DirectPush from "../push/DirectPush.ts";
 import { DirectPushQuickReplySource } from "../push/quickReplies.ts";
 import { forkParked } from "../serverActivation.ts";
+
+// A completion alert waits this long for its summary after the five-second hold it started in.
+const ALERT_SUMMARY_WAIT = "5 seconds";
 
 export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
@@ -440,6 +444,7 @@ export const make = Effect.gen(function* () {
   const completionTriage = yield* CompletionNotificationTriage.CompletionNotificationTriage;
   const directPush = yield* DirectPush.DirectPush;
   const quickReplySource = yield* DirectPushQuickReplySource;
+  const alertText = yield* AlertText.AlertText;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
@@ -554,6 +559,14 @@ export const make = Effect.gen(function* () {
         threadId,
         state: input.state,
         lastReply: subject.lastReply,
+        summary:
+          subject.runId === undefined
+            ? undefined
+            : alertText.completionSummary(threadId, subject.runId, ALERT_SUMMARY_WAIT),
+        requestText:
+          subject.requestId === undefined
+            ? undefined
+            : yield* alertText.requestText(threadId, subject.requestId),
         quickReplies:
           alertState === null
             ? undefined
@@ -682,6 +695,7 @@ export const make = Effect.gen(function* () {
         // The alert is now certain, so its pill buttons can start before the hold ends.
         if (threadShell?.latestRunId != null && (yield* directPush.hasDevices)) {
           yield* quickReplySource.prepare(threadId, threadShell.latestRunId);
+          yield* alertText.prepare(threadId, threadShell.latestRunId);
         }
       }
       const nowMs = (yield* DateTime.now).epochMilliseconds;
@@ -808,7 +822,9 @@ export const make = Effect.gen(function* () {
     readonly lastReply?: string | undefined;
   }> {
     if (
-      (state?.phase !== "completed" && state?.phase !== "waiting_for_input") ||
+      (state?.phase !== "completed" &&
+        state?.phase !== "waiting_for_input" &&
+        state?.phase !== "waiting_for_approval") ||
       !(yield* directPush.hasDevices)
     ) {
       return {};
@@ -820,9 +836,14 @@ export const make = Effect.gen(function* () {
         ),
       ),
     );
-    if (state.phase === "waiting_for_input") {
+    if (state.phase !== "completed") {
+      // A child's request waits on the parent too; the parent has no request to show then.
       const pending = thread?.pendingRuntimeRequest;
-      return pending?.kind === "user_input" ? { requestId: pending.id } : {};
+      if (pending == null || pending.kind === "auth_refresh") return {};
+      const asksForInput = pending.kind === "user_input";
+      return asksForInput === (state.phase === "waiting_for_input")
+        ? { requestId: pending.id }
+        : {};
     }
     const runId = thread?.latestRunId;
     if (runId == null) return {};

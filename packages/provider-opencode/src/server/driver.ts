@@ -231,6 +231,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.triageCompletion(input),
         v2: v2.triageCompletion(input),
       }),
+    summarizeCompletion: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.summarizeCompletion(input),
+        v2: v2.summarizeCompletion(input),
+      }),
     checkSettlementReply: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.checkSettlementReply(input),

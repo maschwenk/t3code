@@ -323,6 +323,58 @@ describe("completion alert text", () => {
   });
 });
 
+describe("alert text from the run or the request", () => {
+  it.effect("prefers the model's summary, and falls back to the reply when it has none", () =>
+    Effect.gen(function* () {
+      const { push, requests } = yield* makeDirectPush();
+      yield* push.registerDevice(phone());
+      const reply =
+        "Rebased the branch onto main and pushed it. Then detail nobody reads on a phone.";
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("completed"),
+        lastReply: reply,
+        summary: Effect.succeed("Rebased and pushed; CI is running."),
+      });
+      const secondThread = ThreadId.make("thread-2");
+      yield* push.publish({
+        threadId: secondThread,
+        state: activity("completed", undefined, secondThread),
+        lastReply: reply,
+        summary: Effect.undefined,
+      });
+      yield* push.awaitAlerts;
+
+      assert.deepStrictEqual(
+        requests.map((request) => request.alert.body),
+        ["Rebased and pushed; CI is running.", "Rebased the branch onto main and pushed it."],
+      );
+    }),
+  );
+
+  it.effect("shows a waiting thread's question instead of its project", () =>
+    Effect.gen(function* () {
+      const { push, requests } = yield* makeDirectPush();
+      yield* push.registerDevice(phone());
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("waiting_for_input"),
+        requestText: "Merge the fix once CI passes?",
+      });
+      const secondThread = ThreadId.make("thread-2");
+      yield* push.publish({
+        threadId: secondThread,
+        state: activity("waiting_for_approval", undefined, secondThread),
+      });
+
+      assert.deepStrictEqual(
+        requests.map((request) => request.alert.body),
+        ["Merge the fix once CI passes?", "Approval: t3code"],
+      );
+    }),
+  );
+});
+
 interface CardContent {
   readonly event: string;
   readonly subtitle: string | null;

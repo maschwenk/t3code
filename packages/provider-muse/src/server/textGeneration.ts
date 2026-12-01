@@ -30,6 +30,7 @@ import {
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildCompletionSummaryPrompt,
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
   buildSettlementReplyPrompt,
@@ -374,6 +375,15 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       modelSelection: input.modelSelection,
     });
   });
+  const summarizeCompletion: ProviderTextGeneration["summarizeCompletion"] = Effect.fn(
+    "MuseTextGeneration.summarizeCompletion",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "summarizeCompletion",
+      ...buildCompletionSummaryPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+  });
   const checkSettlementReply: ProviderTextGeneration["checkSettlementReply"] = Effect.fn(
     "MuseTextGeneration.checkSettlementReply",
   )(function* (input) {
@@ -408,6 +418,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     triageCompletion,
+    summarizeCompletion,
     checkSettlementReply,
     suggestNextPrompt,
     summarizeNextStepProfile,

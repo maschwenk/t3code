@@ -237,6 +237,7 @@ describe("searchSettings", () => {
       item.fork ? [item.id] : [],
     );
     expect(forkIds).toContain("notification-triage");
+    expect(forkIds).toContain("notification-summaries");
     expect(
       searchSettings("fork")
         .map((item) => item.id)

@@ -288,6 +288,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       protect("generateReviewGuide", nativeGeneration.generateReviewGuide(value)),
     triageCompletion: (value) =>
       protect("triageCompletion", nativeGeneration.triageCompletion(value)),
+    summarizeCompletion: (value) =>
+      protect("summarizeCompletion", nativeGeneration.summarizeCompletion(value)),
     checkSettlementReply: (value) =>
       protect("checkSettlementReply", nativeGeneration.checkSettlementReply(value)),
     suggestNextPrompt: (value) =>

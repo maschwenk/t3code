@@ -530,6 +530,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.notificationTriage !== DEFAULT_UNIFIED_SETTINGS.notificationTriage
       ? ["Only alert on news"]
       : []),
+    ...(settings.notificationSummaries !== DEFAULT_UNIFIED_SETTINGS.notificationSummaries
+      ? ["Summarize phone alerts"]
+      : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? ["Word wrap"] : []),
     ...(settings.persistComposerContextStrip !==
     DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip
@@ -704,6 +707,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       autoRenameRecentThreads: DEFAULT_UNIFIED_SETTINGS.autoRenameRecentThreads,
       notificationTriage: DEFAULT_UNIFIED_SETTINGS.notificationTriage,
+      notificationSummaries: DEFAULT_UNIFIED_SETTINGS.notificationSummaries,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
@@ -857,6 +861,22 @@ export function GeneralSettingsPanel() {
                 updateSettings({ notificationTriage: Boolean(checked) })
               }
               aria-label="Only alert on news"
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("notification-summaries")}
+          description="Phone alerts for finished threads say what the agent did in one sentence the text generation model writes from its reply. Off, they show the reply's first sentence, with no model call."
+          settingKeys={["notificationSummaries"]}
+          control={
+            <ScopedSwitch
+              settingKeys={["notificationSummaries"]}
+              checked={settings.notificationSummaries}
+              onCheckedChange={(checked) =>
+                updateSettings({ notificationSummaries: Boolean(checked) })
+              }
+              aria-label="Summarize phone alerts"
             />
           }
         />

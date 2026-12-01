@@ -741,6 +741,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["notification triage quiet routine scheduled check-in push phone haiku"],
   },
   {
+    id: "notification-summaries",
+    title: "Summarize phone alerts",
+    fork: true,
+    to: "/settings/general",
+    searchTerms: ["notification summary push phone alert lock screen finished done haiku"],
+  },
+  {
     id: "language",
     title: msg("Language"),
     to: "/settings/general",

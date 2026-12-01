@@ -236,17 +236,40 @@ export function replySummary(reply: string): string | undefined {
     : `${summary.slice(0, MAX_SUMMARY_LENGTH - 3).trimEnd()}...`;
 }
 
+/** What an alert says beyond the thread's title and phase. */
+export interface AlertDetails {
+  /** The finished run's last reply. */
+  readonly lastReply?: string | undefined;
+  /** The model's one-sentence summary of the finished run, preferred over the reply's opening. */
+  readonly summary?: string | undefined;
+  /** The question or approval a waiting thread shows. */
+  readonly requestText?: string | undefined;
+}
+
+function alertBody(state: RelayAgentActivityState, details: AlertDetails): string | undefined {
+  switch (state.phase) {
+    case "completed":
+      return (
+        details.summary ??
+        (details.lastReply === undefined ? undefined : replySummary(details.lastReply))
+      );
+    case "waiting_for_input":
+    case "waiting_for_approval":
+      return details.requestText;
+    default:
+      return undefined;
+  }
+}
+
 function alertForState(
   state: RelayAgentActivityState,
-  lastReply: string | undefined,
+  details: AlertDetails,
   quickReplies: DirectPushQuickReplies | undefined,
 ): Apns.ApnsAlert {
-  const summary =
-    state.phase === "completed" && lastReply !== undefined ? replySummary(lastReply) : undefined;
   return {
     title: truncate(state.threadTitle),
     body:
-      summary ??
+      alertBody(state, details) ??
       truncate(`${STATUS_BY_PHASE[state.phase] ?? state.headline}: ${state.projectTitle}`),
     environmentId: state.environmentId,
     threadId: state.threadId,
@@ -274,6 +297,13 @@ export class DirectPush extends Context.Service<
       readonly state: RelayAgentActivityState | null;
       /** The finished run's last reply; a completion alert opens with it. */
       readonly lastReply?: string | undefined;
+      /**
+       * The finished run's one-sentence summary, awaited like `quickReplies`; the alert opens with
+       * it instead of the reply when it comes.
+       */
+      readonly summary?: Effect.Effect<string | undefined> | undefined;
+      /** The question or approval a waiting thread shows. */
+      readonly requestText?: string | undefined;
       /**
        * The alert's buttons, read only when the state alerts. A completion's wait on its pills
        * runs in the background, so this publish and the Live Activity cards don't wait with it.
@@ -383,7 +413,7 @@ export const make = Effect.gen(function* () {
 
   const sendToDevices = Effect.fnUntraced(function* (
     state: RelayAgentActivityState,
-    lastReply: string | undefined,
+    details: AlertDetails,
     quickReplies: DirectPushQuickReplies | undefined,
   ) {
     const devices = (yield* loadDevices).filter((device) => deviceWantsAlert(device, state.phase));
@@ -395,7 +425,7 @@ export const make = Effect.gen(function* () {
       });
       return;
     }
-    const alert = alertForState(state, lastReply, quickReplies);
+    const alert = alertForState(state, details, quickReplies);
     const results = yield* Effect.forEach(
       devices,
       (device) =>
@@ -597,17 +627,23 @@ export const make = Effect.gen(function* () {
         lastPhaseByThread.set(input.threadId, input.state.phase);
         statesByThread.set(input.threadId, input.state);
         const state = input.state;
-        const quickReplies = input.quickReplies;
+        const quickReplies = input.quickReplies ?? Effect.undefined;
+        const summary = input.summary ?? Effect.undefined;
+        const details = { lastReply: input.lastReply, requestText: input.requestText };
         yield* Effect.gen(function* () {
           const nowMs = (yield* DateTime.now).epochMilliseconds;
           if (!shouldAlertForState({ previous, state, startedAtMs, nowMs })) return;
-          if (quickReplies === undefined || state.phase !== "completed") {
-            const replies = quickReplies === undefined ? undefined : yield* quickReplies;
-            yield* sendToDevices(state, input.lastReply, replies);
+          if (
+            state.phase !== "completed" ||
+            (input.quickReplies === undefined && input.summary === undefined)
+          ) {
+            yield* sendToDevices(state, details, yield* quickReplies);
             return;
           }
           yield* Effect.gen(function* () {
-            const replies = yield* quickReplies;
+            const [replies, written] = yield* Effect.all([quickReplies, summary], {
+              concurrency: 2,
+            });
             // A run that started, or a question that came, while the buttons were readied makes
             // this alert old news.
             const latest = statesByThread.get(state.threadId);
@@ -621,7 +657,7 @@ export const make = Effect.gen(function* () {
               });
               return;
             }
-            yield* sendToDevices(state, input.lastReply, replies);
+            yield* sendToDevices(state, { ...details, summary: written }, replies);
           }).pipe(
             Effect.catchCause((cause) => Effect.logWarning("direct push failed", { cause })),
             (send) => FiberSet.run(alertsReadyingButtons, send),
