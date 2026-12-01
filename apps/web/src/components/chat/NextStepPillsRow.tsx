@@ -25,7 +25,7 @@ function PillButton({
   readonly label: string;
   readonly detail: string;
   readonly shortcut: string | null;
-  readonly variant: "glass" | "ghost-muted";
+  readonly variant: "glass-nested" | "ghost-muted";
   readonly onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
@@ -100,7 +100,7 @@ export function NextStepPillsRow({
           label={pill.label}
           detail={pill.detail || pill.message}
           shortcut={`⌥${index + 1}`}
-          variant="glass"
+          variant="glass-nested"
           onClick={(event) => (event.altKey ? onEdit(pill) : onSend(pill))}
         />
       ))}
