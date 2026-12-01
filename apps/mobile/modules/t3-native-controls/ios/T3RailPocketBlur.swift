@@ -222,55 +222,67 @@ enum T3RailPocketBlur {
 
   private static func redraw(_ mode: T3RailBlurMode, windows: [UIWindow]) {
     switch mode {
-    case .verticalBar:
-      #if canImport(UIKit, _version: 9127.0.85)
-      if #available(iOS 27.1, *) {
-        for window in windows {
-          for controller in viewControllers(in: window) {
-            controller.setNeedsUpdateOfVerticalBarConfiguration()
-          }
-        }
-      }
-      #endif
-    case .trait:
-      // Both changes land before the next frame is committed, so the elevated level never shows.
-      for window in windows {
-        let hadOverride = window.traitOverrides.contains(UITraitUserInterfaceLevel.self)
-        let previous = window.traitOverrides.userInterfaceLevel
-        window.traitOverrides.userInterfaceLevel =
-          window.traitCollection.userInterfaceLevel == .elevated ? .base : .elevated
-        window.updateTraitsIfNeeded()
-        window.layoutIfNeeded()
-        if hadOverride {
-          window.traitOverrides.userInterfaceLevel = previous
-        } else {
-          window.traitOverrides.remove(UITraitUserInterfaceLevel.self)
-        }
-        window.updateTraitsIfNeeded()
-        window.layoutIfNeeded()
-      }
-    case .appearance:
+    case .verticalBar: requestVerticalBarUpdate(windows: windows)
+    case .trait: roundTripInterfaceLevel(windows: windows)
+    case .appearance: reassignBarAppearances(windows: windows)
+    case .hide, .off: break
+    }
+  }
+
+  private static func requestVerticalBarUpdate(windows: [UIWindow]) {
+    #if canImport(UIKit, _version: 9127.0.85)
+    if #available(iOS 27.1, *) {
       for window in windows {
         for controller in viewControllers(in: window) {
-          if let tabs = controller as? UITabBarController {
-            let bar = tabs.tabBar
-            bar.standardAppearance = bar.standardAppearance.copy()
-            if let edge = bar.scrollEdgeAppearance { bar.scrollEdgeAppearance = edge.copy() }
-            bar.setNeedsLayout()
-          }
-          if let navigation = controller as? UINavigationController {
-            let bar = navigation.navigationBar
-            bar.standardAppearance = bar.standardAppearance.copy()
-            if let compact = bar.compactAppearance { bar.compactAppearance = compact.copy() }
-            if let edge = bar.scrollEdgeAppearance { bar.scrollEdgeAppearance = edge.copy() }
-            bar.setNeedsLayout()
-          }
+          controller.setNeedsUpdateOfVerticalBarConfiguration()
         }
-        window.layoutIfNeeded()
       }
-    case .hide, .off:
-      break
     }
+    #endif
+  }
+
+  private static func roundTripInterfaceLevel(windows: [UIWindow]) {
+    // Both changes land before the next frame is committed, so the elevated level never shows.
+    for window in windows {
+      let hadOverride = window.traitOverrides.contains(UITraitUserInterfaceLevel.self)
+      let previous = window.traitOverrides.userInterfaceLevel
+      window.traitOverrides.userInterfaceLevel =
+        window.traitCollection.userInterfaceLevel == .elevated ? .base : .elevated
+      window.updateTraitsIfNeeded()
+      window.layoutIfNeeded()
+      if hadOverride {
+        window.traitOverrides.userInterfaceLevel = previous
+      } else {
+        window.traitOverrides.remove(UITraitUserInterfaceLevel.self)
+      }
+      window.updateTraitsIfNeeded()
+      window.layoutIfNeeded()
+    }
+  }
+
+  private static func reassignBarAppearances(windows: [UIWindow]) {
+    for window in windows {
+      for controller in viewControllers(in: window) {
+        if let tabs = controller as? UITabBarController { reassignAppearances(of: tabs.tabBar) }
+        if let navigation = controller as? UINavigationController {
+          reassignAppearances(of: navigation.navigationBar)
+        }
+      }
+      window.layoutIfNeeded()
+    }
+  }
+
+  private static func reassignAppearances(of bar: UITabBar) {
+    bar.standardAppearance = bar.standardAppearance.copy()
+    if let edge = bar.scrollEdgeAppearance { bar.scrollEdgeAppearance = edge.copy() }
+    bar.setNeedsLayout()
+  }
+
+  private static func reassignAppearances(of bar: UINavigationBar) {
+    bar.standardAppearance = bar.standardAppearance.copy()
+    if let compact = bar.compactAppearance { bar.compactAppearance = compact.copy() }
+    if let edge = bar.scrollEdgeAppearance { bar.scrollEdgeAppearance = edge.copy() }
+    bar.setNeedsLayout()
   }
 
   private static func recordStatus(mode: T3RailBlurMode, stacked: Bool) {
