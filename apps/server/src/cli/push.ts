@@ -159,54 +159,62 @@ const pushStatusCommand = Command.make("status", { ...authLocationFlags }).pipe(
   ),
 );
 
+const sendToEveryDevice = (flags: CliAuthLocationFlags, title: string, body: string) =>
+  runWithPushStore(flags, (secrets) =>
+    Effect.gen(function* () {
+      const credentials = yield* readApnsCredentials(secrets);
+      if (credentials === null) {
+        return yield* new DirectPushKeyError({ detail: "No APNs key. Run `t3 push key` first." });
+      }
+      const devices = yield* readDirectPushDevices(secrets);
+      if (devices.length === 0) {
+        yield* Console.log(
+          "No devices registered. Open the app on a phone paired with this environment.",
+        );
+        return;
+      }
+      const apns = yield* Apns.ApnsSender;
+      for (const device of devices) {
+        const response = yield* apns
+          .sendAlert(credentials, {
+            token: device.pushToken,
+            topic: device.bundleId,
+            environment: device.apsEnvironment,
+            alert: { title, body, environmentId: "", threadId: "", deepLink: "/" },
+          })
+          .pipe(Effect.result);
+        yield* Console.log(
+          response._tag === "Failure"
+            ? `✗ ${device.label}: ${response.failure.message}`
+            : response.success.status >= 200 && response.success.status < 300
+              ? `✓ ${device.label}`
+              : `✗ ${device.label}: APNs ${String(response.success.status)} ${response.success.reason ?? ""}`.trimEnd(),
+        );
+      }
+    }),
+  );
+
 const pushTestCommand = Command.make("test", { ...authLocationFlags }).pipe(
   Command.withDescription("Send a test notification to every device registered for direct push."),
   Command.withHandler((flags) =>
-    runWithPushStore(flags, (secrets) =>
-      Effect.gen(function* () {
-        const credentials = yield* readApnsCredentials(secrets);
-        if (credentials === null) {
-          return yield* new DirectPushKeyError({ detail: "No APNs key. Run `t3 push key` first." });
-        }
-        const devices = yield* readDirectPushDevices(secrets);
-        if (devices.length === 0) {
-          yield* Console.log(
-            "No devices registered. Open the app on a phone paired with this environment.",
-          );
-          return;
-        }
-        const apns = yield* Apns.ApnsSender;
-        for (const device of devices) {
-          const response = yield* apns
-            .sendAlert(credentials, {
-              token: device.pushToken,
-              topic: device.bundleId,
-              environment: device.apsEnvironment,
-              alert: {
-                title: "T3 Code",
-                body: "Direct push works on this device.",
-                environmentId: "",
-                threadId: "",
-                deepLink: "/",
-              },
-            })
-            .pipe(Effect.result);
-          yield* Console.log(
-            response._tag === "Failure"
-              ? `✗ ${device.label}: ${response.failure.message}`
-              : response.success.status >= 200 && response.success.status < 300
-                ? `✓ ${device.label}`
-                : `✗ ${device.label}: APNs ${String(response.success.status)} ${response.success.reason ?? ""}`.trimEnd(),
-          );
-        }
-      }),
-    ),
+    sendToEveryDevice(flags, "T3 Code", "Direct push works on this device."),
   ),
+);
+
+const pushSendCommand = Command.make("send", {
+  ...authLocationFlags,
+  title: Flag.String("title").pipe(Flag.withDescription("The notification's title.")),
+  body: Flag.String("body").pipe(Flag.withDescription("The notification's text.")),
+}).pipe(
+  Command.withDescription(
+    "Send your own notification to every device registered for direct push, such as a script's result.",
+  ),
+  Command.withHandler(({ title, body, ...flags }) => sendToEveryDevice(flags, title, body)),
 );
 
 export const pushCommand = Command.make("push").pipe(
   Command.withDescription(
     "Send agent notifications straight to your own signed iOS build with your APNs key, without T3 Connect.",
   ),
-  Command.withSubcommands([pushKeyCommand, pushStatusCommand, pushTestCommand]),
+  Command.withSubcommands([pushKeyCommand, pushStatusCommand, pushTestCommand, pushSendCommand]),
 );

@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { releaseEnvironment } from "./mobile-fork-release.ts";
+import { nextPhoneAction, releaseEnvironment, shouldBuild } from "./mobile-fork-release.ts";
 
 it("builds and publishes from the release file, not the shell's app-config variables", () => {
   const env = releaseEnvironment(
@@ -24,4 +24,25 @@ it("builds and publishes from the release file, not the shell's app-config varia
     APP_VARIANT: "production",
     T3CODE_RELAY_URL: "https://relay.example",
   });
+});
+
+it("retries a failed phone build of the same commit hourly, three times in all", () => {
+  const failed = (count: number) => ({ commit: "abc", count, lastAt: "2026-12-01T03:00:00.000Z" });
+  expect(shouldBuild(undefined, "abc", Date.parse("2026-12-01T03:01:00Z"))).toBe(true);
+  expect(shouldBuild(failed(1), "abc", Date.parse("2026-12-01T03:30:00Z"))).toBe(false);
+  expect(shouldBuild(failed(1), "abc", Date.parse("2026-12-01T04:00:00Z"))).toBe(true);
+  expect(shouldBuild(failed(3), "abc", Date.parse("2026-12-02T03:00:00Z"))).toBe(false);
+  // A new commit on main starts over.
+  expect(shouldBuild(failed(3), "def", Date.parse("2026-12-01T03:01:00Z"))).toBe(true);
+});
+
+it("installs main's build over any other only once the phone is locked", () => {
+  const locked = () => true;
+  const inUse = () => false;
+  expect(nextPhoneAction(null, "202612010243", locked)).toBe("unreachable");
+  expect(nextPhoneAction("202612010243", "202612010243", locked)).toBe("current");
+  // A test build from a branch, numbered after main's, still gives way to main.
+  expect(nextPhoneAction("202612020900", "202612010243", locked)).toBe("install");
+  expect(nextPhoneAction("202611251726", "202612010243", inUse)).toBe("wait-for-lock");
+  expect(nextPhoneAction("", "202612010243", locked)).toBe("install");
 });
