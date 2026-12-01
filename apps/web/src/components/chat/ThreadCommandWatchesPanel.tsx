@@ -55,7 +55,7 @@ function CommandWatchRow({ watch }: { readonly watch: CommandWatchSummary }) {
         <span
           className={cn(
             "absolute -right-1 -top-1 size-1.5 rounded-full",
-            failing ? "bg-destructive" : "bg-emerald-500",
+            failing ? "bg-destructive" : "bg-success",
           )}
           aria-hidden
         />

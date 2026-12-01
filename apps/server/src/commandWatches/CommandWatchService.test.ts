@@ -12,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -38,7 +39,7 @@ const withWatches = <A, E>(
     readonly world: World;
     readonly dir: string;
     readonly restart: Effect.Effect<CommandWatchService.CommandWatchService["Service"]>;
-  }) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>,
+  }) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
