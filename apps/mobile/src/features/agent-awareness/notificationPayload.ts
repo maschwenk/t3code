@@ -99,6 +99,16 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
   return null;
 }
 
+// expo-notifications' DEFAULT_ACTION_IDENTIFIER: a tap on the notification itself, not a button.
+const NOTIFICATION_TAP = "expo.modules.notifications.actions.DEFAULT";
+
+/** Whether the user tapped the notification itself; a quick-reply button answers in place. */
+function isNotificationTap(response: unknown): boolean {
+  if (typeof response !== "object" || response === null) return true;
+  const actionIdentifier = (response as { readonly actionIdentifier?: unknown }).actionIdentifier;
+  return typeof actionIdentifier !== "string" || actionIdentifier === NOTIFICATION_TAP;
+}
+
 export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
@@ -108,7 +118,9 @@ export function routeAgentNotificationResponseOnce(input: {
   if (responseId && input.handledResponseIds.has(responseId)) {
     return;
   }
-  const deepLink = extractAgentNotificationDeepLink(input.response);
+  const deepLink = isNotificationTap(input.response)
+    ? extractAgentNotificationDeepLink(input.response)
+    : null;
   if (deepLink) {
     input.navigate(deepLink);
   }

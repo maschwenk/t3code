@@ -134,6 +134,28 @@ describe("routeAgentNotificationResponseOnce", () => {
     expect(navigate).toHaveBeenCalledTimes(2);
   });
 
+  it("opens the thread for a tap on the notification but not for a quick-reply button", () => {
+    const navigate = vi.fn();
+    const handledResponseIds = new Set<string>();
+    const tap = (actionIdentifier: string, identifier: string) => ({
+      ...responseWithData({ deepLink: "/threads/env/thread" }, identifier),
+      actionIdentifier,
+    });
+
+    routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      response: tap("t3qr:settle", "button-tap"),
+      navigate,
+    });
+    routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      response: tap("expo.modules.notifications.actions.DEFAULT", "notification-tap"),
+      navigate,
+    });
+
+    expect(navigate.mock.calls).toEqual([["/threads/env/thread"]]);
+  });
+
   it("discards malformed destination ids without leaving the response pending", async () => {
     const response = responseWithData({
       environmentId: "env",
