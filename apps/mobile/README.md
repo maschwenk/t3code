@@ -141,8 +141,9 @@ native code, the workflow summary says no TestFlight build has its fingerprint; 
 Or let a Mac ship it: a launch agent on a Mac that shares the phone's Wi-Fi can run
 `FORK_PHONE_DEVICE=<udid> node scripts/mobile-fork-release.ts phone` every few minutes from a clean
 release checkout. It follows `origin/main`, ships the TestFlight build when main's fingerprint has
-none, and installs that build onto the phone the next time it is locked, re-signed for development
-from the same archive so updates still reach it. It reports each install and failure with a Mac
+none, and installs that build onto the phone the next time it is locked if the phone's build is
+older, re-signed for development from the same archive so updates still reach it. The same build
+installed from TestFlight counts as current. It reports each install and failure with a Mac
 notification and `t3 push send`.
 
 Build and run the local iOS preview app:

@@ -36,13 +36,16 @@ it("retries a failed phone build of the same commit hourly, three times in all",
   expect(shouldBuild(failed(3), "def", Date.parse("2026-12-01T03:01:00Z"))).toBe(true);
 });
 
-it("installs main's build over any other only once the phone is locked", () => {
+it("replaces only an older build on the phone, and only once the phone is locked", () => {
   const locked = () => true;
   const inUse = () => false;
   expect(nextPhoneAction(null, "202612010243", locked)).toBe("unreachable");
-  expect(nextPhoneAction("202612010243", "202612010243", locked)).toBe("current");
-  // A test build from a branch, numbered after main's, still gives way to main.
-  expect(nextPhoneAction("202612020900", "202612010243", locked)).toBe("install");
+  expect(nextPhoneAction("202611251726", "202612010243", locked)).toBe("install");
   expect(nextPhoneAction("202611251726", "202612010243", inUse)).toBe("wait-for-lock");
-  expect(nextPhoneAction("", "202612010243", locked)).toBe("install");
+  // The same build from TestFlight is current, or the Mac and TestFlight swap it back and forth.
+  expect(nextPhoneAction("202612010243", "202612010243", locked)).toBe("current");
+  // A newer test build from a branch stays until main ships a newer native build.
+  expect(nextPhoneAction("202612020900", "202612010243", locked)).toBe("current");
+  // A deleted app stays deleted.
+  expect(nextPhoneAction("", "202612010243", locked)).toBe("absent");
 });
