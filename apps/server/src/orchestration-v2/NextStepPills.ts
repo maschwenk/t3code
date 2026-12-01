@@ -11,6 +11,7 @@ import { defaultNextStepPillsModelSelection } from "@t3tools/shared/serverSettin
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -79,9 +80,9 @@ export function nextStepOutcomeForMessage(
 }
 
 /** The thread's newest run that actually ran; a message promoted to steer leaves a run that never did. */
-function latestRanRun<Run extends Pick<OrchestrationV2Run, "ordinal" | "status" | "startedAt">>(
-  runs: ReadonlyArray<Run>,
-): Run | undefined {
+export function latestRanRun<
+  Run extends Pick<OrchestrationV2Run, "ordinal" | "status" | "startedAt">,
+>(runs: ReadonlyArray<Run>): Run | undefined {
   return runs
     .filter((run) => !(run.status === "cancelled" && run.startedAt === null))
     .reduce<Run | undefined>(
@@ -95,9 +96,27 @@ export class NextStepPills extends Context.Service<
   {
     /**
      * The pills for the thread's latest ended run. Subscribing is opening the thread: runs the
-     * user did not start get their pills only then, so a check-in every few minutes costs nothing.
+     * user did not start get their pills only then or when they alert, so a quiet check-in every
+     * few minutes costs nothing.
      */
     readonly subscribe: (threadId: ThreadId) => Stream.Stream<NextStepOffer>;
+    /**
+     * Starts the pills for a run that is about to alert the user, even one they did not start, so
+     * the alert can offer them as buttons.
+     */
+    readonly prepare: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
+    /** The run's pills once they are ready; none when pills are off or `timeout` passes first. */
+    readonly awaitPills: (
+      threadId: ThreadId,
+      runId: RunId,
+      timeout: Duration.Input,
+    ) => Effect.Effect<ReadonlyArray<NextStepPill>>;
+    /** The pill at `index` while `runId` is still the run it follows; a tap on an old one does nothing. */
+    readonly currentPill: (
+      threadId: ThreadId,
+      runId: RunId,
+      index: number,
+    ) => Effect.Effect<NextStepPill | undefined>;
   }
 >()("t3/orchestration-v2/NextStepPills") {}
 
@@ -271,7 +290,7 @@ const make = Effect.gen(function* () {
     const start = (yield* projections.getMessagesById(threadId, [run.userMessageId])).get(
       run.userMessageId,
     );
-    // Scheduled and automated runs wait until the user opens the thread.
+    // Scheduled and automated runs wait until the user opens the thread or the run alerts.
     if (start === undefined || nextStepsRequestOrigin(start) !== "user") return;
     yield* ensure(threadId, run.id);
   });
@@ -362,7 +381,47 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  return NextStepPills.of({ subscribe });
+  /** Whether `runId` is still the thread's run that pills may follow. */
+  const isCurrentRun = (threadId: ThreadId, runId: RunId) =>
+    eligible(threadId).pipe(
+      Effect.map((target) => target?.run.id === runId),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const prepare: NextStepPills["Service"]["prepare"] = (threadId, runId) =>
+    isCurrentRun(threadId, runId).pipe(
+      Effect.flatMap((current) => (current ? ensure(threadId, runId) : Effect.void)),
+    );
+
+  const awaitPills: NextStepPills["Service"]["awaitPills"] = Effect.fn("NextStepPills.awaitPills")(
+    function* (threadId, runId, timeout) {
+      if (!(yield* isCurrentRun(threadId, runId))) return [];
+      yield* ensure(threadId, runId);
+      const ready = yield* SubscriptionRef.changes(offers).pipe(
+        Stream.map((current) => current.get(threadId)),
+        Stream.filter((offer) => offer?.runId === runId && offer.status === "ready"),
+        Stream.runHead,
+        Effect.timeoutOption(timeout),
+      );
+      return Option.match(Option.flatten(ready), {
+        onNone: () => [],
+        onSome: (offer) => offer?.pills ?? [],
+      });
+    },
+  );
+
+  const currentPill: NextStepPills["Service"]["currentPill"] = Effect.fn(
+    "NextStepPills.currentPill",
+  )(
+    function* (threadId, runId, index) {
+      if (!(yield* isCurrentRun(threadId, runId))) return undefined;
+      const stored = yield* offerLog.get(runId);
+      return Option.isSome(stored) ? stored.value.pills[index] : undefined;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
+  return NextStepPills.of({ subscribe, prepare, awaitPills, currentPill });
 });
 
 export const layer = Layer.effect(NextStepPills, make);

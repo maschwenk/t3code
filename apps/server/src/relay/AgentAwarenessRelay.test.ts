@@ -45,6 +45,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as Apns from "../push/apns.ts";
 import * as DirectPush from "../push/DirectPush.ts";
+import { DirectPushQuickReplySource } from "../push/quickReplies.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -176,6 +177,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly triage?: (runId: RunId) => Effect.Effect<boolean>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly quickReplies?: DirectPushQuickReplySource["Service"];
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -343,6 +345,15 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const relay = yield* AgentAwarenessRelay.make.pipe(
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(DirectPush.DirectPush, directPush),
+    Effect.provideService(
+      DirectPushQuickReplySource,
+      options.quickReplies ??
+        DirectPushQuickReplySource.of({
+          prepare: () => Effect.void,
+          forAlert: () => Effect.undefined,
+          commandFor: () => Effect.succeed(null),
+        }),
+    ),
     Effect.provideService(CompletionNotificationTriage.CompletionNotificationTriage, triage),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -1343,11 +1354,63 @@ describe("direct push through the publish pipeline", () => {
 
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
+      yield* directPush.awaitAlerts;
       assert.deepStrictEqual(
         sentAlerts(apnsRequests).map((alert) => alert.body),
         ["Done: Project"],
       );
     }),
+  );
+
+  it.effect(
+    "starts a scheduled run's pill buttons when its alert is certain, and sends them with it",
+    () =>
+      Effect.gen(function* () {
+        const runId = RunId.make("run:scheduled-news");
+        const prepared: Array<string> = [];
+        const asked: Array<string | undefined> = [];
+        const { relay, currentShell, directPush, secrets, apnsRequests } = yield* makeTestRelay({
+          linked: false,
+          triage: () => Effect.sleep("1 second").pipe(Effect.as(true)),
+          quickReplies: DirectPushQuickReplySource.of({
+            prepare: (_threadId, preparedRunId) =>
+              Effect.sync(() => void prepared.push(preparedRunId)),
+            forAlert: (subject) =>
+              Effect.sync(() => {
+                asked.push(subject.runId);
+                return {
+                  key: "alert-1",
+                  runId,
+                  buttons: [
+                    { id: "pill.0", title: "Merge it" },
+                    { id: "settle", title: "Settle" },
+                  ],
+                };
+              }),
+            commandFor: () => Effect.succeed(null),
+          }),
+        });
+        yield* storeApnsKey(secrets);
+        yield* directPush.registerDevice(PHONE);
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(currentShell, shell({ status: "completed", latestRunId: runId }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepStrictEqual(prepared, [], "nothing starts before triage says the run is news");
+
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        assert.deepStrictEqual(prepared, [runId], "the hold starts the pills");
+        assert.equal(apnsRequests.length, 0);
+
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        yield* directPush.awaitAlerts;
+        assert.deepStrictEqual(asked, [runId]);
+        assert.deepStrictEqual(
+          apnsRequests.map((request) => request.alert.quickReplies?.buttons.map((b) => b.title)),
+          [["Merge it", "Settle"]],
+        );
+      }),
   );
 
   it.effect("stays quiet when triage finds a completion routine", () =>

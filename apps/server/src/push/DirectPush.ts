@@ -1,6 +1,7 @@
 import type {
   DirectPushLiveActivityRegistrationRequest,
   DirectPushLiveActivityRegistrationResult,
+  DirectPushQuickReplies,
   DirectPushRegistrationResult,
   ThreadId,
 } from "@t3tools/contracts";
@@ -14,6 +15,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -237,6 +239,7 @@ export function replySummary(reply: string): string | undefined {
 function alertForState(
   state: RelayAgentActivityState,
   lastReply: string | undefined,
+  quickReplies: DirectPushQuickReplies | undefined,
 ): Apns.ApnsAlert {
   const summary =
     state.phase === "completed" && lastReply !== undefined ? replySummary(lastReply) : undefined;
@@ -248,6 +251,7 @@ function alertForState(
     environmentId: state.environmentId,
     threadId: state.threadId,
     deepLink: state.deepLink,
+    quickReplies,
   };
 }
 
@@ -270,7 +274,14 @@ export class DirectPush extends Context.Service<
       readonly state: RelayAgentActivityState | null;
       /** The finished run's last reply; a completion alert opens with it. */
       readonly lastReply?: string | undefined;
+      /**
+       * The alert's buttons, read only when the state alerts. A completion's wait on its pills
+       * runs in the background, so this publish and the Live Activity cards don't wait with it.
+       */
+      readonly quickReplies?: Effect.Effect<DirectPushQuickReplies | undefined> | undefined;
     }) => Effect.Effect<void>;
+    /** Waits for completion alerts that are still readying their buttons. */
+    readonly awaitAlerts: Effect.Effect<void>;
     readonly registerLiveActivity: (
       request: DirectPushLiveActivityRegistrationRequest,
     ) => Effect.Effect<
@@ -288,6 +299,7 @@ export const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const apns = yield* Apns.ApnsSender;
   const startedAtMs = (yield* DateTime.now).epochMilliseconds;
+  const alertsReadyingButtons = yield* FiberSet.make<void>();
   const lastPhaseByThread = new Map<ThreadId, Phase>();
   // Every published state, the card's source; publishes stop when a thread goes quiet.
   const statesByThread = new Map<ThreadId, RelayAgentActivityState>();
@@ -372,6 +384,7 @@ export const make = Effect.gen(function* () {
   const sendToDevices = Effect.fnUntraced(function* (
     state: RelayAgentActivityState,
     lastReply: string | undefined,
+    quickReplies: DirectPushQuickReplies | undefined,
   ) {
     const devices = (yield* loadDevices).filter((device) => deviceWantsAlert(device, state.phase));
     if (devices.length === 0) return;
@@ -382,7 +395,7 @@ export const make = Effect.gen(function* () {
       });
       return;
     }
-    const alert = alertForState(state, lastReply);
+    const alert = alertForState(state, lastReply, quickReplies);
     const results = yield* Effect.forEach(
       devices,
       (device) =>
@@ -423,6 +436,7 @@ export const make = Effect.gen(function* () {
     yield* Effect.logInfo("direct push sent", {
       threadId: state.threadId,
       phase: state.phase,
+      quickReplies: alert.quickReplies?.buttons.length ?? 0,
       delivered: results.filter(
         (result) =>
           result !== null && result.response.status >= 200 && result.response.status < 300,
@@ -583,10 +597,35 @@ export const make = Effect.gen(function* () {
         lastPhaseByThread.set(input.threadId, input.state.phase);
         statesByThread.set(input.threadId, input.state);
         const state = input.state;
+        const quickReplies = input.quickReplies;
         yield* Effect.gen(function* () {
           const nowMs = (yield* DateTime.now).epochMilliseconds;
           if (!shouldAlertForState({ previous, state, startedAtMs, nowMs })) return;
-          yield* sendToDevices(state, input.lastReply);
+          if (quickReplies === undefined || state.phase !== "completed") {
+            const replies = quickReplies === undefined ? undefined : yield* quickReplies;
+            yield* sendToDevices(state, input.lastReply, replies);
+            return;
+          }
+          yield* Effect.gen(function* () {
+            const replies = yield* quickReplies;
+            // A run that started, or a question that came, while the buttons were readied makes
+            // this alert old news.
+            const latest = statesByThread.get(state.threadId);
+            if (
+              latest !== undefined &&
+              (latest.phase !== state.phase || latest.updatedAt !== state.updatedAt)
+            ) {
+              yield* Effect.logInfo("direct push skipped; the thread moved on", {
+                threadId: state.threadId,
+                phase: state.phase,
+              });
+              return;
+            }
+            yield* sendToDevices(state, input.lastReply, replies);
+          }).pipe(
+            Effect.catchCause((cause) => Effect.logWarning("direct push failed", { cause })),
+            (send) => FiberSet.run(alertsReadyingButtons, send),
+          );
         }).pipe(Effect.catchCause((cause) => Effect.logWarning("direct push failed", { cause })));
       }
       yield* deliverLiveActivities;
@@ -606,6 +645,7 @@ export const make = Effect.gen(function* () {
       if (request.activityPushToken !== null) yield* deliverLiveActivities;
       return { registered: true };
     }),
+    awaitAlerts: FiberSet.awaitEmpty(alertsReadyingButtons),
     agentActivity: Effect.gen(function* () {
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       return LiveActivity.makeAggregateState({ states: [...statesByThread.values()], nowMs });

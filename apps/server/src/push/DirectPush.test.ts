@@ -1,9 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type {
   RelayAgentActivityState,
   RelayDeviceRegistrationRequest,
 } from "@t3tools/contracts/relay";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
@@ -198,6 +199,84 @@ describe("DirectPush", () => {
       );
       assert.isFalse(yield* push.hasDevices);
       assert.deepStrictEqual(yield* DirectPush.readDirectPushDevices(secrets), []);
+    }),
+  );
+});
+
+describe("quick-reply buttons", () => {
+  const buttons = {
+    key: "alert-1",
+    runId: RunId.make("run-1"),
+    buttons: [
+      { id: "pill.0", title: "Merge it" },
+      { id: "settle", title: "Settle" },
+    ],
+  };
+
+  it.effect(
+    "waits for a completion's buttons without holding up the publish, then sends them",
+    () =>
+      Effect.gen(function* () {
+        const { push, requests } = yield* makeDirectPush();
+        yield* push.registerDevice(phone());
+        const ready = yield* Deferred.make<typeof buttons>();
+
+        yield* push.publish({
+          threadId: THREAD_ID,
+          state: activity("completed"),
+          quickReplies: Deferred.await(ready),
+        });
+        assert.equal(requests.length, 0);
+
+        yield* Deferred.succeed(ready, buttons);
+        yield* push.awaitAlerts;
+        assert.deepStrictEqual(
+          requests.map((request) => request.alert.quickReplies?.buttons.map((b) => b.id)),
+          [["pill.0", "settle"]],
+        );
+      }),
+  );
+
+  it.effect("drops a completion alert when the thread starts new work while it waits", () =>
+    Effect.gen(function* () {
+      const { push, requests } = yield* makeDirectPush();
+      yield* push.registerDevice(phone());
+      const ready = yield* Deferred.make<typeof buttons>();
+
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("completed"),
+        quickReplies: Deferred.await(ready),
+      });
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("running", "2026-11-16T12:01:03.000Z"),
+      });
+      yield* Deferred.succeed(ready, buttons);
+      yield* push.awaitAlerts;
+
+      assert.equal(requests.length, 0);
+    }),
+  );
+
+  it.effect("sends a question's buttons with its alert right away", () =>
+    Effect.gen(function* () {
+      const { push, requests } = yield* makeDirectPush();
+      yield* push.registerDevice(phone());
+      yield* push.publish({
+        threadId: THREAD_ID,
+        state: activity("waiting_for_input"),
+        quickReplies: Effect.succeed({
+          key: "alert-2",
+          requestId: RuntimeRequestId.make("request-1"),
+          questionId: "deploy",
+          buttons: [{ id: "choice.0", title: "Yes" }],
+        }),
+      });
+      assert.deepStrictEqual(
+        requests.map((request) => request.alert.quickReplies?.buttons.map((b) => b.title)),
+        [["Yes"]],
+      );
     }),
   );
 });
