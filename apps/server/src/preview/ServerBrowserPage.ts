@@ -212,7 +212,6 @@ const SNAPSHOT_SCRIPT = `(() => {
     title: document.title,
     loading: document.readyState !== "complete",
     visibleText: document.body?.innerText || "",
-    interactiveElements: [],
   };
 })()`;
 
@@ -801,10 +800,7 @@ const capture = async (
       "page state",
       () =>
         input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
-          Pick<
-            PreviewAutomationSnapshot,
-            "url" | "title" | "loading" | "visibleText" | "interactiveElements"
-          >
+          Pick<PreviewAutomationSnapshot, "url" | "title" | "loading" | "visibleText">
         >,
     ),
     rendering
@@ -1172,7 +1168,9 @@ const namedTargetTimeout = async (
   const selector = JSON.stringify(input.locator ?? input.selector);
   // The warning leads and the target is capped, so a reply cut short still carries the warning.
   const target =
-    selector.length > MAX_TARGET_CHARS ? `${selector.slice(0, MAX_TARGET_CHARS)}...` : selector;
+    selector.length > MAX_TARGET_CHARS
+      ? `${selector.slice(0, MAX_TARGET_CHARS).replace(/[\uD800-\uDBFF]$/, "")}...`
+      : selector;
   // The host's reply must still beat the broker's short grace after the operation timeout.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const matches = await Promise.race([
@@ -1311,8 +1309,8 @@ const inputType = (element: FocusCandidate) => (element.tagName === "INPUT" ? el
 const isValueFieldType = (type: unknown): type is ValueFieldType =>
   typeof type === "string" && Object.hasOwn(VALUE_FORMATS, type);
 
-// A `*:focus` locator needs Playwright's utility world, which some desktop tabs never get.
-const inFocusedField = async <R>(timeout: number, evaluate: Promise<R>): Promise<R> => {
+// Playwright's own timeout covers finding the element, not a page that stops answering the evaluation.
+const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -1320,14 +1318,14 @@ const inFocusedField = async <R>(timeout: number, evaluate: Promise<R>): Promise
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationTimeoutError",
-            message: `The page did not report its focused element within ${timeout}ms, so no text was typed.`,
+            message: `The page did not answer within ${timeout}ms, so no text was typed.`,
             detail: { timeoutMs: timeout },
           }),
         ),
       timeout,
     );
   });
-  return await Promise.race([evaluate, expired]).finally(() => clearTimeout(timer));
+  return await Promise.race([answer, expired]).finally(() => clearTimeout(timer));
 };
 
 const setFieldValue = async (
@@ -1346,7 +1344,7 @@ const setFieldValue = async (
   }
   const set =
     locator === null
-      ? await inFocusedField(timeout, page.evaluate(assignFieldValue, value))
+      ? await pageAnswer(page.evaluate(assignFieldValue, value), timeout)
       : await locator.evaluate(assignFieldValue, value, { timeout });
   if (set !== value) {
     throw new ServerBrowserOperationError({
@@ -1356,22 +1354,76 @@ const setFieldValue = async (
   }
 };
 
+// Serialized into the page's main world, so it must not reference module scope.
+const valueOnlyInput = (
+  target: FocusCandidate & {
+    closest(selector: string): { readonly control: FocusCandidate | null } | null;
+  },
+) => {
+  // As fill does, a target that is not a control stands for its label's control.
+  const element = target.tagName === "INPUT" ? target : target.closest("label")?.control;
+  return (
+    element?.tagName === "INPUT" &&
+    ["color", "date", "datetime-local", "month", "range", "time", "week"].includes(
+      element.type ?? "",
+    )
+  );
+};
+
+// Keys reach pages that build their value from keydown. Line breaks stay text: Enter would submit the form.
+const typeKeys = async (page: Page, text: string, timeoutMs: number, deadline: number) => {
+  let typed = 0;
+  for (const [index, part] of text.split(/([\r\n]+)/u).entries()) {
+    // Keys cost about a millisecond each, so long text is sent in pieces that stop at the deadline.
+    const pieces = index % 2 === 1 ? [part] : (part.match(/[^]{1,64}/gu) ?? []);
+    for (const piece of pieces) {
+      if (Date.now() >= deadline) {
+        const reason = `Typing stopped after ${typed} of ${text.length} characters, which the field now holds. Type the rest in another call or raise timeoutMs.`;
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationTimeoutError",
+          message: reason,
+          detail: { timeoutMs, reason },
+        });
+      }
+      if (index % 2 === 1) await page.keyboard.insertText(piece);
+      else await page.keyboard.type(piece);
+      typed += piece.length;
+    }
+  }
+};
+
 export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
-  const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
-  if (
-    locator !== null &&
-    input.clear &&
-    !input.humanLike &&
-    !isValueFieldType(await locator.evaluate(inputType, undefined, { timeout }))
-  ) {
-    await locator.fill(input.text, { timeout });
-    return;
+  // Human-like typing presses each key, so it clears and types below instead of filling.
+  if (locator !== null && input.clear && !input.humanLike) {
+    // Pickers and sliders take a value such as 2026-01-31 only from fill, and some reject an empty one.
+    const timeout = remaining();
+    if (!(await pageAnswer(locator.evaluate(valueOnlyInput, undefined, { timeout }), timeout))) {
+      // fill follows a label to its control and leaves that control focused for the keys.
+      await locator.fill("", { timeout: remaining() });
+      await typeKeys(page, input.text, timeoutMs, deadline);
+      return;
+    }
+    // Date and time fields read the typed text below; fill takes only their ISO value.
+    const typeTimeout = remaining();
+    const fieldType = await pageAnswer(
+      locator.evaluate(inputType, undefined, { timeout: typeTimeout }),
+      typeTimeout,
+    );
+    if (!isValueFieldType(fieldType)) {
+      await locator.fill(input.text, { timeout: remaining() });
+      return;
+    }
   }
   const focused =
     locator === null
-      ? await inFocusedField(timeout, page.evaluate(focusTextTarget, null))
-      : await locator.evaluate(focusTextTarget, undefined, { timeout });
+      ? // A `*:focus` locator needs Playwright's utility world, which some desktop tabs never get.
+        await pageAnswer(page.evaluate(focusTextTarget, null), remaining())
+      : await locator.evaluate(focusTextTarget, undefined, { timeout: remaining() });
   if (focused === false) {
     throw new ServerBrowserOperationError({
       tag: "PreviewAutomationTargetNotEditableError",
@@ -1379,7 +1431,7 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
     });
   }
   if (isValueFieldType(focused)) {
-    await setFieldValue(page, locator, focused, input.text, timeout);
+    await setFieldValue(page, locator, focused, input.text, remaining());
     return;
   }
   if (input.clear) {
@@ -1388,7 +1440,7 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   }
   await (input.humanLike
     ? HumanInput.type(page, input.text)
-    : page.keyboard.insertText(input.text));
+    : typeKeys(page, input.text, timeoutMs, deadline));
 };
 
 export const hover = async (
@@ -1645,6 +1697,7 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
   let ring = null;
   const AGENT_CURSOR_PATH = new Path2D("M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z");
   let ringTimer = null;
+  let idleTimer = null;
   let scale = 1;
   let offsetX = 0;
   let offsetY = 0;
@@ -1710,20 +1763,23 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
         stopped = new Promise((resolve) => { recorder.onstop = resolve; });
         recorder.ondataavailable = (event) => {
           if (tooLarge || event.data.size === 0) return;
-          sizeBytes += event.data.size;
-          if (sizeBytes > ${PROVIDER_SEND_TURN_MAX_FILE_BYTES}) {
+          if (sizeBytes + event.data.size > ${PROVIDER_SEND_TURN_MAX_FILE_BYTES}) {
+            // Keep the chunks under the attachment limit; a prefix of the stream still plays.
             tooLarge = true;
-            chunks.length = 0;
             clearInterval(ringTimer);
+            clearInterval(idleTimer);
             frame?.close();
             frame = null;
             if (recorder.state !== "inactive") recorder.stop();
             for (const track of recorder.stream.getTracks()) track.stop();
             return;
           }
+          sizeBytes += event.data.size;
           chunks.push(event.data);
         };
         recorder.start(1000);
+        // captureStream only emits on a paint; repainting an idle frame lets the encoder sharpen it.
+        idleTimer = setInterval(paint, 1000 / ${frameRate});
       }
       // Frame px per page CSS px, before fitting into the canvas.
       bitmap.cssScale = bitmap.width / cssWidth;
@@ -1771,6 +1827,7 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
         video.srcObject = null;
         if (recorder.state !== "inactive") recorder.stop();
       }
+      clearInterval(idleTimer);
       await stopped;
       return { mimeType: recorder.mimeType, count: chunks.length, bytes: sizeBytes };
     },

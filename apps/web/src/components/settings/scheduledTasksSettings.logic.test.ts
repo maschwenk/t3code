@@ -18,10 +18,12 @@ import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope"
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
+  changeDraftProject,
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
   scheduleFromDraft,
+  scheduleLabel,
   endFromDraft,
   scheduledTaskLine,
   taskToDraft,
@@ -171,6 +173,26 @@ describe("editing scheduled task branch settings", () => {
     const draft = taskToDraft(legacyTask);
     expect(draft.baseRef).toBe("release");
     expect(draft.startFromOrigin).toBe(false);
+  });
+
+  it("leaves the base automatic when a task without a worktree switches to one", () => {
+    const draft = taskToDraft({ ...legacyTask, workspaceStrategy: { type: "root" } });
+    expect(draft.baseRef).toBe("");
+  });
+
+  it("clears the old project's base branch and checkout when the project changes", () => {
+    const worktree = taskToDraft(legacyTask);
+    expect(changeDraftProject(worktree, legacyTask.projectId)).toBe(worktree);
+    expect(changeDraftProject(worktree, "other")).toMatchObject({
+      projectId: "other",
+      workspaceMode: "worktree",
+      baseRef: "",
+    });
+    const checkout = taskToDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/work/project" },
+    });
+    expect(changeDraftProject(checkout, "other").existingWorktreePath).toBe("");
   });
 });
 
@@ -456,22 +478,89 @@ describe("scheduled task end conditions", () => {
   });
 });
 
+// The host locale's clock for a wall time, so these pass in any locale (digits, day period, zero padding).
+function clock(hour12: boolean, hour: number, minute: number) {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12,
+    timeZone: "UTC",
+  }).format(Date.UTC(2000, 0, 1, hour, minute));
+}
+
 it("appends the server zone only to fixed-time schedule labels", () => {
+  expect(scheduleLabel({ type: "fixed_time", timeOfDay: "16:31" }, "24-hour", "Etc/UTC")).toBe(
+    `Daily at ${clock(false, 16, 31)} UTC`,
+  );
+  expect(scheduleLabel({ type: "fixed_time", timeOfDay: "09:00" }, "24-hour")).toBe(
+    `Daily at ${clock(false, 9, 0)}`,
+  );
+  expect(scheduleLabel({ type: "interval", everyMs: 60_000 }, "24-hour", "Etc/UTC")).toBe(
+    "Every 1 min",
+  );
+  expect(scheduleLabel({ type: "webhook", signature: null }, "24-hour", "Etc/UTC")).toBe(
+    "On webhook",
+  );
+});
+
+it("labels the weekdays a schedule runs on, whatever order or repeats it stores", () => {
+  const label = (weekdays: Array<number>) =>
+    scheduleLabel(
+      { type: "fixed_time", timeOfDay: "09:00", weekdays },
+      "24-hour",
+      undefined,
+      null,
+      undefined,
+      "en-US",
+    );
+  const at = clock(false, 9, 0);
+  expect(label([1, 1, 2, 3, 4])).toBe(`Mon, Tue, Wed, Thu at ${at}`);
+  expect(label([0, 1, 2, 3, 4, 5, 6])).toBe(`Daily at ${at}`);
+  expect(label([5, 1, 3])).toBe(`Mon, Wed, Fri at ${at}`);
+});
+
+it("shows schedule times in the Time format setting", () => {
+  const daily = { type: "fixed_time", timeOfDay: "17:30" } as const;
+  expect(scheduleLabel(daily, "24-hour")).toBe(`Daily at ${clock(false, 17, 30)}`);
+  expect(scheduleLabel(daily, "12-hour")).toBe(`Daily at ${clock(true, 17, 30)}`);
+  const midnight = scheduleLabel({ type: "fixed_time", timeOfDay: "0:05" }, "24-hour");
+  expect(midnight).toBe(`Daily at ${clock(false, 0, 5)}`);
+  // An h24 clock would print midnight as 24:05 in both the label and the helper.
+  expect(midnight).not.toContain("24");
+
+  // A local wall time, so the label reads 17:30 in any host zone.
+  const runAt = new Date(2026, 10, 20, 17, 30);
+  const once = { type: "once", runAt: runAt.toISOString() } as const;
+  for (const hour12 of [false, true]) {
+    const dateTime = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      hour12,
+    }).format(runAt);
+    expect(scheduleLabel(once, hour12 ? "12-hour" : "24-hour")).toBe(`Once, ${dateTime}`);
+  }
+});
+
+it("follows the schedule label with its state, end conditions, and policy block", () => {
   const now = Date.parse("2026-10-06T12:00:00.000Z");
   const line = (task: Partial<ScheduledTask>, timeZone?: string) =>
-    scheduledTaskLine({ ...legacyTask, ...task }, timeZone, (iso) => iso, now);
+    scheduledTaskLine({ ...legacyTask, ...task }, "24-hour", timeZone, now);
   const daily = { type: "fixed_time", timeOfDay: "16:31" } as const;
-  expect(line({ schedule: daily }, "Etc/UTC")).toBe("Daily at 16:31 UTC");
-  expect(line({ schedule: daily })).toBe("Daily at 16:31");
+  const at = clock(false, 16, 31);
+  expect(line({ schedule: daily }, "Etc/UTC")).toBe(`Daily at ${at} UTC`);
+  expect(line({ schedule: daily })).toBe(`Daily at ${at}`);
   // The zone follows the time, ahead of the end conditions and a policy block.
   const nextRunAt = "2026-10-06T16:31:00.000Z";
   expect(line({ schedule: daily, nextRunAt, maxRuns: 3, runCount: 1 }, "Etc/UTC")).toBe(
-    "Daily at 16:31 UTC · 2 runs left",
+    `Daily at ${at} UTC · 2 runs left`,
   );
   expect(line({ schedule: daily, blockedByPolicy: "Blocked by policy" }, "Etc/UTC")).toBe(
-    "Daily at 16:31 UTC · Blocked by policy",
+    `Daily at ${at} UTC · Blocked by policy`,
   );
-  expect(line({ schedule: { type: "interval", everyMs: 60_000 } }, "Etc/UTC")).toBe("Every minute");
+  expect(line({ enabled: false })).toBe("Every 1 min · Paused");
+  expect(line({ nextRunAt: null, maxRuns: 3, runCount: 3 })).toBe(
+    "Every 1 min · Ended after 3 runs",
+  );
   expect(line({ schedule: { type: "webhook", signature: null } }, "Etc/UTC")).toBe(
     "On webhook · Listening",
   );

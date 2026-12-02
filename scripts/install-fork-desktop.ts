@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off - Dependency-free host-side installer with no Effect runtime, like setup-worktree.ts.
 /** Build this checkout as "T3 Code (Fork)" (`-fork.<date>.<sha>`: own bundle id, no update feed)
- * and install it into /Applications. macOS only; see "Running your own fork" in development.md.
+ * and install it into /Applications. macOS only; see "Running your own fork as the daily app" in docs/operations/06_fork.md.
  *   node scripts/install-fork-desktop.ts [--no-launch] [--skip-build | --build-only]
  *     [--grace <minutes|90s|1h|forever> | --now] [--identity <codesign name>|none] [--allow-no-connect] */
 import * as NodeChildProcess from "node:child_process";
