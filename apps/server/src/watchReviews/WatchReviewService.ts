@@ -32,7 +32,8 @@ import {
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 
 const WATCH_REVIEW_EVERY_MS = 30 * 60_000;
-const LOOP_INTERVAL = "1 minute";
+// Each pass reads every thread with a linked pull request; reviews only need 30-minute accuracy.
+const LOOP_INTERVAL = "5 minutes";
 const REVIEW_CONCURRENCY = 2;
 const WATCH_REVIEW_TIMEOUT_MS = 60_000;
 // Wakes are user-role messages too, so the user's own latest message can sit behind many of them.

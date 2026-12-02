@@ -10,6 +10,7 @@ import {
   TextGenerationError,
   ThreadId,
   type ThreadPullRequestLink,
+  type ServerSettingsError,
 } from "@t3tools/contracts";
 import type {
   WatchReviewInput,
@@ -87,7 +88,8 @@ const withReviews = <A, E>(
   body: (
     input: Services & {
       readonly world: World;
-      readonly restart: Effect.Effect<Services>;
+      // The test settings layer can fail to load.
+      readonly restart: Effect.Effect<Services, ServerSettingsError>;
     },
   ) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>,
 ) =>
