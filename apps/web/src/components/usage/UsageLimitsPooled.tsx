@@ -3,7 +3,6 @@ import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
-  collectStaleLimitNotices,
   displayLimitWindows,
   type LimitAccount,
   type LimitPool,
@@ -12,7 +11,6 @@ import {
   paceRemainingPercent,
   remainingPercent,
   type ResetCreditChoice,
-  staleLimitsNotice,
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
@@ -42,6 +40,8 @@ import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
 import {
+  collectStaleLimitNotices,
+  staleLimitsNotice,
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,

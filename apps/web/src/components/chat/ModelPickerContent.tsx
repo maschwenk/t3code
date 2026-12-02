@@ -9,7 +9,7 @@ import {
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
-import { type ClaudeUsageSummary, claudeUsageSummary } from "@t3tools/shared/usageLimits";
+import { type ClaudeUsageSummary, claudeUsageSummary } from "@t3tools/shared/usageLimitsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import {
   formatProviderUpdateRequiredNotice,

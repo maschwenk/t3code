@@ -29,6 +29,7 @@ import {
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
 } from "../../lib/modelOptions";
+import type { MessageResolver } from "../../i18n/messages";
 
 export function scheduledTaskDefaultModel(
   config: ServerConfig | null,
@@ -233,7 +234,11 @@ export function scheduleEndDraftForTask(
 }
 
 /** The end time and run limit an edit saves, or why it cannot. */
-export function scheduleEndFromDraft(end: ScheduleEndDraft, nowMs: number) {
+export function scheduleEndFromDraft(
+  end: ScheduleEndDraft,
+  nowMs: number,
+  resolve?: MessageResolver,
+) {
   return resolveScheduleEnd(
     {
       mode: end.mode,
@@ -243,6 +248,7 @@ export function scheduleEndFromDraft(end: ScheduleEndDraft, nowMs: number) {
       maxRuns: end.maxRuns,
     },
     nowMs,
+    resolve,
   );
 }
 

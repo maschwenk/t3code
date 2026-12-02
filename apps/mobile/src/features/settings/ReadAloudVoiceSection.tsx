@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import Constants from "expo-constants";
+import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
 import { ScrollView, TextInput, View } from "react-native";
 
@@ -30,19 +31,20 @@ const isApiKey = Schema.is(CloudSpeechApiKey);
 
 /** The environment speaks replies aloud, so its ElevenLabs key picks the voice for every device. */
 export function ReadAloudVoiceSection({ environment }: { environment: EnvironmentPresentation }) {
+  const gt = useGT();
   const [open, setOpen] = useState(false);
   const canManage = useEnvironmentScope(environment.environmentId, AuthSettingsWriteScope);
   const saved = Boolean(environment.serverConfig?.settings.cloudSpeechCredentials?.elevenlabs);
   return (
-    <SettingsSection title={`Read aloud on ${environment.label}`}>
+    <SettingsSection title={gt`Read aloud on ${{ environment: environment.label }}`}>
       <ListActionRow
-        label="ElevenLabs voice"
+        label={gt`${{ provider: "ElevenLabs" }} voice`}
         description={
           saved
-            ? "On · replies you play are spoken by ElevenLabs"
+            ? gt`On · replies you play are spoken by ${{ provider: "ElevenLabs" }}`
             : canManage
-              ? "Off · add an API key to replace Kokoro"
-              : "Off · replies are spoken by Kokoro"
+              ? gt`Off · add an API key to replace ${{ voice: "Kokoro" }}`
+              : gt`Off · replies are spoken by ${{ voice: "Kokoro" }}`
         }
         disabled={!canManage}
         onPress={() => setOpen(true)}
@@ -67,6 +69,7 @@ function ElevenLabsKeySheet({
   saved: boolean;
   onClose: () => void;
 }) {
+  const gt = useGT();
   const connection = useAtomValue(readAloudConnectionAtom(environment.environmentId));
   const existing = environment.serverConfig?.settings.cloudSpeechCredentials?.elevenlabs;
   const sources =
@@ -97,8 +100,8 @@ function ElevenLabsKeySheet({
     } catch {
       setSaving(false);
       Dialog.alert(
-        "Could not update the API key",
-        "Check the environment connection and your settings permissions.",
+        gt`Could not update the API key`,
+        gt`Check the environment connection and your settings permissions.`,
       );
       return;
     }
@@ -106,24 +109,30 @@ function ElevenLabsKeySheet({
   };
 
   return (
-    <Sheet title="ElevenLabs voice" onClose={onClose} dismissDisabled={saving}>
+    <Sheet
+      title={gt`${{ provider: "ElevenLabs" }} voice`}
+      onClose={onClose}
+      dismissDisabled={saving}
+    >
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-2 pb-8"
       >
         <Text className="mx-4 text-sm text-foreground-muted">
-          When you play a reply, {environment.label} sends its text to ElevenLabs. Anyone who can
-          use {environment.label} can bill this key.
+          <T>
+            When you play a reply, <Var>{environment.label}</Var> sends its text to ElevenLabs.
+            Anyone who can use <Var>{environment.label}</Var> can bill this key.
+          </T>
         </Text>
         {!connection ? (
-          <ListActionRow label="Environment not connected" disabled onPress={() => {}} />
+          <ListActionRow label={gt`Environment not connected`} disabled onPress={() => {}} />
         ) : (
           <>
             {sources.length > 0 && (
               <View className="mx-4 flex-row flex-wrap gap-2">
                 <Chip
-                  label="Value"
+                  label={gt({ context: "enter the secret value directly" })`Value`}
                   size="small"
                   selected={sourceId === null}
                   disabled={saving}
@@ -149,10 +158,14 @@ function ElevenLabsKeySheet({
             )}
             <TextInput
               key={sourceId ?? "literal"}
-              accessibilityLabel={sourceId ? "ElevenLabs API key reference" : "ElevenLabs API key"}
+              accessibilityLabel={
+                sourceId
+                  ? gt`${{ provider: "ElevenLabs" }} API key reference`
+                  : gt`${{ provider: "ElevenLabs" }} API key`
+              }
               placeholder={
                 source?.referencePlaceholder ??
-                (saved ? "Saved key · enter a new one to replace" : "API key")
+                (saved ? gt`Saved key · enter a new one to replace` : gt`API key`)
               }
               secureTextEntry={sourceId === null}
               autoCapitalize="none"
@@ -170,11 +183,11 @@ function ElevenLabsKeySheet({
               className="mx-4 rounded-lg bg-background px-3 py-2 text-foreground"
             />
             <ListActionRow
-              label={saved ? "Save key" : "Save and use ElevenLabs"}
+              label={saved ? gt`Save key` : gt`Save and use ${{ provider: "ElevenLabs" }}`}
               description={
                 draft && !credential
-                  ? (source?.invalidReferenceMessage ?? "Enter a valid API key.")
-                  : "The key needs Text to Speech access."
+                  ? (source?.invalidReferenceMessage ?? gt`Enter a valid API key.`)
+                  : gt`The key needs Text to Speech access.`
               }
               disabled={!credential || saving}
               onPress={() => {
@@ -184,13 +197,13 @@ function ElevenLabsKeySheet({
             {saved && (
               <ListActionRow
                 tone="danger"
-                label="Remove key from environment"
+                label={gt`Remove key from environment`}
                 disabled={saving}
                 onPress={() =>
                   Dialog.confirm({
-                    title: `Remove the ElevenLabs key from ${environment.label}?`,
-                    message: "Replies go back to Kokoro on that computer.",
-                    confirmText: "Remove key",
+                    title: gt`Remove the ${{ provider: "ElevenLabs" }} key from ${{ environment: environment.label }}?`,
+                    message: gt`Replies go back to ${{ voice: "Kokoro" }} on that computer.`,
+                    confirmText: gt`Remove key`,
                     destructive: true,
                     onConfirm: () => void save(null),
                   })

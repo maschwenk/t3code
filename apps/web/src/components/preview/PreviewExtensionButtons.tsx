@@ -1,4 +1,5 @@
 import type { PreviewExtension } from "@t3tools/contracts";
+import { useGT } from "gt-react";
 import { Puzzle } from "lucide-react";
 import { type MouseEvent, useEffect, useState } from "react";
 
@@ -56,14 +57,21 @@ export function PreviewExtensionButtons({
 }: {
   readonly tabWebContentsId: number | null;
 }) {
+  // A tab without a guest yet has no toolbar state to ask the desktop for.
+  if (tabWebContentsId === null) return null;
+  return <TabExtensionButtons tabWebContentsId={tabWebContentsId} />;
+}
+
+function TabExtensionButtons({ tabWebContentsId }: { readonly tabWebContentsId: number }) {
   const extensions = usePreviewExtensions(tabWebContentsId);
-  if (tabWebContentsId === null || !extensions) return null;
+  const gt = useGT();
+  if (!extensions) return null;
   const shown = extensions.filter(
     (extension) => extension.enabled && extension.action !== null && extension.loadError === null,
   );
   if (shown.length === 0) return null;
   return (
-    <div className="flex items-center gap-0.5" role="group" aria-label="Extensions">
+    <div className="flex items-center gap-0.5" role="group" aria-label={gt`Extensions`}>
       {shown.map((extension) => (
         <ExtensionButton
           key={extension.id}
@@ -82,6 +90,7 @@ function ExtensionButton({
   readonly extension: PreviewExtension;
   readonly tabWebContentsId: number;
 }) {
+  const gt = useGT();
   const action = extension.action;
   if (!action) return null;
   const open = (event: MouseEvent<HTMLButtonElement>) => {
@@ -96,7 +105,7 @@ function ExtensionButton({
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: `Could not open ${extension.name}`,
+          title: gt`Could not open ${{ name: extension.name }}`,
           description: extensionErrorMessage(error),
         });
       });

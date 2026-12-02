@@ -1,13 +1,20 @@
-import type {
-  ProviderConsumeResetCreditInput,
-  ServerProviderResetCredits,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ServerProvider,
+  type ProviderConsumeResetCreditInput,
+  type ServerProviderResetCredits,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import { mFallback, msg, plural, part, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
+  claudeWeeklyWindowId,
+  currentClaudeWindow,
+  hasKeptHubWindows,
+  type LimitAccount,
+  remainingPercent,
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   type LimitPool,
@@ -235,4 +242,89 @@ export function formatResetsIn(
   }
   if (style === "refill") return resolve(msg`↻ ${{ duration }}`);
   return resolve(msg`resets in ${{ duration }}`);
+}
+
+/**
+ * Why a hub account's bars may be out of date, or null when its last read succeeded.
+ * @public
+ */
+export function staleLimitsNotice(
+  limits: ServerProviderUsageLimits,
+  now: number,
+  resolve: M = mFallback,
+): string | null {
+  if (!hasKeptHubWindows(limits)) return null;
+  const age = now - Date.parse(limits.checkedAt);
+  const reason = limits.unavailable?.message ?? resolve(msg("Could not refresh limits."));
+  if (age < MINUTE) {
+    return resolve(
+      msg`${{ reason }} Showing the reading from under a minute ago; it may be out of date.`,
+    );
+  }
+  const duration = formatDuration(age, resolve);
+  return resolve(
+    msg`${{ reason }} Showing the reading from ${{ duration }} ago; it may be out of date.`,
+  );
+}
+
+/** @public */
+export function collectStaleLimitNotices(
+  accounts: readonly LimitAccount[],
+  now: number,
+  resolve: M = mFallback,
+): readonly string[] {
+  return accounts.flatMap((account) => {
+    const notice = staleLimitsNotice(account.limits, now, resolve);
+    const source =
+      account.sourceLabel ?? PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
+    return notice ? [`${source}: ${notice}`] : [];
+  });
+}
+
+function describeClaudeWindow(window: ServerProviderUsageWindow, now: number, resolve: M): string {
+  const percent = remainingPercent(window);
+  const resets = formatResetsIn(window, now, resolve);
+  return resets
+    ? resolve(msg`${{ percent }}% left, ${{ resets }}`)
+    : resolve(msg`${{ percent }}% left`);
+}
+
+export interface ClaudeUsageSummary {
+  readonly label: string;
+  readonly detail: string | null;
+}
+
+/**
+ * The picker's usage line for a Claude account: the weekly window governing `model`, else the
+ * five-hour one, with the account-wide weekly (after a per-model window) and five-hour as detail.
+ * Null for other drivers and accounts reporting neither window (API keys, a failed probe).
+ * @public
+ */
+export function claudeUsageSummary(
+  provider: ServerProvider,
+  model: string,
+  now: number,
+  resolve: M = mFallback,
+): ClaudeUsageSummary | null {
+  const session = currentClaudeWindow(provider, "five_hour", now);
+  const weeklyId = claudeWeeklyWindowId(provider, model);
+  const weekly = weeklyId ? currentClaudeWindow(provider, weeklyId, now) : undefined;
+  const primary = weekly ?? session;
+  if (!primary) return null;
+  const details: string[] = [];
+  if (weekly && weeklyId !== "seven_day") {
+    const accountWeekly = currentClaudeWindow(provider, "seven_day", now);
+    if (accountWeekly) {
+      const line = describeClaudeWindow(accountWeekly, now, resolve);
+      details.push(resolve(msg`Weekly: ${{ line }}`));
+    }
+  }
+  if (weekly && session) {
+    const line = describeClaudeWindow(session, now, resolve);
+    details.push(resolve(msg`Session: ${{ line }}`));
+  }
+  return {
+    label: describeClaudeWindow(primary, now, resolve),
+    detail: details.length > 0 ? details.join(" · ") : null,
+  };
 }

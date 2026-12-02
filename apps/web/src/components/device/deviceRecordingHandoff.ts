@@ -91,7 +91,8 @@ export async function handOffDeviceRecording(input: {
         file: new File([result.video.blob], videoName, { type: result.video.mimeType }),
       }
     : null;
-  const videoAttached = video !== null && store.addFiles(threadRef, [video]).includes(video.id);
+  const videoAttached =
+    video !== null && store.addFiles(threadRef, [video]).addedIds.includes(video.id);
 
   const notes: string[] = [];
   if (video && videoAttached) {

@@ -496,13 +496,16 @@ describe("CLIProxyAPI built-in management API", () => {
           }),
         });
         const api = yield* test.api;
-        const current = yield* api.readAccounts({ ...config, claudeCliVersion: "2.1.319" });
+        const { accounts: current } = yield* api.readAccounts({
+          ...config,
+          claudeCliVersion: "2.1.319",
+        });
         expect(current[0]?.usageLimits.resetCredits).toMatchObject({
           availableCount: 2,
           nextCreditId: "full-reset-2611",
           nextExpiresAt: "2099-12-10T22:00:00.000Z",
         });
-        const unknown = yield* api.readAccounts(config);
+        const { accounts: unknown } = yield* api.readAccounts(config);
         expect(unknown[0]?.usageLimits.resetCredits).toBeUndefined();
         expect(unknown[0]?.usageLimits.windows.map((window) => window.id)).toEqual(["seven_day"]);
       }),

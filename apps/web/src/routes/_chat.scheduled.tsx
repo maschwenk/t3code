@@ -11,6 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { T, useGT, Var } from "gt-react";
 import {
   CalendarClockIcon,
   MessageSquareIcon,
@@ -71,13 +72,16 @@ function ScheduledRouteView() {
   const newTaskEnvironmentId =
     connected.find((environment) => environment.environmentId === primaryEnvironmentId)
       ?.environmentId ?? connected[0]?.environmentId;
+  const gt = useGT();
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <WorkspacePageHeader electron={isElectron} className="relative bg-background">
-          <WorkspaceBreadcrumb ariaLabel="Scheduled breadcrumb">
+          <WorkspaceBreadcrumb ariaLabel={gt`Scheduled breadcrumb`}>
             <WorkspaceBreadcrumbItem current>
-              <h1 className="truncate">Scheduled</h1>
+              <h1 className="truncate">
+                <T context="page title, the list of scheduled tasks">Scheduled</T>
+              </h1>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
           <div className="min-w-0 flex-1" />
@@ -92,7 +96,7 @@ function ScheduledRouteView() {
               }
             >
               <PlusIcon className="size-3" />
-              New task
+              <T>New task</T>
             </Button>
           </span>
         </WorkspacePageHeader>
@@ -104,9 +108,11 @@ function ScheduledRouteView() {
                   <EmptyMedia variant="icon">
                     <CalendarClockIcon />
                   </EmptyMedia>
-                  <EmptyTitle>No environments connected</EmptyTitle>
+                  <EmptyTitle>
+                    <T>No environments connected</T>
+                  </EmptyTitle>
                   <EmptyDescription>
-                    Connect an environment to see its scheduled tasks.
+                    <T>Connect an environment to see its scheduled tasks.</T>
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -142,6 +148,7 @@ function EnvironmentSchedules({
   const tasks = sortScheduledTasksByUpcoming(tasksQuery.data?.tasks ?? [], nowMs);
   const upcoming = tasks.filter((task) => scheduledTaskLifecycle(task, nowMs) === "active");
   const inactive = tasks.filter((task) => scheduledTaskLifecycle(task, nowMs) !== "active");
+  const gt = useGT();
   return (
     <section className="flex flex-col gap-4">
       {showHeading ? (
@@ -149,11 +156,13 @@ function EnvironmentSchedules({
       ) : null}
       {tasksQuery.error ? (
         <p className="text-sm text-destructive">
-          Could not load scheduled tasks: {tasksQuery.error}
+          <T>
+            Could not load scheduled tasks: <Var>{tasksQuery.error}</Var>
+          </T>
         </p>
       ) : !tasksQuery.data ? (
         <p className="text-sm text-muted-foreground" role="status">
-          Loading scheduled tasks…
+          <T>Loading scheduled tasks…</T>
         </p>
       ) : tasks.length === 0 ? (
         <Empty>
@@ -161,23 +170,27 @@ function EnvironmentSchedules({
             <EmptyMedia variant="icon">
               <CalendarClockIcon />
             </EmptyMedia>
-            <EmptyTitle>Nothing scheduled</EmptyTitle>
+            <EmptyTitle>
+              <T>Nothing scheduled</T>
+            </EmptyTitle>
             <EmptyDescription>
-              Ask an agent in any chat to check something on a schedule, like "every 15 minutes for
-              the next 12 hours, check #deploys for new issues".
+              <T>
+                Ask an agent in any chat to check something on a schedule, like "every 15 minutes
+                for the next 12 hours, check #deploys for new issues".
+              </T>
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
         <>
           <ScheduleList
-            title="Upcoming"
+            title={gt({ context: "heading over scheduled tasks that will run" })`Upcoming`}
             tasks={upcoming}
             environmentId={environment.environmentId}
             timestampFormat={timestampFormat}
           />
           <ScheduleList
-            title="Paused and ended"
+            title={gt`Paused and ended`}
             tasks={inactive}
             environmentId={environment.environmentId}
             timestampFormat={timestampFormat}
@@ -232,6 +245,7 @@ function ScheduleRow({
   const lifecycle = scheduledTaskLifecycle(task, nowMs);
   const formatTime = (iso: string) => formatUpcomingTimestamp(iso, timestampFormat);
   const [busy, setBusy] = useState(false);
+  const gt = useGT();
   const setEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled view toggle",
   });
@@ -255,18 +269,21 @@ function ScheduleRow({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Could not update scheduled task",
+          title: gt`Could not update scheduled task`,
           description: String(squashAtomCommandFailure(result)),
         }),
       );
     }
   };
-  const inProject = project ? ` in ${project.title}` : "";
   const where = threadRef
-    ? (thread?.title ?? "A chat")
+    ? (thread?.title ?? gt`A chat`)
     : scheduledTaskThreadMode(task) === "new_thread"
-      ? `New chat each run${inProject}`
-      : `One chat, started by the first run${inProject}`;
+      ? project
+        ? gt`New chat each run in ${{ project: project.title }}`
+        : gt`New chat each run`
+      : project
+        ? gt`One chat, started by the first run in ${{ project: project.title }}`
+        : gt`One chat, started by the first run`;
   return (
     <li className="group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-accent/50">
       <button
@@ -286,7 +303,7 @@ function ScheduleRow({
         <Button
           size="xs"
           variant="ghost"
-          aria-label={`Open the chat for ${task.title}`}
+          aria-label={gt`Open the chat for ${{ task: task.title }}`}
           onClick={() =>
             void navigate({
               to: "/$environmentId/$threadId",
@@ -295,7 +312,7 @@ function ScheduleRow({
           }
         >
           <MessageSquareIcon className="size-3.5" />
-          Open chat
+          <T>Open chat</T>
         </Button>
       ) : null}
       <Menu>
@@ -305,7 +322,7 @@ function ScheduleRow({
               size="icon-sm"
               variant="ghost"
               disabled={busy}
-              aria-label={`Actions for ${task.title}`}
+              aria-label={gt`Actions for ${{ task: task.title }}`}
             />
           }
         >
@@ -315,19 +332,21 @@ function ScheduleRow({
           {task.schedule.type === "webhook" ? null : (
             <MenuItem onClick={() => void act("run")}>
               <PlayIcon />
-              Run now
+              <T>Run now</T>
             </MenuItem>
           )}
           {lifecycle === "ended" ? null : (
             <MenuItem onClick={() => void act("toggle")}>
               {task.enabled ? <PauseIcon /> : <PlayIcon />}
-              {task.enabled ? "Pause" : "Resume"}
+              {task.enabled
+                ? gt({ context: "verb, pauses a scheduled task" })`Pause`
+                : gt({ context: "verb, resumes a scheduled task" })`Resume`}
             </MenuItem>
           )}
           <MenuSeparator />
           <MenuItem onClick={() => void act("delete")}>
             <Trash2Icon />
-            Delete
+            <T context="verb, deletes a scheduled task">Delete</T>
           </MenuItem>
         </MenuPopup>
       </Menu>

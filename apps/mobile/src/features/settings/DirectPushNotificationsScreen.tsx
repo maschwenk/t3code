@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import * as Notifications from "expo-notifications";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,6 +14,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { m } from "../../i18n/messages";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import {
@@ -36,24 +38,26 @@ const permissionAtom = makePermissionStatusAtom<"checking" | "granted" | "off">(
   },
 });
 
-const STATUS_TEXT: Record<DirectPushComputerStatus, string> = {
-  registering: "Registering this phone…",
-  sending: "Sends alerts to this phone",
-  ready: "Sends alerts once notifications are on",
-  "needs-key": "Run `t3 push key` on this computer to send alerts",
-  unsupported: "This computer's T3 Code can't send alerts directly",
-  failed: "Couldn't register. Retries when you reopen the app",
+const STATUS_TEXT: Record<DirectPushComputerStatus, string | Msg> = {
+  registering: msg("Registering this phone…"),
+  sending: msg("Sends alerts to this phone"),
+  ready: msg("Sends alerts once notifications are on"),
+  "needs-key": msg`Run ${{ command: "`t3 push key`" }} on this computer to send alerts`,
+  unsupported: msg`This computer's ${{ product: "T3 Code" }} can't send alerts directly`,
+  failed: msg("Couldn't register. Retries when you reopen the app"),
 };
 
 function openSystemSettings(title: string, message: string): void {
   Dialog.alert(title, message, [
-    { text: "Cancel", style: "cancel" },
-    { text: "Open Settings", onPress: () => void Linking.openSettings() },
+    { text: m(msg("Cancel")), style: "cancel" },
+    { text: m(msg("Open Settings")), onPress: () => void Linking.openSettings() },
   ]);
 }
 
 /** Notifications for builds signed by your own Apple team, which T3 Connect cannot alert. */
 export function DirectPushNotificationsScreen() {
+  const gt = useGT();
+  const messages = useMessages();
   const insets = useSafeAreaInsets();
   const permission = useAtomValue(permissionAtom);
   const setPermission = useAtomSet(permissionAtom);
@@ -71,8 +75,8 @@ export function DirectPushNotificationsScreen() {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
-          "Notifications unavailable",
-          error instanceof Error ? error.message : "Could not request notification permission.",
+          gt`Notifications unavailable`,
+          error instanceof Error ? error.message : gt`Could not request notification permission.`,
         );
       }
       return;
@@ -85,8 +89,8 @@ export function DirectPushNotificationsScreen() {
     setPermission("off");
     if (result.value.type === "denied" && !result.value.canAskAgain) {
       openSystemSettings(
-        "Notifications disabled",
-        "Notifications were denied for this app. Open Settings to enable them.",
+        gt`Notifications disabled`,
+        gt`Notifications were denied for this app. Open Settings to enable them.`,
       );
     }
   };
@@ -97,13 +101,13 @@ export function DirectPushNotificationsScreen() {
       return;
     }
     openSystemSettings(
-      "Turn off notifications",
-      "iOS lets apps turn notifications on but not off. Open Settings to turn them off.",
+      gt`Turn off notifications`,
+      gt`iOS lets apps turn notifications on but not off. Open Settings to turn them off.`,
     );
   };
 
   return (
-    <SettingsScreen title="Notifications">
+    <SettingsScreen title={gt`Notifications`}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -111,22 +115,22 @@ export function DirectPushNotificationsScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection title="Agent activity">
+        <SettingsSection title={gt`Agent activity`}>
           <SettingsSwitchRow
             icon="bell.badge"
-            label="Device Notifications"
-            subtitle="Your computers send alerts straight to this phone with your APNs key"
+            label={gt`Device Notifications`}
+            subtitle={gt`Your computers send alerts straight to this phone with your ${{ product: "APNs" }} key`}
             disabled={permission === "checking"}
             value={permission === "granted"}
             onValueChange={handleChange}
           />
         </SettingsSection>
-        <SettingsSection title="Computers">
+        <SettingsSection title={gt`Computers`}>
           {computers.size === 0 ? (
             <Text className="px-4 py-3 text-base text-foreground-muted">
               {permission === "granted"
-                ? "Connect to a computer to get its alerts."
-                : "Turn on notifications, then connect to a computer to get its alerts."}
+                ? gt`Connect to a computer to get its alerts.`
+                : gt`Turn on notifications, then connect to a computer to get its alerts.`}
             </Text>
           ) : (
             [...computers].map(([environmentId, computer]) => (
@@ -134,7 +138,7 @@ export function DirectPushNotificationsScreen() {
                 key={environmentId}
                 icon="server.rack"
                 label={computer.label}
-                value={STATUS_TEXT[computer.status]}
+                value={messages(STATUS_TEXT[computer.status])}
                 valuePosition="below"
               />
             ))

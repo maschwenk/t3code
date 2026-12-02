@@ -31,7 +31,7 @@ vi.mock("../../state/preferences", async () => {
 });
 vi.mock("./voiceDestination", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { voiceRouteAtom: Atom.make(null) };
+  return { voiceRouteAtom: Atom.make(null), reportVoiceDictation: () => {} };
 });
 
 import { setAudioModeAsync } from "expo-audio";
@@ -42,7 +42,15 @@ import { localVoiceTranscriberAtom, voiceInputAtom } from "./VoiceInputProvider"
 import { createVoiceInputTarget } from "./voiceInputSession";
 
 it("uses the loaded microphone order when recording starts before preferences hydrate", async () => {
-  const registry = AtomRegistry.make();
+  // The live transcriber waits for preferences to pick an engine; seed it so recording can start
+  // while they are still loading.
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(localVoiceTranscriberAtom, {
+        prepare: async () => ({ locale: "en-US", transcribe: async () => "" }),
+      }),
+    ],
+  });
   const preferences = mobilePreferencesAtom as Atom.Writable<
     AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>,
     AsyncResult.AsyncResult<{ microphones: ReadonlyArray<MicrophoneEntry> }>
@@ -68,9 +76,6 @@ it("uses the loaded microphone order when recording starts before preferences hy
     getAvailableInputs: () => [{ uid: "iphone", name: "iPhone", type: "MicrophoneBuiltIn" }],
     setInput,
     release() {},
-  });
-  registry.set(localVoiceTranscriberAtom, {
-    prepare: async () => ({ locale: "en-US", transcribe: async () => "" }),
   });
   const { session } = registry.get(voiceInputAtom);
   const subscribe = registry.subscribe.bind(registry);

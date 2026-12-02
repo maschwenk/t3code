@@ -353,7 +353,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     setAutoRename: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-auto-rename",
-      execute: setThreadAutoRename,
+      execute: withShellReceipt(setThreadAutoRename),
       scheduler,
       concurrency,
     }),

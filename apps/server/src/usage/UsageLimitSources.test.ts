@@ -178,6 +178,7 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
           },
         },
       }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       Layer.mock(BackgroundPolicy.BackgroundPolicy)({
         shouldRunScopeWork: () => Effect.succeed(false),
       }),
@@ -275,7 +276,14 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
     expect(good?.windows.map((window) => window.usedPercent)).toEqual([78]);
     expect(good?.unavailable).toBeUndefined();
     refused = true;
-    expect(yield* read).toEqual(good);
+    expect(yield* read).toEqual({
+      checkedAt: good?.checkedAt,
+      windows: good?.windows,
+      unavailable: {
+        reason: "probeFailed",
+        message: "The provider rate-limited the hub request (HTTP 429).",
+      },
+    });
     // The same auth file now holds another login, whose reading is unknown.
     workspace = "account-b";
     expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
@@ -297,6 +305,7 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
           },
         },
       }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       Layer.mock(BackgroundPolicy.BackgroundPolicy)({
         shouldRunScopeWork: () => Effect.succeed(false),
       }),

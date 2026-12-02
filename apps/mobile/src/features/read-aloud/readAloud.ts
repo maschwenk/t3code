@@ -4,9 +4,11 @@ import { SPEECH_SYNTHESIS_MAX_CHARS } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { createAudioPlayer, type AudioPlayer } from "expo-audio";
 import { File, Paths } from "expo-file-system";
+import { msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { m } from "../../i18n/messages";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -110,10 +112,10 @@ async function speak(current: Reading, prepared: PreparedConnection, text: strin
     // A stop, or another sound taking the session, has already cleared `reading`.
     if (reading === current)
       Dialog.alert(
-        "Couldn’t read this reply aloud",
+        m(msg("Couldn’t read this reply aloud")),
         isVoiceError(error)
           ? error.message
-          : "Check the connection to your environment and try again.",
+          : m(msg("Check the connection to your environment and try again.")),
       );
   } finally {
     finish(current);

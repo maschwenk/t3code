@@ -12,9 +12,11 @@ import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { fetch as expoFetch } from "expo/fetch";
+import { msg } from "gt-react-native";
 import { AppState, Platform } from "react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { m } from "../../i18n/messages";
 import { loadOrCreateAgentAwarenessDeviceId, loadPreferences } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
@@ -77,7 +79,7 @@ function setComputer(environmentId: EnvironmentId, computer: DirectPushComputer)
 function environmentLabel(environmentId: EnvironmentId): string {
   return (
     appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId))?.entry.target
-      .label ?? "Computer"
+      .label ?? m(msg({ context: "fallback name for a computer running T3 Code" })`Computer`)
   );
 }
 
@@ -127,6 +129,7 @@ async function makeRegistration(): Promise<RelayDeviceRegistrationRequest> {
   const bundleId = Constants.expoConfig?.ios?.bundleIdentifier?.trim();
   return makeRelayDeviceRegistrationRequest({
     deviceId,
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- device label stored on the computer and shown to every client
     label: Constants.deviceName?.trim() || "iOS device",
     platform: "ios",
     iosMajorVersion: iosMajorVersion(),

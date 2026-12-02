@@ -32,7 +32,6 @@ import {
 export { chatMarkdownImageSource, type ChatMarkdownImageProperties };
 
 export { remarkEnableOrderedListNumbers } from "./markdownOrderedListNumbers.ts";
-export { remarkEnableLeadingWhitespace } from "./markdownLeadingWhitespace.ts";
 
 type MarkdownImageHastNode = {
   type?: string;

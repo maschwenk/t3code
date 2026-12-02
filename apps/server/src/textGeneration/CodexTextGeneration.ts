@@ -75,6 +75,11 @@ const CODEX_THREAD_SOURCE = {
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
+  triageCompletion: "triage_completion",
+  summarizeCompletion: "summarize_completion",
+  checkSettlementReply: "check_settlement_reply",
+  suggestNextPrompt: "suggest_next_prompt",
+  summarizeNextStepProfile: "summarize_next_step_profile",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (

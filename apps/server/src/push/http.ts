@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -87,7 +88,7 @@ export const pushHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.push.quickReply")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           // A reply sends a message or answers a question, as the app's own send does.
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
           yield* Effect.annotateCurrentSpan({
             "orchestration_v2.thread_id": args.payload.threadId,
             "push.quick_reply.kind": args.payload.action.kind,
@@ -101,6 +102,7 @@ export const pushHttpApiLayer = HttpApiBuilder.group(
               createdBy: "user",
               creationSource: "mobile",
             }),
+            { managesProviders: session.scopes.has(AuthProvidersManageScope) },
           ).pipe(
             Effect.provide(intakeContext),
             Effect.as({ outcome: "sent" as const }),

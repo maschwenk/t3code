@@ -67,14 +67,14 @@ export function SettingsLabsRouteScreen() {
           icon="bolt.circle"
           capability="fastWorktreeCheckout"
           setting="fastWorktreeCheckout"
-          description="On a Mac, new worktrees clone a checkout T3 caches per repository, so they open faster and add almost no disk beyond the cache. Falls back to a normal checkout. Turning it off deletes the cache."
+          description={gt`On a Mac, new worktrees clone a checkout T3 caches per repository, so they open faster and add almost no disk beyond the cache. Falls back to a normal checkout. Turning it off deletes the cache.`}
         />
         <MachineBetaSection
-          title="Next-step pills"
+          title={gt`Next-step pills`}
           icon="square.and.pencil"
           capability="nextStepPills"
           setting="promptSuggestionsEnabled"
-          description="After a turn ends, a small model offers your likely next messages as buttons above the message box. Tap to send; long-press to edit first."
+          description={gt`After a turn ends, a small model offers your likely next messages as buttons above the message box. Tap to send; long-press to edit first.`}
         />
         <AgentFeedbackSection />
       </ScrollView>
@@ -250,6 +250,8 @@ export function WorkingSectionSettings() {
 }
 
 export function ThreadListSectionOrderSettings() {
+  const gt = useGT();
+  const m = useMessages();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
@@ -261,18 +263,18 @@ export function ThreadListSectionOrderSettings() {
   return (
     <View className="gap-3">
       <SettingsSection
-        title="Section order"
-        footer="Top-to-bottom order of the thread list sections. Saved on this device."
+        title={gt`Section order`}
+        footer={gt`Top-to-bottom order of the thread list sections. Saved on this device.`}
       >
         {order.map((section, index) => (
           <ListRowLayout
             key={section}
-            label={THREAD_LIST_SECTION_LABELS[section]}
+            label={m(THREAD_LIST_SECTION_LABELS[section])}
             accessory={
               <View className="flex-row items-center gap-1">
                 <IconButton
                   icon="arrow.up"
-                  accessibilityLabel={`Move ${THREAD_LIST_SECTION_LABELS[section]} up`}
+                  accessibilityLabel={gt`Move ${{ section: m(THREAD_LIST_SECTION_LABELS[section]) }} up`}
                   disabled={!ready || index === 0}
                   onPress={() =>
                     void savePreferences({
@@ -288,7 +290,7 @@ export function ThreadListSectionOrderSettings() {
                 />
                 <IconButton
                   icon="arrow.down"
-                  accessibilityLabel={`Move ${THREAD_LIST_SECTION_LABELS[section]} down`}
+                  accessibilityLabel={gt`Move ${{ section: m(THREAD_LIST_SECTION_LABELS[section]) }} down`}
                   disabled={!ready || index === order.length - 1}
                   onPress={() =>
                     void savePreferences({
@@ -309,7 +311,7 @@ export function ThreadListSectionOrderSettings() {
       </SettingsSection>
       {isDefaultThreadListSectionOrder(stored) ? null : (
         <Button
-          label="Reset section order"
+          label={gt`Reset section order`}
           tone="text"
           disabled={!ready}
           onPress={() => void savePreferences({ threadListSectionOrder: [] })}

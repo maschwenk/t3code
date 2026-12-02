@@ -7,15 +7,15 @@ import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
-  collectStaleLimitNotices,
   displayLimitWindows,
   paceRemainingPercent,
   remainingPercent,
-  staleLimitsNotice,
   type LimitAccount,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
 import {
+  collectStaleLimitNotices,
+  staleLimitsNotice,
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,

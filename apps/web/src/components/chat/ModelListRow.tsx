@@ -93,20 +93,16 @@ export const ModelListRow = memo(function ModelListRow(props: {
           </span>
         ) : null}
         {props.usageLabel ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
-                  {props.usageLabel}
-                </span>
-              }
-            />
-            {props.usageDetail ? (
-              <TooltipPopup side="top" align="start">
-                {props.usageDetail}
-              </TooltipPopup>
-            ) : null}
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
+                {props.usageLabel}
+              </span>
+            }
+            label={props.usageDetail}
+            disabled={!props.usageDetail}
+            align="start"
+          />
         ) : null}
         {props.showNewBadge ? (
           <span

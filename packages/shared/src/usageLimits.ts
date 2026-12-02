@@ -48,6 +48,18 @@ export function exhaustedUsageWindow(
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
       return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
     }
+    case "antigravity": {
+      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+      return exhausted.find((window) => {
+        const pool = window.id.match(/^(gemini|claude|gpt|3p)-/)?.[1];
+        return (
+          pool === undefined ||
+          family === undefined ||
+          pool === family ||
+          (pool === "3p" && (family === "claude" || family === "gpt"))
+        );
+      });
+    }
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
       const hasPlanWindows = windows.some(
@@ -544,6 +556,16 @@ function hasDuplicateCursorTotal(pool: LimitPool): boolean {
 }
 
 export function displayLimitWindows(pool: LimitPool) {
+  if (pool.driver === "antigravity") {
+    return [...pool.windows].sort(
+      (left, right) =>
+        Number(!left.id.startsWith("gemini-")) - Number(!right.id.startsWith("gemini-")) ||
+        left.id
+          .replace(/-(5h|weekly|quota)$/, "")
+          .localeCompare(right.id.replace(/-(5h|weekly|quota)$/, "")) ||
+        WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind],
+    );
+  }
   if (pool.driver !== "cursor") return pool.windows;
   const hasAuto = pool.windows.some((window) => window.id === "autoPercentUsed");
   const hasApi = pool.windows.some((window) => window.id === "apiPercentUsed");
@@ -770,28 +792,8 @@ function limitsNotice(limits: ServerProviderUsageLimits): string | null {
  * read fails. Only hub accounts mean that: a native instance's failed probe may sit beside
  * windows it never confirmed, so native limits must not go through this check.
  */
-function hasKeptHubWindows(limits: ServerProviderUsageLimits): boolean {
+export function hasKeptHubWindows(limits: ServerProviderUsageLimits): boolean {
   return limits.unavailable?.reason === "probeFailed" && limits.windows.length > 0;
-}
-
-/** Why a hub account's bars may be out of date, or null when its last read succeeded. */
-export function staleLimitsNotice(limits: ServerProviderUsageLimits, now: number): string | null {
-  if (!hasKeptHubWindows(limits)) return null;
-  const age = now - Date.parse(limits.checkedAt);
-  const since = age >= MINUTE ? `${formatDuration(age)} ago` : "under a minute ago";
-  return `${limits.unavailable?.message ?? "Could not refresh limits."} Showing the reading from ${since}; it may be out of date.`;
-}
-
-export function collectStaleLimitNotices(
-  accounts: readonly LimitAccount[],
-  now: number,
-): readonly string[] {
-  return accounts.flatMap((account) => {
-    const notice = staleLimitsNotice(account.limits, now);
-    const source =
-      account.sourceLabel ?? PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
-    return notice ? [`${source}: ${notice}`] : [];
-  });
 }
 
 export function remainingPercent(window: ServerProviderUsageWindow): number {
@@ -872,7 +874,7 @@ function claudeWindows(provider: ServerProvider): readonly ServerProviderUsageWi
  * A Claude window as it stands at `now`. One whose reset has passed rolled
  * over: nothing is used yet and the next window starts on the next request.
  */
-function currentClaudeWindow(
+export function currentClaudeWindow(
   provider: ServerProvider,
   id: string,
   now: number,
@@ -883,16 +885,6 @@ function currentClaudeWindow(
   if (resetsAt === null || resetsAt > now) return window;
   const { resetsAt: _rolledOver, ...rest } = window;
   return { ...rest, usedPercent: 0 };
-}
-
-function describeClaudeWindow(window: ServerProviderUsageWindow, now: number): string {
-  const resets = formatResetsIn(window, now);
-  return `${remainingPercent(window)}% left${resets ? `, ${resets}` : ""}`;
-}
-
-export interface ClaudeUsageSummary {
-  readonly label: string;
-  readonly detail: string | null;
 }
 
 const CLAUDE_PER_MODEL_WEEKLY_PREFIX = "seven_day_";
@@ -917,33 +909,6 @@ export function claudeWeeklyWindowId(
   const perModel = ids.find((id): id is `seven_day_${string}` => isPerModelWeeklyId(id, slug));
   if (perModel) return perModel;
   return ids.includes("seven_day") ? "seven_day" : null;
-}
-
-/**
- * The picker's usage line for a Claude account: the weekly window governing `model`, else the
- * five-hour one, with the account-wide weekly (after a per-model window) and five-hour as detail.
- * Null for other drivers and accounts reporting neither window (API keys, a failed probe).
- */
-export function claudeUsageSummary(
-  provider: ServerProvider,
-  model: string,
-  now: number,
-): ClaudeUsageSummary | null {
-  const session = currentClaudeWindow(provider, "five_hour", now);
-  const weeklyId = claudeWeeklyWindowId(provider, model);
-  const weekly = weeklyId ? currentClaudeWindow(provider, weeklyId, now) : undefined;
-  const primary = weekly ?? session;
-  if (!primary) return null;
-  const details: string[] = [];
-  if (weekly && weeklyId !== "seven_day") {
-    const accountWeekly = currentClaudeWindow(provider, "seven_day", now);
-    if (accountWeekly) details.push(`Weekly: ${describeClaudeWindow(accountWeekly, now)}`);
-  }
-  if (weekly && session) details.push(`Session: ${describeClaudeWindow(session, now)}`);
-  return {
-    label: describeClaudeWindow(primary, now),
-    detail: details.length > 0 ? details.join(" · ") : null,
-  };
 }
 
 export const USAGE_LIMITS_COMMAND = {

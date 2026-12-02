@@ -5,6 +5,7 @@ import type {
   ScopedThreadRef,
   TimestampFormat,
 } from "@t3tools/contracts";
+import { T, useGT } from "gt-react";
 import { CalendarClockIcon } from "lucide-react";
 import { Atom } from "effect/reactivity";
 import { createContext, type ReactNode, use } from "react";
@@ -156,6 +157,7 @@ function ScheduledTaskInlineCard({
   readonly environmentId: EnvironmentId;
   readonly timestampFormat: TimestampFormat;
 }) {
+  const gt = useGT();
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const timing = scheduledTaskTiming(task, nowMs);
@@ -170,9 +172,9 @@ function ScheduledTaskInlineCard({
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium text-foreground">{task.title}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {timing.nextRunAt !== null && task.schedule.type !== "once"
-            ? `Next ${formatTime(timing.nextRunAt)} · `
-            : ""}
+          {timing.nextRunAt !== null && task.schedule.type !== "once" ? (
+            <>{gt`Next ${{ time: formatTime(timing.nextRunAt) }}`} · </>
+          ) : null}
           {status}
         </p>
       </div>
@@ -181,7 +183,7 @@ function ScheduledTaskInlineCard({
         variant="outline"
         onClick={() => openScheduledTaskEditor({ environmentId, task })}
       >
-        Open
+        <T context="verb, opens a scheduled task">Open</T>
       </Button>
     </div>
   );

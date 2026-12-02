@@ -83,6 +83,7 @@ const snapshot = (tabId: string, updatedAt: string): PreviewSessionSnapshot => (
 
 const overlay: DesktopPreviewOverlay = {
   hasWebContents: true,
+  webContentsId: 1,
   navStatus: { _tag: "Idle" },
   canGoBack: false,
   canGoForward: false,

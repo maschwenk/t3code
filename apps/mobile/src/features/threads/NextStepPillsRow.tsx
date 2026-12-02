@@ -1,5 +1,6 @@
 import type { NextStepPill } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
+import { useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -58,6 +59,7 @@ export function NextStepPillsRow(props: {
   readonly onSettle: () => void;
   readonly onSnooze: () => void;
 }) {
+  const gt = useGT();
   const { row } = props;
   return (
     <View className="gap-1 pb-2">
@@ -86,11 +88,16 @@ export function NextStepPillsRow(props: {
           />
         ))}
         {row.showSettle ? (
-          <Pill label="Settle" muted disabled={props.disabled} onPress={props.onSettle} />
+          <Pill
+            label={gt({ context: "verb, thread action" })`Settle`}
+            muted
+            disabled={props.disabled}
+            onPress={props.onSettle}
+          />
         ) : null}
         {row.showSnooze ? (
           <Pill
-            label="Snooze until tomorrow"
+            label={gt`Snooze until tomorrow`}
             muted
             disabled={props.disabled}
             onPress={props.onSnooze}

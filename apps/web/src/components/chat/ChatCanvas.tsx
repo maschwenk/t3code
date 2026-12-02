@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { useStore } from "zustand";
-import { ChatCanvasActionsContext, ChatCanvasContext } from "./ChatCanvasContext";
+import { ChatCanvasContext } from "./ChatCanvasContext";
 import type { ChatCanvasPreview } from "./chatCanvasLayout";
 import {
   resolveChatCanvasModel,
@@ -162,15 +162,13 @@ export function ChatCanvas({
     preview,
     detailsCardInlineOpen,
   });
-  // Stable while the canvas lives (the compiler memoizes it), so cards that
-  // only report themselves skip the per-pixel geometry updates.
-  const actions = { registerTimeline, measureDetailsCard: store.getState().measureDetailsCard };
   const context = {
     container: model.container,
     lane: model.lane,
     layout: model.layout,
     previewKey: preview?.key ?? null,
-    ...actions,
+    registerTimeline,
+    measureDetailsCard: store.getState().measureDetailsCard,
     detailsCardTopInset: model.detailsCardTopInset,
     preferredDetailsCard: model.preferredDetailsCard,
     detailsCardPlacement: model.detailsCardPlacement,
@@ -184,41 +182,39 @@ export function ChatCanvas({
         }
       : null;
   return (
-    <ChatCanvasActionsContext value={actions}>
-      <ChatCanvasContext value={context}>
+    <ChatCanvasContext value={context}>
+      <div
+        {...props}
+        ref={elementRef}
+        data-chat-canvas
+        data-preview-overlaps-chat={layout.overlapsChat || undefined}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        style={
+          {
+            "--chat-timeline-gutter": `${measurements.timelineGutter}px`,
+            "--chat-lane-inset-start": `${layout.chat.insetStart}px`,
+            "--chat-lane-inset-end": `${layout.chat.insetEnd}px`,
+            ...htmlPreviewLane,
+          } as CSSProperties
+        }
+      >
         <div
-          {...props}
-          ref={elementRef}
-          data-chat-canvas
-          data-preview-overlaps-chat={layout.overlapsChat || undefined}
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-          style={
-            {
-              "--chat-timeline-gutter": `${measurements.timelineGutter}px`,
-              "--chat-lane-inset-start": `${layout.chat.insetStart}px`,
-              "--chat-lane-inset-end": `${layout.chat.insetEnd}px`,
-              ...htmlPreviewLane,
-            } as CSSProperties
-          }
-        >
-          <div
-            ref={widthProbeRef}
-            aria-hidden
-            className="pointer-events-none invisible absolute h-0 w-(--chat-content-max-width) min-w-[40rem] box-content ps-3 sm:ps-12"
-          />
-          <div
-            ref={htmlPreviewWidthProbeRef}
-            aria-hidden
-            className="pointer-events-none invisible absolute h-0 w-(--html-preview-max-width)"
-          />
-          <div
-            ref={detailsCardWidthProbeRef}
-            aria-hidden
-            className="pointer-events-none invisible absolute h-0 w-(--thread-details-panel-width)"
-          />
-          {children}
-        </div>
-      </ChatCanvasContext>
-    </ChatCanvasActionsContext>
+          ref={widthProbeRef}
+          aria-hidden
+          className="pointer-events-none invisible absolute h-0 w-(--chat-content-max-width) min-w-[40rem] box-content ps-3 sm:ps-12"
+        />
+        <div
+          ref={htmlPreviewWidthProbeRef}
+          aria-hidden
+          className="pointer-events-none invisible absolute h-0 w-(--html-preview-max-width)"
+        />
+        <div
+          ref={detailsCardWidthProbeRef}
+          aria-hidden
+          className="pointer-events-none invisible absolute h-0 w-(--thread-details-panel-width)"
+        />
+        {children}
+      </div>
+    </ChatCanvasContext>
   );
 }

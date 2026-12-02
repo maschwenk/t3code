@@ -313,14 +313,15 @@ function projectOverrides(
 }
 
 export function ForkBadge() {
+  const gt = useGT();
   return (
     <Badge
       variant="outline"
       size="sm"
       className="shrink-0"
-      title="Added by this fork, not in upstream T3 Code"
+      title={gt`Added by this fork, not in upstream T3 Code`}
     >
-      Fork
+      {gt({ context: "badge on a setting added by a fork of the app" })`Fork`}
     </Badge>
   );
 }

@@ -537,7 +537,13 @@ export const ThreadListV2SettledShelfHeader = memo(function ThreadListV2SettledS
 
 export const ThreadListV2ActiveSectionHeader = memo(
   function ThreadListV2ActiveSectionHeader(props: { readonly pane?: "screen" | "sidebar" }) {
-    return <ThreadListV2SectionDivider label="Active" pane={props.pane} />;
+    const gt = useGT();
+    return (
+      <ThreadListV2SectionDivider
+        label={gt({ context: "thread list section of active threads" })`Active`}
+        pane={props.pane}
+      />
+    );
   },
 );
 
@@ -1123,13 +1129,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (result._tag === "Success") return;
       const error = Cause.squash(result.cause);
       Dialog.alert(
-        "Could not update auto-rename",
+        gt`Could not update auto-rename`,
         error instanceof Error && error.message.trim().length > 0
           ? error.message
-          : "The auto-rename setting could not be changed.",
+          : gt`The auto-rename setting could not be changed.`,
       );
     },
-    [setAutoRename, thread.environmentId, thread.id],
+    [gt, setAutoRename, thread.environmentId, thread.id],
   );
   const handleMoveUp = useCallback(() => onMoveThread?.(thread, "up"), [onMoveThread, thread]);
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
@@ -1254,7 +1260,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         ? [
             {
               id: "auto-rename",
-              title: "Auto-rename behavior",
+              title: gt`Auto-rename behavior`,
               image: "arrow.clockwise",
               subactions: [
                 {
@@ -1264,7 +1270,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 },
                 {
                   id: "auto-rename:disabled",
-                  title: "Never",
+                  title: gt({ context: "never auto-rename this thread" })`Never`,
                   state: thread.autoRenameDisabledAt == null ? "off" : "on",
                 },
               ],

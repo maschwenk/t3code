@@ -1,4 +1,5 @@
 import { requireOptionalNativeModule } from "expo";
+import { msg, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform } from "react-native";
 
@@ -14,11 +15,11 @@ type NativeRailBlur = {
 };
 
 const MODES: ReadonlyArray<{ readonly mode: RailBlurMode; readonly label: string }> = [
-  { mode: "hide", label: "Hide the blur layer (current fix)" },
-  { mode: "verticalBar", label: "Ask iOS to redo the rail" },
-  { mode: "trait", label: "Nudge a display trait" },
-  { mode: "appearance", label: "Reapply the bar styles" },
-  { mode: "off", label: "No fix (shows the bug)" },
+  { mode: "hide", label: msg("Hide the blur layer (current fix)") },
+  { mode: "verticalBar", label: msg("Ask iOS to redo the rail") },
+  { mode: "trait", label: msg("Nudge a display trait") },
+  { mode: "appearance", label: msg("Reapply the bar styles") },
+  { mode: "off", label: msg("No fix (shows the bug)") },
 ];
 
 function isNativeRailBlur(module: Partial<NativeRailBlur> | null): module is NativeRailBlur {
@@ -38,17 +39,19 @@ const native = isNativeRailBlur(nativeModule) ? nativeModule : null;
 
 /** Picks how the app handles the folded iPhone Duo's blurred rail buttons. */
 export function DuoRailExperimentSection() {
+  const gt = useGT();
+  const m = useMessages();
   const [mode, setMode] = useState(() => native?.railBlurMode() ?? "hide");
   const [status, setStatus] = useState(() => native?.railBlurStatus() ?? "");
   if (!native) return null;
 
   return (
-    <SettingsSection title="Duo rail experiment">
+    <SettingsSection title={gt`Duo rail experiment`}>
       {MODES.map((option) => (
         <SettingsRow
           key={option.mode}
           icon={option.mode === mode ? "checkmark.circle.fill" : "circle.dashed"}
-          label={option.label}
+          label={m(option.label)}
           onPress={() => {
             native.setRailBlurMode(option.mode);
             setMode(option.mode);
@@ -57,8 +60,8 @@ export function DuoRailExperimentSection() {
       ))}
       <SettingsRow
         icon="arrow.clockwise"
-        label="Last check (tap to refresh)"
-        value={status || "No check yet"}
+        label={gt`Last check (tap to refresh)`}
+        value={status || gt`No check yet`}
         valuePosition="below"
         onPress={() => setStatus(native.railBlurStatus())}
       />

@@ -1,4 +1,14 @@
-import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import {
+  msg,
+  plural,
+  part,
+  T,
+  useGT,
+  useLocale,
+  useMessages,
+  Var,
+  type Msg,
+} from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
@@ -119,10 +129,10 @@ type ScheduledTaskRoutes = {
 
 const DAYS = [1, 2, 3, 4, 5, 6, 0].map((index) => ({ index }));
 
-const END_MODE_LABELS: Record<ScheduleEndMode, string> = {
-  never: "Never",
-  duration: "After a duration",
-  at: "At a time",
+const END_MODE_LABELS: Record<ScheduleEndMode, string | Msg> = {
+  never: msg({ context: "a schedule never ends" })`Never`,
+  duration: msg("After a duration"),
+  at: msg("At a time"),
 };
 
 // 2024-01-07 was a Sunday, so day index 0 to 6 maps onto Sunday to Saturday.
@@ -172,20 +182,39 @@ function describeScheduleStatus(
   locale: string,
 ): string {
   const timing = scheduledTaskTiming(task, now);
-  const parts = [describeSchedule(task, timeZone, resolve, locale)];
+  const schedule = describeSchedule(task, timeZone, resolve, locale);
+  if (timing.lifecycle === "paused") return resolve(msg`${{ schedule }} · Paused`);
+  const parts = [schedule];
   if (timing.lifecycle === "ended") {
-    parts.push(`Ended after ${task.runCount} ${task.runCount === 1 ? "run" : "runs"}`);
-  } else if (timing.lifecycle === "paused") {
-    parts.push("Paused");
+    const count = task.runCount;
+    parts.push(
+      resolve(
+        msg`Ended after ${plural(
+          { count },
+          { one: part`${{ count }} run`, other: part`${{ count }} runs` },
+        )}`,
+      ),
+    );
   } else {
     if (timing.nextRunAt) parts.push(formatNextScheduledTaskRun(timing.nextRunAt, now, resolve));
     if (timing.endsAt) {
-      parts.push(
-        `until ${new Date(timing.endsAt).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`,
-      );
+      const time = new Date(timing.endsAt).toLocaleString([], {
+        weekday: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      parts.push(resolve(msg`until ${{ time }}`));
     }
     if (timing.runsLeft !== null) {
-      parts.push(`${timing.runsLeft} ${timing.runsLeft === 1 ? "run" : "runs"} left`);
+      const count = timing.runsLeft;
+      parts.push(
+        resolve(
+          msg`${plural(
+            { count },
+            { one: part`${{ count }} run left`, other: part`${{ count }} runs left` },
+          )}`,
+        ),
+      );
     }
   }
   return parts.join(" · ");
@@ -917,9 +946,9 @@ function TaskForm({
       schedule.type === "once"
         ? { endsAt: null, maxRuns: null }
         : // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
-          scheduleEndFromDraft(draft.end, Date.now());
+          scheduleEndFromDraft(draft.end, Date.now(), m);
     if ("error" in end) {
-      Dialog.alert("Invalid end", end.error);
+      Dialog.alert(gt`Invalid end`, end.error);
       return;
     }
     const input: ScheduledTaskUpsertInput = {
@@ -1503,13 +1532,13 @@ function TaskForm({
         </SettingsSection>
         {/* A one-time run is its own end. */}
         {draft.schedule.mode === "once" ? null : (
-          <SettingsSection title="Ends">
+          <SettingsSection title={gt({ context: "when a schedule stops" })`Ends`}>
             <SelectRow
-              label="Ends"
-              value={END_MODE_LABELS[draft.end.mode]}
+              label={gt({ context: "when a schedule stops" })`Ends`}
+              value={m(END_MODE_LABELS[draft.end.mode])}
               actions={(Object.keys(END_MODE_LABELS) as Array<ScheduleEndMode>).map((mode) => ({
                 id: mode,
-                title: END_MODE_LABELS[mode],
+                title: m(END_MODE_LABELS[mode]),
                 state: draft.end.mode === mode ? ("on" as const) : undefined,
               }))}
               onSelect={(id) => {
@@ -1530,7 +1559,7 @@ function TaskForm({
             />
             {draft.end.mode === "duration" ? (
               <FormField
-                label="Hours after saving"
+                label={gt`Hours after saving`}
                 value={draft.end.afterHours}
                 keyboardType="decimal-pad"
                 disabled={saving}
@@ -1543,7 +1572,7 @@ function TaskForm({
             {draft.end.mode === "at" && draft.end.endAt !== null ? (
               <>
                 <PickerRow
-                  label="Date"
+                  label={gt`Date`}
                   value={new Date(draft.end.endAt).toLocaleDateString([], {
                     weekday: "short",
                     month: "short",
@@ -1553,7 +1582,7 @@ function TaskForm({
                   onPress={() => setEndPicker((open) => (open === "date" ? null : "date"))}
                 />
                 <PickerRow
-                  label="Time"
+                  label={gt({ context: "time of day" })`Time`}
                   value={new Date(draft.end.endAt).toLocaleTimeString([], {
                     hour: "numeric",
                     minute: "2-digit",
@@ -1590,9 +1619,9 @@ function TaskForm({
               </>
             ) : null}
             <FormField
-              label="Stop after (runs)"
+              label={gt`Stop after (runs)`}
               value={draft.end.maxRuns}
-              placeholder="No limit"
+              placeholder={gt`No limit`}
               keyboardType="number-pad"
               disabled={saving}
               borderTop

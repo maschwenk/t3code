@@ -1199,7 +1199,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ) : offeredPromptSuggestion !== null ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={`Use suggestion: ${offeredPromptSuggestion}`}
+                    accessibilityLabel={gt`Use suggestion: ${{ suggestion: offeredPromptSuggestion }}`}
                     icon={{ ios: "text.insert", android: "edit" }}
                     onPress={() => void acceptPromptSuggestion()}
                   />

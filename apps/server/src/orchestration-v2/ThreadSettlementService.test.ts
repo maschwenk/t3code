@@ -661,11 +661,11 @@ function finishedLink(
   };
 }
 
-function makeBranchPullRequest(state: "open" | "closed" | "merged") {
+function makeBranchPullRequest(state: "open" | "closed" | "merged", number = 42) {
   return {
-    number: 42,
+    number,
     title: "Pull request",
-    url: "https://example.test/owner/repository/pull/42",
+    url: `https://example.test/owner/repository/pull/${number}`,
     baseRef: "main",
     headRef: "feature",
     state,
@@ -1272,7 +1272,9 @@ describe("ThreadSettlementServiceV2 worker", () => {
             sidebarAutoSettleAfterDays: 3,
             sidebarAutoSettleOnMerge: true,
           },
-          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged")),
+          // Not the #42 the other threads link: another thread's pull request never settles an
+          // unlinked thread on its branch.
+          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged", 43)),
         });
         yield* Effect.gen(function* () {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
@@ -2865,7 +2867,8 @@ describe("ThreadSettlementServiceV2 reply check", () => {
             records(onBranch, "I'm holding until you say yes. Should I add his paths?"),
           ],
           checkSettlementReply: asksWhenQuestion,
-          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged")),
+          // Not the #42 the other thread links.
+          branchPullRequest: () => Effect.succeed(makeBranchPullRequest("merged", 43)),
         });
         yield* Effect.gen(function* () {
           const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;

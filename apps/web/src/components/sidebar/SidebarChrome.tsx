@@ -312,7 +312,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           ) : null}
           <SidebarUtilityItem
             icon={<CalendarClockIcon />}
-            label="Scheduled"
+            label={gt({ context: "sidebar link to the list of scheduled tasks" })`Scheduled`}
             onClick={handleScheduledClick}
           />
           <SidebarUtilityItem
