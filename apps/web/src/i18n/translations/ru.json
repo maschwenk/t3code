@@ -1230,6 +1230,46 @@
       }
     ]
   ],
+  "3377ea5036240805": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Watching ", ["count"], " command"],
+        "other": ["Watching ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "7eef14e5bfd3303d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to watch ", ["count"], " command"],
+        "other": ["Tried to watch ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "777b378e974f14d8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopped watching ", ["count"], " command"],
+        "other": ["Stopped watching ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "6fd47dd4f7d9cf96": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to stop watching ", ["count"], " command"],
+        "other": ["Tried to stop watching ", ["count"], " commands"]
+      }
+    ]
+  ],
   "d5a3e620a8c7c609": [
     [
       "count",
@@ -11176,6 +11216,40 @@
       "v": "v"
     }
   ],
+  "e1a0ce2e00552177": "Отслеживается",
+  "e556d22fb6051c14": [
+    "Watching: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ba588a144a05e2b7": [
+    "Failing · next check ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 1
+    },
+    " · ends",
+    " ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 2
+    }
+  ],
+  "7698b28fed538cc1": [
+    "Next check ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 1
+    },
+    " · ends",
+    " ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 2
+    }
+  ],
   "6cfcdea92cfd773f": "Контроль версий",
   "913eaa8bec3d6292": "Чтобы взять блок, нажмите Пробел или Enter. Перемещайте его стрелками, отпустите Пробелом или Enter, отмените клавишей Escape.",
   "aef65e1ba59f67a4": ["Элемент «", ["item"], "» взят."],
@@ -16142,7 +16216,6 @@
   "3b86a20ad2f01d95": "Найден в стеке",
   "edd5611a96a67013": "Скрыт",
   "3d6039f3e56f6448": "Ожидание состояния хоста",
-  "e1a0ce2e00552177": "Отслеживается",
   "ec8cd2e1f02440f1": [
     "Стек ",
     ["host"],

@@ -1,4 +1,5 @@
 import { EyeIcon } from "lucide-react";
+import { T, useGT, Var } from "gt-react";
 import type { CommandWatchSummary, EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -23,13 +24,14 @@ export function ThreadCommandWatchesPanel(props: {
       input: { threadId: props.threadId },
     }),
   );
+  const gt = useGT();
   const watches = watchesQuery.data?.watches ?? [];
   if (watches.length === 0) return null;
 
   return (
     <ThreadDetailsSection
       headingId="thread-details-command-watches-heading"
-      title="Watching"
+      title={gt`Watching`}
       data-thread-command-watches-panel
     >
       <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
@@ -63,13 +65,22 @@ function CommandWatchRow({ watch }: { readonly watch: CommandWatchSummary }) {
       <Tooltip>
         <TooltipTrigger render={<div className="min-w-0 flex-1" />}>
           <span className="block truncate text-sm font-medium text-foreground/80">
-            Watching: {watch.label}
+            <T>
+              Watching: <Var>{watch.label}</Var>
+            </T>
           </span>
           <p className="truncate text-2xs text-muted-foreground">
-            {failing ? "Failing · " : ""}next check{" "}
-            <ScheduledRelativeLabel value={watch.nextCheckAt} />
-            {" · ends "}
-            <ScheduledRelativeLabel value={watch.endsAt} />
+            {failing ? (
+              <T>
+                Failing · next check <ScheduledRelativeLabel value={watch.nextCheckAt} /> · ends{" "}
+                <ScheduledRelativeLabel value={watch.endsAt} />
+              </T>
+            ) : (
+              <T>
+                Next check <ScheduledRelativeLabel value={watch.nextCheckAt} /> · ends{" "}
+                <ScheduledRelativeLabel value={watch.endsAt} />
+              </T>
+            )}
           </p>
         </TooltipTrigger>
         <TooltipPopup side="left">
