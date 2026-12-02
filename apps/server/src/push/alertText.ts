@@ -18,6 +18,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { awaitRequestCard } from "./requestCard.ts";
 
 // A lock screen banner shows about four lines of body text.
 const MAX_ALERT_TEXT_LENGTH = 180;
@@ -170,7 +171,9 @@ const make = Effect.gen(function* () {
     ),
     requestText: Effect.fn("AlertText.requestText")(
       function* (threadId, requestId) {
-        const { item } = yield* projections.getRuntimeResponseContext(threadId, requestId);
+        const { item } = yield* awaitRequestCard(
+          projections.getRuntimeResponseContext(threadId, requestId),
+        );
         return requestAlertText(item);
       },
       Effect.catchCause((cause) =>

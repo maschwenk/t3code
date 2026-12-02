@@ -15,6 +15,7 @@ import {
   quickReplyCommand,
   snoozeUntilTomorrow,
 } from "./quickReplies.ts";
+import { awaitRequestCard } from "./requestCard.ts";
 
 /**
  * How long a completion alert waits for its pills. Pills start when the run ends (or, for a run
@@ -42,9 +43,8 @@ export const layer = Layer.effect(
           return completionQuickReplies({ key, runId: subject.runId, pills: offered });
         }
         if (state.phase === "waiting_for_input" && subject.requestId !== undefined) {
-          const { request, item } = yield* projections.getRuntimeResponseContext(
-            state.threadId,
-            subject.requestId,
+          const { request, item } = yield* awaitRequestCard(
+            projections.getRuntimeResponseContext(state.threadId, subject.requestId),
           );
           // A question answered by sending a message, not a live response, opens the app.
           if (
