@@ -1038,6 +1038,46 @@
       }
     ]
   ],
+  "3377ea5036240805": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Watching ", ["count"], " command"],
+        "other": ["Watching ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "7eef14e5bfd3303d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to watch ", ["count"], " command"],
+        "other": ["Tried to watch ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "777b378e974f14d8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopped watching ", ["count"], " command"],
+        "other": ["Stopped watching ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "6fd47dd4f7d9cf96": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to stop watching ", ["count"], " command"],
+        "other": ["Tried to stop watching ", ["count"], " commands"]
+      }
+    ]
+  ],
   "d5a3e620a8c7c609": [
     [
       "count",
@@ -9786,6 +9826,40 @@
       "v": "v"
     }
   ],
+  "e1a0ce2e00552177": "ウォッチ中",
+  "e556d22fb6051c14": [
+    "Watching: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ba588a144a05e2b7": [
+    "Failing · next check ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 1
+    },
+    " · ends",
+    " ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 2
+    }
+  ],
+  "7698b28fed538cc1": [
+    "Next check ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 1
+    },
+    " · ends",
+    " ",
+    {
+      "t": "ScheduledRelativeLabel",
+      "i": 2
+    }
+  ],
   "6cfcdea92cfd773f": "バージョン管理",
   "913eaa8bec3d6292": "ブロックを持ち上げるには Space または Enter を押します。矢印キーで移動し、Space または Enter で置き、Escape でキャンセルします。",
   "aef65e1ba59f67a4": [["item"], " を持ち上げました。"],
@@ -14247,7 +14321,6 @@
   "3b86a20ad2f01d95": "スタックで検出",
   "edd5611a96a67013": "除外済み",
   "3d6039f3e56f6448": "ホストの状態を待っています",
-  "e1a0ce2e00552177": "ウォッチ中",
   "ec8cd2e1f02440f1": [
     ["size"],
     " 件の ",
@@ -16463,6 +16536,9 @@
   "9621bfd5a48a5ed8": "Pill model not saved",
   "bbcbf73f3c030909": "The small model that picks the buttons. Pick a fast one: after 10 seconds only Settle and Snooze show.",
   "a968f93f6db6e43a": "Next-step pills model",
+  "572909126d20f667": "Watch check model not saved",
+  "f1dc7af97a8f3687": "Every 30 minutes this model checks that each command or pull request an agent is watching is the thing its thread waits for, and wakes the thread when it looks wrong. Until you pick one, it uses the text generation model.",
+  "0223b4f724289efb": "Watch check model",
   "a9a30551ce8c448f": "Simlock デバイスホスト",
   "4fca83074abace4a": "On a Mac, new worktrees clone a checkout T3 caches per repository, so they open faster and add almost no disk beyond the cache. Falls back to a normal checkout. Turning it off deletes the cache.",
   "eaa192350a5a77de": "高速ワークツリーチェックアウト",
@@ -19976,6 +20052,7 @@
   "c34c2c8fc97361b1": "beta suggest next prompt buttons tab autocomplete predict next message ghost text settle snooze",
   "803e4265c24a19bd": "Next-step pill model",
   "44df85914df13673": "beta next prompt suggestion buttons small model haiku",
+  "01af588a95c917a4": "watch_command pull request PR babysit monitor 30 minutes misconfigured review sonnet",
   "6c09c8eca7fa5da8": "Simlock デバイスホスト (アルファ版)",
   "f64cfb78d6194173": "ベータ アルファ simlock callstack シミュレーター エミュレーター iOS Android プール リース ゲートウェイ simulator",
   "55f8bc47e7740d46": "beta fast worktree checkout clone apfs copy-on-write cache macos speed disk space storage",

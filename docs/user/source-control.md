@@ -68,6 +68,7 @@ Threads can link multiple PRs (even across repos on the same host). Creating a P
 - **Watch / babysit a PR**: Ask an agent to watch or babysit a PR (or toggle it in **Linked items** / click the eye icon in thread details). The server polls every 2 minutes and wakes the agent on failed checks, passed required checks, new comments/reviews from others, conflicts, merge-queue drops, or merge/close.
   - Watched threads stay in the **Working** section while checks run (or until merge/close if the agent is waiting to act) and never auto-settle.
   - Watching stops automatically on merge/close, Stop, settle/archive, 10 comment-only wakes in a row, or 8 consecutive read failures. Subagents cannot watch PRs—the parent thread watches instead.
+- **Watch check**: Every 30 minutes, a model checks each armed watch, both PR watches and the commands agents watch with `watch_command`, against what its thread is waiting for. When a watch looks misconfigured, say it watches the wrong PR or a command that can never print anything new, it wakes the thread with the reason, and the agent decides whether to replace or stop the watch. Pick the model in **Settings → Labs → Watch check model**; until you do, it uses the text generation model.
 
 ## GitHub stacks
 

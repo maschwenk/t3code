@@ -246,6 +246,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.summarizeCompletion(input),
         v2: v2.summarizeCompletion(input),
       }),
+    reviewWatch: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.reviewWatch(input),
+        v2: v2.reviewWatch(input),
+      }),
     checkSettlementReply: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.checkSettlementReply(input),

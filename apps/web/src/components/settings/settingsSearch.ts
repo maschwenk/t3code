@@ -622,6 +622,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta next prompt suggestion buttons small model haiku")],
   },
   {
+    id: "watch-review-model",
+    title: msg("Watch check model"),
+    fork: true,
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [
+      msg("watch_command pull request PR babysit monitor 30 minutes misconfigured review sonnet"),
+    ],
+  },
+  {
     id: "simlock-hosts",
     title: msg("Simlock device hosts (alpha)"),
     to: "/settings/labs",

@@ -56,6 +56,7 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     generateReviewGuide: () => unsupported("generateReviewGuide"),
     triageCompletion: () => unsupported("triageCompletion"),
     summarizeCompletion: () => unsupported("summarizeCompletion"),
+    reviewWatch: () => unsupported("reviewWatch"),
     checkSettlementReply: () => unsupported("checkSettlementReply"),
     suggestNextPrompt: () => unsupported("suggestNextPrompt"),
     summarizeNextStepProfile: () => unsupported("summarizeNextStepProfile"),

@@ -38,6 +38,7 @@ import {
   buildNextStepProfilePrompt,
   buildNextStepsPrompt,
   buildThreadTitlePrompt,
+  buildWatchReviewPrompt,
 } from "@t3tools/provider-core/server/textGenerationPrompts";
 import {
   sanitizeCommitSubject,
@@ -417,6 +418,15 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       modelSelection: input.modelSelection,
     });
   });
+  const reviewWatch: ProviderTextGeneration["reviewWatch"] = Effect.fn(
+    "MuseTextGeneration.reviewWatch",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "reviewWatch",
+      ...buildWatchReviewPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+  });
   const checkSettlementReply: ProviderTextGeneration["checkSettlementReply"] = Effect.fn(
     "MuseTextGeneration.checkSettlementReply",
   )(function* (input) {
@@ -452,6 +462,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateReviewGuide,
     triageCompletion,
     summarizeCompletion,
+    reviewWatch,
     checkSettlementReply,
     suggestNextPrompt,
     summarizeNextStepProfile,
