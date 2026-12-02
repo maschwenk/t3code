@@ -3,6 +3,7 @@ import type {
   NativeStackHeaderItemMenu,
   NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
+import { useGT, useMessages } from "gt-react-native";
 import { isValidElement, useEffect, useRef } from "react";
 import { StyleSheet } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
@@ -163,6 +164,8 @@ export function V5StackHeader(props: {
   readonly searchIdentifier?: string;
 }) {
   const { options } = props;
+  const gt = useGT();
+  const messages = useMessages();
   const theme = useMobileNavigationTheme();
   const nativeMetrics = useNativeLayoutMetrics();
   const deviceType = useDeviceType();
@@ -203,7 +206,7 @@ export function V5StackHeader(props: {
       bottom.push({
         type: "item",
         id: mailSearch.filterButtonId ?? "filter",
-        title: mailSearch.filterMenu.title ?? "Filter",
+        title: mailSearch.filterMenu.title ?? gt({ context: "button that filters a list" })`Filter`,
         icon: {
           type: "sfSymbol",
           name: mailSearch.filterSystemImageName ?? "line.3.horizontal.decrease",
@@ -253,21 +256,26 @@ export function V5StackHeader(props: {
     nativeMetrics.verticalBarEdge !== "none" &&
     (props.column !== "primary" || nativeMetrics.horizontalSizeClass === "compact");
   if (sharesVerticalBar) {
-    const fitted = fitColumnVerticalBarItems(nativeMetrics, workspaceTabCount, {
-      backButtonVisible: props.canGoBack && options.headerBackVisible !== false,
-      detailRoot: props.detailRoot === true,
-      leading,
-      trailing,
-      compose: Boolean(props.onCompose),
-      keyboardVisible,
-    });
+    const fitted = fitColumnVerticalBarItems(
+      nativeMetrics,
+      workspaceTabCount,
+      {
+        backButtonVisible: props.canGoBack && options.headerBackVisible !== false,
+        detailRoot: props.detailRoot === true,
+        leading,
+        trailing,
+        compose: Boolean(props.onCompose),
+        keyboardVisible,
+      },
+      messages,
+    );
     trailing.splice(0, trailing.length, ...fitted);
   }
   if (props.onCompose) {
     const compose: HeaderItem = {
       type: "item",
       id: "workspace-compose",
-      title: "New task",
+      title: gt`New task`,
       icon: { type: "sfSymbol", name: "square.and.pencil" },
       onPress: props.onCompose,
     };
@@ -288,7 +296,7 @@ export function V5StackHeader(props: {
       {
         type: "item",
         id: "dismiss-keyboard",
-        title: "Dismiss keyboard",
+        title: gt`Dismiss keyboard`,
         icon: { type: "sfSymbol", name: "keyboard.chevron.compact.down" },
         onPress: () => void KeyboardController.dismiss(),
         // The folded bar is short; keep this out of the overflow menu.
@@ -380,7 +388,11 @@ export function V5StackHeader(props: {
                 hideWhenScrolling={false}
                 allowToolbarIntegration={searchOptions?.allowToolbarIntegration ?? true}
                 placement={bottomSearch ? "integrated" : (searchOptions?.placement ?? "automatic")}
-                placeholder={mailSearch?.placeholder ?? searchOptions?.placeholder ?? "Search"}
+                placeholder={
+                  mailSearch?.placeholder ??
+                  searchOptions?.placeholder ??
+                  gt({ context: "search field placeholder" })`Search`
+                }
                 onFocus={(event) => {
                   searchOptions?.onFocus?.(event);
                 }}

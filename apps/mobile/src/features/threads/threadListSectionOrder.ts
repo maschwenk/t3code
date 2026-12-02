@@ -1,4 +1,5 @@
 import { SIDEBAR_SECTION_KEYS, type SidebarSectionKey } from "@t3tools/contracts/settings";
+import { msg, type Msg } from "gt-react-native";
 
 /** Mobile keeps Working below the active list until the user moves it; desktop puts it first. */
 export const DEFAULT_THREAD_LIST_SECTION_ORDER: readonly SidebarSectionKey[] = [
@@ -8,11 +9,11 @@ export const DEFAULT_THREAD_LIST_SECTION_ORDER: readonly SidebarSectionKey[] = [
   "settled",
 ];
 
-export const THREAD_LIST_SECTION_LABELS: Record<SidebarSectionKey, string> = {
-  working: "Working",
-  active: "Pinned and active",
-  snoozed: "Snoozed",
-  settled: "Settled",
+export const THREAD_LIST_SECTION_LABELS: Record<SidebarSectionKey, string | Msg> = {
+  working: msg({ context: "thread list section of threads an agent is working on" })`Working`,
+  active: msg("Pinned and active"),
+  snoozed: msg({ context: "thread list section of snoozed threads" })`Snoozed`,
+  settled: msg({ context: "thread list section of settled threads" })`Settled`,
 };
 
 function isSidebarSectionKey(key: string): key is SidebarSectionKey {

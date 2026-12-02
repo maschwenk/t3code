@@ -1,4 +1,5 @@
 import type { NextStepPill } from "@t3tools/contracts";
+import { T, useGT, Var } from "gt-react";
 import { useEffect, useRef } from "react";
 
 import { Button } from "../ui/button";
@@ -38,7 +39,11 @@ function PillButton({
       <TooltipPopup side="top">
         {detail}
         {shortcut === null ? null : (
-          <span className="ms-2 text-muted-foreground">{shortcut} · ⌥-click to edit first</span>
+          <span className="ms-2 text-muted-foreground">
+            <T>
+              <Var>{shortcut}</Var> · ⌥-click to edit first
+            </T>
+          </span>
         )}
       </TooltipPopup>
     </Tooltip>
@@ -67,6 +72,7 @@ export function NextStepPillsRow({
   readonly onSnooze: () => void;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
+  const gt = useGT();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for ⌥1–⌥4 on the document while this composer has focus.
   useEffect(() => {
@@ -90,7 +96,7 @@ export function NextStepPillsRow({
     <div
       ref={rowRef}
       role="group"
-      aria-label="Next steps"
+      aria-label={gt`Next steps`}
       data-testid="next-step-pills"
       className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2.5 pb-1"
     >
@@ -106,8 +112,8 @@ export function NextStepPillsRow({
       ))}
       {showSettle ? (
         <PillButton
-          label="Settle"
-          detail="Move this thread out of your active list."
+          label={gt({ context: "verb, moves a thread out of the active list" })`Settle`}
+          detail={gt`Move this thread out of your active list.`}
           shortcut={null}
           variant="ghost-muted"
           onClick={onSettle}
@@ -115,8 +121,8 @@ export function NextStepPillsRow({
       ) : null}
       {showSnooze ? (
         <PillButton
-          label="Snooze until tomorrow"
-          detail="Hide this thread until tomorrow morning."
+          label={gt`Snooze until tomorrow`}
+          detail={gt`Hide this thread until tomorrow morning.`}
           shortcut={null}
           variant="ghost-muted"
           onClick={onSnooze}

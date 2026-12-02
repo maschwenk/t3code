@@ -2,7 +2,12 @@ import * as NodeVM from "node:vm";
 
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { sendPageCommand, toKeyboardInputEvents } from "./GuestInput.ts";
+import {
+  routeKeysToFrame,
+  routeMouseToFrame,
+  sendPageCommand,
+  toKeyboardInputEvents,
+} from "./GuestInput.ts";
 
 const makeGuest = ({
   focused,
@@ -264,45 +269,169 @@ describe("preview guest input", () => {
     },
   );
 
-  /**
-   * A page with 1Password's inline menu: an out-of-process extension frame at
-   * (20, 60), inside a closed shadow root. The lookup scripts run against it.
-   */
-  const pageWithExtensionMenu = () => {
-    const item = { backendNodeId: 5, nodeName: "DIV" };
-    const list = { backendNodeId: 6, nodeName: "UL" };
-    const menuFrame = {
-      backendNodeId: 3,
-      nodeName: "IFRAME",
-      frameId: "menu-frame",
-      clientLeft: 0,
-      clientTop: 0,
-      style: { paddingLeft: "0px", paddingTop: "0px" },
-      getBoundingClientRect: () => ({ left: 20, top: 60 }),
+  describe("mouse input over a cross-site frame of a guest the window does not show", () => {
+    type Box = readonly [left: number, top: number, right: number, bottom: number];
+    // Boxes are in each frame's viewport. The page is scrolled 1000px and holds a cross-site
+    // frame with a 10px border and a same-site frame; the cross-site frame, scrolled 300px,
+    // holds another cross-site frame.
+    const documents: Record<
+      string,
+      {
+        readonly ownFrameId: string;
+        readonly scroll: { readonly pageX: number; readonly pageY: number };
+        readonly owners: ReadonlyArray<{ border: Box; content: Box; frameId: string }>;
+      }
+    > = {
+      page: {
+        ownFrameId: "MAIN",
+        scroll: { pageX: 0, pageY: 1000 },
+        owners: [
+          { border: [0, 89, 620, 409], content: [10, 99, 610, 399], frameId: "CROSS" },
+          { border: [700, 0, 900, 200], content: [700, 0, 900, 200], frameId: "SAME" },
+        ],
+      },
+      "session-cross": {
+        ownFrameId: "CROSS",
+        scroll: { pageX: 0, pageY: 300 },
+        owners: [
+          { border: [100, 100, 300, 300], content: [100, 100, 300, 300], frameId: "NESTED" },
+        ],
+      },
+      "session-nested": { ownFrameId: "NESTED", scroll: { pageX: 0, pageY: 0 }, owners: [] },
     };
-    const inMenu = (x: number, y: number) => x >= 20 && x < 220 && y >= 60 && y < 160;
+    const inside = ([left, top, right, bottom]: Box, x: number, y: number) =>
+      x >= left && x < right && y >= top && y < bottom;
+    const makeFramedGuest = (
+      frameSessions: ReadonlyMap<string, string> = new Map([
+        ["CROSS", "session-cross"],
+        ["NESTED", "session-nested"],
+      ]),
+      unansweredLookup?: string,
+    ) => {
+      const input: Array<{ sessionId: string | undefined; x: unknown; y: unknown }> = [];
+      const lookups: Array<{ sessionId: string | undefined; x: unknown; y: unknown }> = [];
+      const sendCommand = vi.fn(
+        async (method: string, params: Record<string, unknown>, sessionId?: string) => {
+          const document = documents[sessionId ?? "page"]!;
+          if (method === "Page.getLayoutMetrics") {
+            if (sessionId !== undefined && sessionId === unansweredLookup) {
+              return new Promise(() => {});
+            }
+            return { cssLayoutViewport: document.scroll };
+          }
+          if (method === "DOM.getNodeForLocation") {
+            lookups.push({ sessionId, x: params["x"], y: params["y"] });
+            // Chromium hit-tests in document coordinates.
+            const x = (params["x"] as number) - document.scroll.pageX;
+            const y = (params["y"] as number) - document.scroll.pageY;
+            const index = document.owners.findIndex(({ border }) => inside(border, x, y));
+            return { backendNodeId: index + 1, frameId: document.ownFrameId };
+          }
+          const owner = document.owners[(params["backendNodeId"] as number) - 1];
+          // A miss lands on the document's root element, which names the document's own frame.
+          if (method === "DOM.describeNode") {
+            return { node: { frameId: owner?.frameId ?? document.ownFrameId } };
+          }
+          if (method === "DOM.getBoxModel") {
+            const [left, top, right, bottom] = owner!.content;
+            return { model: { content: [left, top, right, top, right, bottom, left, bottom] } };
+          }
+          input.push({ sessionId, x: params["x"], y: params["y"] });
+          return {};
+        },
+      );
+      const debuggee = { sendCommand } as unknown as Electron.Debugger;
+      const send = (params: Record<string, unknown>, routed: boolean) =>
+        sendPageCommand(
+          {} as Electron.WebContents,
+          debuggee,
+          "Input.dispatchMouseEvent",
+          params,
+          undefined,
+          routed ? routeMouseToFrame(debuggee, frameSessions, () => () => {}) : undefined,
+        );
+      const click = async (x: number, y: number, routed = true) => {
+        for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+          await send({ type, x, y }, routed);
+        }
+      };
+      return { click, send, input, lookups };
+    };
+
+    it("sends it to the frame under the point, at the frame's own coordinates", async () => {
+      const guest = makeFramedGuest();
+      await guest.click(75.4, 116.5);
+      expect(guest.input).toEqual(
+        Array.from({ length: 3 }, () => ({ sessionId: "session-cross", x: 65.4, y: 17.5 })),
+      );
+      // The lookup takes whole document pixels, so it adds each frame's scroll.
+      expect(guest.lookups.slice(0, 2)).toEqual([
+        { sessionId: undefined, x: 75, y: 1117 },
+        { sessionId: "session-cross", x: 65, y: 318 },
+      ]);
+    });
+
+    it("follows a cross-site frame inside another", async () => {
+      const guest = makeFramedGuest();
+      await guest.click(160, 250);
+      expect(guest.input[0]).toEqual({ sessionId: "session-nested", x: 50, y: 51 });
+    });
+
+    it("keeps input over the page, a same-site frame or a frame's border on the page", async () => {
+      const guest = makeFramedGuest();
+      await guest.click(650, 50);
+      await guest.click(750, 50);
+      await guest.click(5, 95);
+      expect(guest.input.map(({ sessionId }) => sessionId)).toEqual(Array(9).fill(undefined));
+    });
+
+    it("gives the page an event whose frame never answers its lookup", async () => {
+      vi.useFakeTimers();
+      try {
+        const guest = makeFramedGuest(undefined, "session-cross");
+        const stalled = guest.click(75, 116);
+        await vi.advanceTimersByTimeAsync(3_000);
+        await stalled;
+        await guest.click(650, 50);
+        expect(guest.input.map(({ sessionId }) => sessionId)).toEqual(Array(6).fill(undefined));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves wheels, pages without cross-site frames, and shown guests to Chromium", async () => {
+      const guest = makeFramedGuest();
+      await guest.send({ type: "mouseWheel", x: 75, y: 116, deltaY: 100 }, true);
+      await guest.click(75, 116, false);
+      const bare = makeFramedGuest(new Map());
+      await bare.click(75, 116);
+      expect([...guest.lookups, ...bare.lookups]).toEqual([]);
+      expect([...guest.input, ...bare.input].map(({ sessionId }) => sessionId)).toEqual(
+        Array(7).fill(undefined),
+      );
+    });
+  });
+
+  it("sends keys to an extension frame focused inside a closed shadow root", async () => {
+    // 1Password's inline menu: an out-of-process frame in a closed shadow root, so page script
+    // sees only the root's host and the page looks focused.
+    const list = { backendNodeId: 6, nodeName: "UL" };
+    const menuFrame = { backendNodeId: 3, nodeName: "IFRAME", frameId: "menu-frame" };
     const shadowRoot = {
       backendNodeId: 2,
       nodeName: "#document-fragment",
       activeElement: menuFrame,
-      elementFromPoint: (x: number, y: number) => (inMenu(x, y) ? menuFrame : menuHost),
     };
     const menuHost = {
       backendNodeId: 1,
       nodeName: "COM-1PASSWORD-MENU",
+      tagName: "COM-1PASSWORD-MENU",
       shadowRoots: [shadowRoot],
     };
-    const field = { backendNodeId: 4, nodeName: "INPUT" };
-    const documents = {
-      page: {
-        activeElement: menuHost,
-        elementFromPoint: (x: number, y: number) => (inMenu(x, y) ? menuHost : field),
-      },
-      menu: { activeElement: list, elementFromPoint: () => item },
+    const documents: Record<string, object> = {
+      page: { activeElement: menuHost },
+      "menu-session": { activeElement: list },
     };
-    const realm = NodeVM.createContext({
-      getComputedStyle: (node: typeof menuFrame) => node.style,
-    });
     const objects = new Map<string, object>();
     const handle = (value: object) => {
       const objectId = `object-${objects.size}`;
@@ -314,36 +443,41 @@ describe("preview guest input", () => {
     const sendCommand = async (
       method: string,
       params: {
+        readonly expression?: string;
         readonly objectId?: string;
         readonly functionDeclaration?: string;
-        readonly arguments?: ReadonlyArray<{ readonly value: unknown }>;
-        readonly returnByValue?: boolean;
       } & Record<string, unknown>,
       session?: string,
     ): Promise<unknown> => {
+      const document = documents[session ?? "page"];
       switch (method) {
+        case "Runtime.evaluate": {
+          const value: unknown = NodeVM.runInContext(
+            params.expression ?? "",
+            NodeVM.createContext({ document }),
+          );
+          return {
+            result:
+              typeof value === "object" && value !== null ? { objectId: handle(value) } : { value },
+          };
+        }
         case "Page.getFrameTree":
-          return { frameTree: { frame: { id: session === undefined ? "page" : "menu-frame" } } };
+          return { frameTree: { frame: { id: session ?? "page" } } };
         case "Page.createIsolatedWorld":
           return { executionContextId: 1 };
         case "Runtime.callFunctionOn": {
-          const self = params.objectId
-            ? objects.get(params.objectId)
-            : { document: session === undefined ? documents.page : documents.menu };
-          const lookup = NodeVM.runInContext(`(${params.functionDeclaration})`, realm) as (
-            ...args: ReadonlyArray<unknown>
+          const self = params.objectId ? objects.get(params.objectId) : { document };
+          const lookup = NodeVM.runInNewContext(`(${params.functionDeclaration})`) as (
+            this: unknown,
           ) => object | null;
-          const value = lookup.apply(
-            self,
-            (params.arguments ?? []).map((argument) => argument.value),
-          );
-          if (params.returnByValue) return { result: { value } };
+          const value = lookup.call(self);
           return { result: value ? { objectId: handle(value) } : {} };
         }
         case "DOM.describeNode":
           return { node: objects.get(params.objectId ?? "") };
         case "DOM.resolveNode":
           return { object: { objectId: handle(shadowRoot) } };
+        case "Runtime.releaseObject":
         case "Runtime.releaseObjectGroup":
           return {};
         default:
@@ -351,61 +485,26 @@ describe("preview guest input", () => {
           return {};
       }
     };
-    const webContents = {
-      id: 7,
-      focusedFrame: null,
-      hostWebContents: null,
-      sendInputEvent: vi.fn(),
-    };
-    const send = (method: string, params: Record<string, unknown>) =>
-      sendPageCommand(
-        webContents as unknown as Electron.WebContents,
-        { sendCommand } as unknown as Electron.Debugger,
-        method,
-        params,
-        undefined,
-        new Map([["menu-frame", "menu-session"]]),
-      );
-    return { delivered, send, webContents };
-  };
-
-  it("clicks an extension menu through its own frame, in the frame's coordinates", async () => {
-    const page = pageWithExtensionMenu();
-    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-      await page.send("Input.dispatchMouseEvent", { type, x: 120, y: 110, button: "left" });
-    }
-    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 300, y: 20 });
-    expect(
-      page.delivered.map(({ params, session }) => [
-        params["type"],
-        params["x"],
-        params["y"],
-        session,
-      ]),
-    ).toEqual([
-      ["mouseMoved", 100, 50, "menu-session"],
-      ["mousePressed", 100, 50, "menu-session"],
-      ["mouseReleased", 100, 50, "menu-session"],
-      ["mousePressed", 300, 20, undefined],
-    ]);
-  });
-
-  it("sends keys to the extension frame holding the unfocused page's focus", async () => {
-    const page = pageWithExtensionMenu();
-    await page.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key: "Enter",
-      text: "\r",
-      commands: ["selectAll", "paste"],
-    });
-    expect(page.delivered).toEqual([
+    const webContents = { focusedFrame: null, insertText: vi.fn(), sendInputEvent: vi.fn() };
+    const debuggee = { sendCommand } as unknown as Electron.Debugger;
+    await sendPageCommand(
+      webContents as unknown as Electron.WebContents,
+      debuggee,
+      "Input.dispatchKeyEvent",
+      { type: "keyDown", key: "Enter", text: "\r", commands: ["selectAll", "paste"] },
+      undefined,
+      undefined,
+      undefined,
+      routeKeysToFrame(debuggee, new Map([["menu-frame", "menu-session"]]), () => () => {}),
+    );
+    expect(delivered).toEqual([
       {
         method: "Input.dispatchKeyEvent",
         params: { type: "keyDown", key: "Enter", text: "\r", commands: ["selectAll"] },
         session: "menu-session",
       },
     ]);
-    expect(page.webContents.sendInputEvent).not.toHaveBeenCalled();
+    expect(webContents.sendInputEvent).not.toHaveBeenCalled();
   });
 
   it("refuses input when a cross-site frame holds the unfocused page's focus", async () => {
@@ -414,6 +513,31 @@ describe("preview guest input", () => {
       /cross-site frame/,
     );
     expect(guest.webContents.insertText).not.toHaveBeenCalled();
+  });
+
+  it("asks before typing into an unfocused guest, once its focus lookup has answered", async () => {
+    const guest = makeGuest({ focused: false });
+    let held = false;
+    const type = () =>
+      sendPageCommand(
+        guest.webContents as unknown as Electron.WebContents,
+        { sendCommand: guest.sendCommand } as unknown as Electron.Debugger,
+        "Input.insertText",
+        { text: "note" },
+        undefined,
+        undefined,
+        () => {
+          if (held) throw new Error("Held");
+        },
+      );
+    const typing = type();
+    // The lookup is on its way; the hold starts before it answers.
+    held = true;
+    await expect(typing).rejects.toThrow("Held");
+    expect(guest.webContents.insertText).not.toHaveBeenCalled();
+    held = false;
+    await type();
+    expect(guest.webContents.insertText).toHaveBeenCalledWith("note");
   });
 });
 

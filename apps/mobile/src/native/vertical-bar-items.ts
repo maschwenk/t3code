@@ -1,4 +1,6 @@
+import { msg } from "gt-react-native";
 import type { StackHeaderConfigProps, StackHeaderMenuElementIOS } from "react-native-screens";
+import { m, type MessageResolver } from "../i18n/messages";
 import { verticalBarGroupsFitAboveTabBar, type NativeLayoutMetrics } from "../lib/reserved-regions";
 
 export type HeaderItem = NonNullable<
@@ -22,7 +24,7 @@ function verticalBarGroupSizes(items: readonly HeaderItem[]) {
   return sizes;
 }
 
-function foldIntoMoreMenu(items: readonly HeaderItem[]): HeaderItem {
+function foldIntoMoreMenu(items: readonly HeaderItem[], resolve: MessageResolver): HeaderItem {
   const children = items.flatMap<StackHeaderMenuElementIOS>((item) => {
     if (item.type !== "item" || "render" in item) return [];
     if (item.menu) return [{ ...item.menu, title: item.title ?? item.menu.title, icon: item.icon }];
@@ -41,7 +43,7 @@ function foldIntoMoreMenu(items: readonly HeaderItem[]): HeaderItem {
   return {
     type: "item",
     id: "vertical-bar-more",
-    title: "More",
+    title: resolve(msg({ context: "menu that holds header buttons that do not fit" })`More`),
     icon: { type: "sfSymbol", name: "ellipsis" },
     menu: { id: "vertical-bar-more:menu", type: "menu", children },
   };
@@ -50,12 +52,13 @@ function foldIntoMoreMenu(items: readonly HeaderItem[]): HeaderItem {
 export function fitVerticalBarItems(
   items: readonly HeaderItem[],
   fits: (groupSizes: readonly number[]) => boolean,
+  resolve: MessageResolver = m,
 ): readonly HeaderItem[] {
   const foldable = (item: HeaderItem) => drawnInVerticalBar(item) && !("render" in item);
   const folded = items.filter(foldable);
   if (folded.length < 2 || fits(verticalBarGroupSizes(items))) return items;
   return [
-    foldIntoMoreMenu(folded),
+    foldIntoMoreMenu(folded, resolve),
     ...items.filter((item) => item.type === "item" && !foldable(item)),
   ];
 }
@@ -76,16 +79,20 @@ export function fitColumnVerticalBarItems(
     readonly compose: boolean;
     readonly keyboardVisible: boolean;
   },
+  resolve: MessageResolver = m,
 ) {
   const back =
     bar.backButtonVisible && (metrics.horizontalSizeClass === "compact" || !bar.detailRoot);
   const leadingGroupSizes = [back ? 1 : 0, ...verticalBarGroupSizes(bar.leading)];
-  return fitVerticalBarItems(bar.trailing, (groupSizes) =>
-    verticalBarGroupsFitAboveTabBar(metrics, tabCount, [
-      ...leadingGroupSizes,
-      ...groupSizes,
-      bar.compose ? 1 : 0,
-      bar.keyboardVisible ? 1 : 0,
-    ]),
+  return fitVerticalBarItems(
+    bar.trailing,
+    (groupSizes) =>
+      verticalBarGroupsFitAboveTabBar(metrics, tabCount, [
+        ...leadingGroupSizes,
+        ...groupSizes,
+        bar.compose ? 1 : 0,
+        bar.keyboardVisible ? 1 : 0,
+      ]),
+    resolve,
   );
 }

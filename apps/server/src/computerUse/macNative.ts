@@ -5,10 +5,13 @@
  * poster (41, checked by Chromium) and SkyLight's window-relative location; the pointer stays put.
  * CF refs cross ffi-rs as BigInt (tagged pointers overflow JS numbers); one request per worker, no release.
  */
+import * as NodeModule from "node:module";
 import * as NodeProcess from "node:process";
 import * as NodeTimersPromises from "node:timers/promises";
 
 type Ffi = typeof import("ffi-rs");
+// A single-executable server resolves packages on disk only through `require`.
+const requireNative = NodeModule.createRequire(import.meta.url);
 type FfiParams = Parameters<Ffi["load"]>[0];
 type Rect = { x: number; y: number; width: number; height: number };
 
@@ -71,7 +74,7 @@ const CPS_CAUSED_BY_USER = 0x200;
 const CPS_DONT_UNHIDE = 0x800;
 
 export async function loadMacNative() {
-  const ffi: Ffi = await import("ffi-rs");
+  const ffi = requireNative("ffi-rs") as Ffi;
   const { DataType: T } = ffi;
   for (const [library, path] of Object.entries(LIBRARIES)) ffi.open({ library, path });
   const call = <R>(

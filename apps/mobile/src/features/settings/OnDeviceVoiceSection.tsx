@@ -1,14 +1,17 @@
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg, useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Progress } from "../../components/ui/Progress";
+import { m } from "../../i18n/messages";
 import { formatBytes } from "../../lib/formatBytes";
 import { PARAKEET_DOWNLOAD_BYTES, parakeet, type ParakeetModule } from "../../native/parakeet";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
 
 const size = formatBytes(PARAKEET_DOWNLOAD_BYTES);
@@ -23,7 +26,7 @@ const parakeetModelAtom = Atom.make((get) => {
 function download(native: ParakeetModule) {
   native.downloadParakeetModel().catch((error: unknown) => {
     Dialog.alert(
-      "Could not download Parakeet",
+      m(msg("Could not download Parakeet")),
       error instanceof Error ? error.message : String(error),
     );
   });
@@ -31,8 +34,9 @@ function download(native: ParakeetModule) {
 
 /** The on-device engine choice. Only iOS builds with Parakeet offer one. */
 export function OnDeviceVoiceSection(props: { readonly systemAvailable: boolean }) {
+  const gt = useGT();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
   const model = useAtomValue(parakeetModelAtom);
   if (!parakeet || !model || !AsyncResult.isSuccess(preferences)) return null;
   const native = parakeet;
@@ -40,10 +44,9 @@ export function OnDeviceVoiceSection(props: { readonly systemAvailable: boolean 
 
   const confirmDownload = (onConfirm?: () => void) =>
     Dialog.confirm({
-      title: `Download Parakeet (${size})?`,
-      message:
-        "T3 Code downloads NVIDIA’s Parakeet speech model once, then transcribes on this device without a network connection.",
-      confirmText: "Download",
+      title: gt`Download Parakeet (${{ size }})?`,
+      message: gt`${{ product: "T3 Code" }} downloads NVIDIA’s Parakeet speech model once, then transcribes on this device without a network connection.`,
+      confirmText: gt({ context: "verb, downloads a speech model" })`Download`,
       onConfirm: () => {
         onConfirm?.();
         download(native);
@@ -51,45 +54,47 @@ export function OnDeviceVoiceSection(props: { readonly systemAvailable: boolean 
     });
 
   return (
-    <SettingsSection title="Engine on this device">
+    <SettingsSection title={gt`Engine on this device`}>
       <ListChoiceRow
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- speech engine vendor name
         label="Apple"
         description={
           props.systemAvailable
-            ? "Built into iOS. Uses your preferred languages."
-            : "Needs iOS 26 or later on a supported device."
+            ? gt`Built into iOS. Uses your preferred languages.`
+            : gt`Needs iOS 26 or later on a supported device.`
         }
         selected={engine === "system"}
-        onPress={() => savePreferences({ onDeviceVoiceEngine: "system" })}
+        onPress={() => void savePreferences({ onDeviceVoiceEngine: "system" })}
       />
       <ListChoiceRow
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- speech model name
         label="Parakeet"
-        description={`NVIDIA Parakeet. 25 European languages, ${size} download.`}
+        description={gt`NVIDIA Parakeet. 25 European languages, ${{ size }} download.`}
         selected={engine === "parakeet"}
         separated
         onPress={() => {
           if (engine === "parakeet") return;
           if (model.state === "missing")
-            confirmDownload(() => savePreferences({ onDeviceVoiceEngine: "parakeet" }));
-          else savePreferences({ onDeviceVoiceEngine: "parakeet" });
+            confirmDownload(() => void savePreferences({ onDeviceVoiceEngine: "parakeet" }));
+          else void savePreferences({ onDeviceVoiceEngine: "parakeet" });
         }}
       />
       {model.state === "downloading" ? (
         <View className="border-t border-border-subtle">
           <ListActionRow
             icon="xmark"
-            label={model.phase === "compiling" ? "Setting up Parakeet" : "Downloading Parakeet"}
+            label={model.phase === "compiling" ? gt`Setting up Parakeet` : gt`Downloading Parakeet`}
             description={
               model.phase === "compiling"
-                ? `${Math.round(model.progress * 100)}% · Optimizing for this device, a few minutes · Tap to cancel`
-                : `${Math.round(model.progress * 100)}% · ${size} download · Tap to cancel`
+                ? gt`${{ percent: Math.round(model.progress * 100) }}% · Optimizing for this device, a few minutes · Tap to cancel`
+                : gt`${{ percent: Math.round(model.progress * 100) }}% · ${{ size }} download · Tap to cancel`
             }
             onPress={() => native.cancelParakeetModelDownload()}
           />
           <Progress
             className="bg-grouped-card px-4 pb-3"
             value={model.progress}
-            label="Parakeet download progress"
+            label={gt`Parakeet download progress`}
           />
         </View>
       ) : model.state === "ready" ? (
@@ -97,21 +102,21 @@ export function OnDeviceVoiceSection(props: { readonly systemAvailable: boolean 
           <ListActionRow
             icon="trash"
             tone="danger"
-            label="Delete Parakeet"
-            description={`Frees ${size} on this device`}
+            label={gt`Delete Parakeet`}
+            description={gt`Frees ${{ size }} on this device`}
             onPress={() =>
               Dialog.confirm({
-                title: "Delete Parakeet?",
+                title: gt`Delete Parakeet?`,
                 message:
                   engine === "parakeet"
-                    ? "Dictation on this device stops until you download it again or choose Apple."
+                    ? gt`Dictation on this device stops until you download it again or choose Apple.`
                     : undefined,
-                confirmText: "Delete",
+                confirmText: gt({ context: "verb, deletes a speech model" })`Delete`,
                 destructive: true,
                 onConfirm: () =>
                   void native.deleteParakeetModel().catch((error: unknown) => {
                     Dialog.alert(
-                      "Could not delete Parakeet",
+                      m(msg("Could not delete Parakeet")),
                       error instanceof Error ? error.message : String(error),
                     );
                   }),
@@ -123,8 +128,8 @@ export function OnDeviceVoiceSection(props: { readonly systemAvailable: boolean 
         <View className="border-t border-border-subtle">
           <ListActionRow
             icon="tray.and.arrow.down"
-            label="Download Parakeet"
-            description={`${size} · Stays on this device`}
+            label={gt`Download Parakeet`}
+            description={gt`${{ size }} · Stays on this device`}
             onPress={() => confirmDownload()}
           />
         </View>

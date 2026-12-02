@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Haptics from "expo-haptics";
+import { useGT } from "gt-react-native";
 import { memo } from "react";
 import { Pressable, type ColorValue } from "react-native";
 
@@ -17,6 +18,7 @@ export const ReadAloudButton = memo(function ReadAloudButton(props: {
   readonly buttonSize: number;
   readonly iconSize: number;
 }) {
+  const gt = useGT();
   const speaking = useReadingAloud(props.scope, props.messageId);
   // The environment machine speaks; one without a voice offers no button. A reply that is
   // already speaking keeps its stop button through a reconnect.
@@ -25,7 +27,7 @@ export const ReadAloudButton = memo(function ReadAloudButton(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={speaking ? "Stop reading aloud" : "Read aloud"}
+      accessibilityLabel={speaking ? gt`Stop reading aloud` : gt`Read aloud`}
       hitSlop={8}
       onPress={() => {
         void Haptics.selectionAsync();

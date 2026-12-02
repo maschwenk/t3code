@@ -28,7 +28,7 @@ const thread = (overrides: Record<string, unknown> = {}) => ({
   latestRunStartedAt: at("2026-11-03T00:00:00.000Z"),
   latestRunCompletedAt: at("2026-11-03T00:10:00.000Z"),
   latestUserMessageAt: at("2026-11-03T00:00:00.000Z"),
-  latestUserAuthoredMessageAt: at("2026-11-03T00:00:00.000Z"),
+  latestResumingMessageAt: at("2026-11-03T00:00:00.000Z"),
   activityRunStatus: null,
   activityRunStartedAt: null,
   pendingRuntimeRequest: null,
@@ -59,7 +59,7 @@ const mergedLink = {
 
 // Rows as the decision log writes them: inputs and settings through JSON.stringify.
 const row = (input: {
-  readonly inputs: ReturnType<typeof thread>;
+  readonly inputs: Record<string, unknown>;
   readonly replyCheck?: unknown;
 }) => ({
   id: 1,
@@ -114,13 +114,30 @@ describe("replayDecision", () => {
         pullRequests: [mergedLink],
         latestRunCompletedAt: at("2026-11-13T14:10:02.000Z"),
         latestUserMessageAt: at("2026-11-13T13:44:42.000Z"),
-        latestUserAuthoredMessageAt: at("2026-11-13T13:44:42.000Z"),
+        latestResumingMessageAt: at("2026-11-13T13:44:42.000Z"),
       }),
       replyCheck: { outcome: "holds", reason: "needs_user" },
       expected: { outcome: "held", rule: "auto_pull_request_merged", holdReason: "needs_user" },
     },
   ])("$name", ({ inputs, replyCheck, expected }) => {
     expect(replayDecision(row({ inputs, replyCheck }))).toEqual(expected);
+  });
+
+  // Decisions logged before the rename stored the user's last message as latestUserAuthoredMessageAt.
+  it("replays a pre-rename decision with the user's message after the merge", () => {
+    const { latestResumingMessageAt: _renamed, ...current } = thread({
+      pullRequests: [mergedLink],
+      latestRunRequestedAt: at("2026-11-13T14:13:50.000Z"),
+      latestRunStartedAt: at("2026-11-13T14:13:50.000Z"),
+      latestRunCompletedAt: at("2026-11-13T14:13:55.000Z"),
+      latestUserMessageAt: at("2026-11-13T14:13:50.000Z"),
+    });
+    const legacy = { ...current, latestUserAuthoredMessageAt: at("2026-11-13T14:13:50.000Z") };
+    expect(replayDecision(row({ inputs: legacy }))).toEqual({
+      outcome: "none",
+      rule: null,
+      holdReason: null,
+    });
   });
 });
 

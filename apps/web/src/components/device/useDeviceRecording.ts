@@ -1,5 +1,6 @@
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { DeviceSummary, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { part, plural, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
@@ -38,6 +39,7 @@ export function useDeviceRecording(options: {
   const { environmentId, device, access, visible } = options;
   const [state, setState] = useState<DeviceRecordingState>({ status: "idle" });
   const active = useRef<ActiveRecording | null>(null);
+  const gt = useGT();
 
   const finish = () => {
     const recording = active.current;
@@ -60,14 +62,16 @@ export function useDeviceRecording(options: {
         ({ steps, frames, video }) =>
           toastManager.add({
             type: "success",
-            title: "Recording added to the composer",
-            description: `${steps} step${steps === 1 ? "" : "s"}, ${frames} frame${frames === 1 ? "" : "s"}${video ? " and a video" : ""}. Edit it, then send.`,
+            title: gt`Recording added to the composer`,
+            description: video
+              ? gt`${plural({ steps }, { one: part`${{ steps }} step`, other: part`${{ steps }} steps` })}, ${plural({ frames }, { one: part`${{ frames }} frame`, other: part`${{ frames }} frames` })} and a video. Edit it, then send.`
+              : gt`${plural({ steps }, { one: part`${{ steps }} step`, other: part`${{ steps }} steps` })}, ${plural({ frames }, { one: part`${{ frames }} frame`, other: part`${{ frames }} frames` })}. Edit it, then send.`,
           }),
         (cause: unknown) =>
           toastManager.add({
             type: "error",
-            title: "Could not add the recording",
-            description: cause instanceof Error ? cause.message : "Try recording again.",
+            title: gt`Could not add the recording`,
+            description: cause instanceof Error ? cause.message : gt`Try recording again.`,
           }),
       )
       .finally(() => setState({ status: "idle" }));
@@ -88,7 +92,8 @@ export function useDeviceRecording(options: {
         .join(" "),
       videoUnavailableReason: videoSource
         ? null
-        : "this browser streams the device as still images, which cannot be recorded",
+        : // oxlint-disable-next-line t3code/no-untranslated-copy -- part of the recording prompt sent to the agent
+          "this browser streams the device as still images, which cannot be recorded",
       unobserve: observeDeviceInput(
         deviceScreenKey(environmentId, device.hostId, device.id),
         recorder.record,

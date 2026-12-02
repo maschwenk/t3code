@@ -18,8 +18,13 @@ on:
     # diff, so the label can be cleared without installing Expo dependencies.
     types: [opened, synchronize, reopened, edited]
 
+permissions:
+  contents: read
+
 concurrency:
-  group: mobile-fingerprint-check-${{ github.event.pull_request.number }}
+  # A title or body edit gets its own group, so it cannot cancel the PR's real
+  # run and leave a cancelled check on the head commit.
+  group: mobile-fingerprint-check-${{ github.event.action == 'edited' && !github.event.changes.base && format('edit-{0}', github.run_id) || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +32,7 @@ jobs:
     name: Native fingerprint diff
     # Blacksmith runners exist only upstream; elsewhere this job queues until GitHub cancels it
     # a day later, and PR watches wait on it.
-    if: github.repository_owner == 'pingdotgg'
+    if: github.repository_owner == 'pingdotgg' && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: blacksmith-8vcpu-ubuntu-2404
     permissions:
       contents: read

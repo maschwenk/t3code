@@ -1,8 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off - Dependency-free host-side installer with no Effect runtime, like setup-worktree.ts.
-/** Build this checkout as "T3 Code (Fork)" (`-fork.<date>.<sha>`: own bundle id, no update feed)
- * and install it into /Applications. macOS only; see "Running your own fork" in development.md.
- *   node scripts/install-fork-desktop.ts [--no-launch] [--skip-build | --build-only]
- *     [--grace <minutes|90s|1h|forever> | --now] [--identity <codesign name>|none] [--allow-no-connect] */
+/** Build this checkout as "T3 Code (Fork)" (own bundle id, no update feed) and install it into
+ * /Applications, saving a restore point first. macOS only; flags in docs/operations/06_fork.md.
+ * `--rollback [<name>]` undoes an install; `--list-restore-points` lists them. */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -23,6 +22,13 @@ import {
   type ResumeOutcome,
   summarizeOutcomes,
 } from "./lib/fork-install-restarts.ts";
+import {
+  createRestorePoint,
+  listRestorePoints,
+  pruneRestorePoints,
+  restoreFromPoint,
+  type RestoreTargets,
+} from "./lib/fork-install-backup.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 
 const PRODUCT_NAME = "T3 Code (Fork)";
@@ -33,6 +39,15 @@ const USERDATA_DIR = NodePath.join(NodeOS.homedir(), ".t3", "userdata");
 const TOOLS_DIR = NodePath.join(NodeOS.homedir(), ".t3", "tools");
 const STATE_DB = NodePath.join(USERDATA_DIR, "statev2.sqlite");
 const SETTINGS_FILE = NodePath.join(USERDATA_DIR, "settings.json");
+const BACKUPS_DIR = NodePath.join(NodeOS.homedir(), ".t3", "backups");
+const RESTORE_TARGETS: RestoreTargets = {
+  userdata: USERDATA_DIR,
+  tools: TOOLS_DIR,
+  electronProfile: NodePath.join(NodeOS.homedir(), "Library/Application Support/t3code-v2"),
+};
+// Each restore point grows toward a full copy as the live data changes, so keep few.
+const RESTORE_POINTS_KEPT = 2;
+const BACKGROUND_ROLLBACK_FLAG = "--background-rollback";
 // How long after the relaunch to wait for the server to continue the turns the quit cut short.
 const RESUME_CHECK_MS = 180_000;
 const BACKGROUND_INSTALL_FLAG = "--background-install";
@@ -58,6 +73,13 @@ if (graceIndex !== -1 && !args[graceIndex + 1]) {
 // continues the ones it cuts short after the relaunch.
 const graceMs = installNow ? 0 : parseGrace(graceIndex === -1 ? undefined : args[graceIndex + 1]);
 const backgroundInstall = args.includes(BACKGROUND_INSTALL_FLAG);
+const saveRestorePoint = !args.includes("--no-restore-point");
+const listOnly = args.includes("--list-restore-points");
+const rollbackIndex = args.indexOf("--rollback");
+const rollback = rollbackIndex !== -1;
+const rollbackName =
+  rollback && !args[rollbackIndex + 1]?.startsWith("--") ? args[rollbackIndex + 1] : undefined;
+const backgroundRollback = args.includes(BACKGROUND_ROLLBACK_FLAG);
 if (skipBuild && buildOnly) {
   throw new Error("--skip-build and --build-only together would do nothing.");
 }
@@ -116,6 +138,7 @@ function resolveSigningIdentity(): string | undefined {
 
 const outputDir = NodePath.join(repoRoot, "release", "fork");
 const installLog = NodePath.join(outputDir, "install.log");
+const rollbackLog = NodePath.join(NodeOS.homedir(), ".t3", "backups", "rollback.log");
 const installerPidFile = NodePath.join(outputDir, "install.pid");
 
 // Agent shells inherit the hosting app's runner environment. Clear it for
@@ -166,14 +189,30 @@ function assertConnectCompiledIn(builtApp: string) {
   );
 }
 
-if (backgroundInstall) {
+if (backgroundInstall || backgroundRollback) {
+  const what = backgroundRollback ? "rollback" : "install";
+  const log = backgroundRollback ? rollbackLog : installLog;
   process.on("uncaughtException", (error) => {
     console.error(error);
-    alert(`${PRODUCT_NAME} install needs attention`, `${error.message}\n\nLog: ${installLog}`);
+    alert(`${PRODUCT_NAME} ${what} needs attention`, `${error.message}\n\nLog: ${log}`);
     process.exit(1);
   });
 } else {
   stopWaitingInstaller();
+}
+
+if (listOnly) {
+  const points = listRestorePoints(BACKUPS_DIR);
+  if (points.length === 0) console.log(`[fork-install] No restore points in ${BACKUPS_DIR}`);
+  for (const point of points) {
+    console.log(`${point.name}  ${point.appVersion ?? "unknown version"}  ${point.path}`);
+  }
+  process.exit(0);
+}
+
+if (rollback) {
+  rollBack();
+  process.exit(0);
 }
 
 if (!skipBuild) {
@@ -563,6 +602,71 @@ function quitRunningApp() {
   throw new Error(`${PRODUCT_NAME} did not quit; leaving the installed app in place.`);
 }
 
+function installedAppVersion(): string | null {
+  const version = capture("defaults", [
+    "read",
+    NodePath.join(INSTALLED_APP, "Contents/Info.plist"),
+    "CFBundleShortVersionString",
+  ]);
+  return version || null;
+}
+
+/**
+ * Puts back the app and data from a restore point. Quitting the app ends every agent shell in
+ * it, so when it is running the rollback moves to a detached process, like an install.
+ */
+function rollBack() {
+  const points = listRestorePoints(BACKUPS_DIR);
+  const point = rollbackName
+    ? points.find((candidate) => candidate.name === rollbackName)
+    : points[0];
+  if (!point) {
+    throw new Error(
+      rollbackName
+        ? `No restore point named ${rollbackName}; see --list-restore-points.`
+        : `No restore points in ${BACKUPS_DIR}.`,
+    );
+  }
+  if (!backgroundRollback && appIsRunning()) {
+    NodeFS.mkdirSync(BACKUPS_DIR, { recursive: true });
+    const forwarded = args.filter((arg) => arg !== "--rollback" && arg !== rollbackName);
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [import.meta.filename, "--rollback", point.name, BACKGROUND_ROLLBACK_FLAG, ...forwarded],
+      {
+        cwd: repoRoot,
+        detached: true,
+        stdio: ["ignore", NodeFS.openSync(rollbackLog, "a"), NodeFS.openSync(rollbackLog, "a")],
+      },
+    );
+    child.unref();
+    console.log(
+      `[fork-install] Rolling back to ${point.name} (${point.appVersion ?? "unknown version"}) ` +
+        `from a background process (pid ${child.pid}); it quits ${PRODUCT_NAME} now. Log: ${rollbackLog}`,
+    );
+    return;
+  }
+  console.log(
+    `[fork-install] Rolling back to ${point.name} (${point.appVersion ?? "unknown version"})`,
+  );
+  if (appIsRunning()) quitRunningApp();
+  stopToolDaemons();
+  const { asidePath } = restoreFromPoint({
+    point,
+    backupsDir: BACKUPS_DIR,
+    targets: RESTORE_TARGETS,
+    appPath: INSTALLED_APP,
+    now: new Date(),
+    platform: "darwin",
+  });
+  console.log(
+    `[fork-install] Restored. The app and data you rolled back from are in ${asidePath}; ` +
+      "delete that folder once you no longer need it.",
+  );
+  if (launch) run("open", ["-a", INSTALLED_APP], { env });
+  notify(`${PRODUCT_NAME} rolled back`, `Back on ${point.appVersion ?? point.name}.`);
+}
+
 function installBuiltApp(builtApp: string) {
   const identity = resolveSigningIdentity();
   if (identity) {
@@ -577,7 +681,25 @@ function installBuiltApp(builtApp: string) {
     if (appIsRunning()) restart = recordRestart();
     quitRunningApp();
     stopToolDaemons();
-    NodeFS.rmSync(INSTALLED_APP, { recursive: true, force: true });
+    if (saveRestorePoint) {
+      const point = createRestorePoint({
+        backupsDir: BACKUPS_DIR,
+        targets: RESTORE_TARGETS,
+        appPath: INSTALLED_APP,
+        appVersion: installedAppVersion(),
+        now: new Date(),
+        platform: "darwin",
+      });
+      console.log(
+        `[fork-install] Saved the old app and your data in ${point.path}. ` +
+          `Undo this install with: vp run fork:install --rollback ${point.name}`,
+      );
+      for (const removed of pruneRestorePoints(BACKUPS_DIR, RESTORE_POINTS_KEPT)) {
+        console.log(`[fork-install] Removed an older restore point: ${removed}`);
+      }
+    } else {
+      NodeFS.rmSync(INSTALLED_APP, { recursive: true, force: true });
+    }
   }
   run("ditto", [builtApp, INSTALLED_APP]);
   console.log(`[fork-install] Installed ${INSTALLED_APP}`);

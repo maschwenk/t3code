@@ -7,6 +7,7 @@ import {
   type ScheduledTaskCardPlacement,
 } from "@t3tools/client-runtime/scheduled-tasks";
 import { useNavigation } from "@react-navigation/native";
+import { useGT, useMessages } from "gt-react-native";
 import { createContext, use, useMemo, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
@@ -79,11 +80,13 @@ function ScheduledTaskCard(props: {
   readonly task: ScheduledTask;
   readonly environmentId: EnvironmentId;
 }) {
+  const gt = useGT();
+  const messages = useMessages();
   const navigation = useNavigation();
   const { presentation } = useEnvironmentPresentation(props.environmentId);
   const nowMs = useNowMinuteMs();
   const timing = scheduledTaskTiming(props.task, nowMs);
-  const status = scheduledTaskStatusText(props.task, formatTime, nowMs);
+  const status = scheduledTaskStatusText(props.task, formatTime, nowMs, messages);
   const open = () => {
     startScheduledTaskEditor({
       environmentId: props.environmentId,
@@ -95,7 +98,7 @@ function ScheduledTaskCard(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Open scheduled task ${props.task.title}`}
+      accessibilityLabel={gt`Open scheduled task ${{ title: props.task.title }}`}
       onPress={open}
       className="mt-2 flex-row items-center gap-3 rounded-[14px] border border-border-subtle px-3 py-2.5 active:opacity-70"
     >
@@ -106,12 +109,13 @@ function ScheduledTaskCard(props: {
         </Text>
         <Text className="text-sm text-foreground-muted" numberOfLines={1}>
           {timing.nextRunAt !== null && props.task.schedule.type !== "once"
-            ? `Next ${formatTime(timing.nextRunAt)} · `
-            : ""}
-          {status}
+            ? gt`Next ${{ time: formatTime(timing.nextRunAt) }} · ${{ status }}`
+            : status}
         </Text>
       </View>
-      <Text className="text-sm font-t3-medium text-foreground-muted">Open</Text>
+      <Text className="text-sm font-t3-medium text-foreground-muted">
+        {gt({ context: "verb, opens a scheduled task" })`Open`}
+      </Text>
     </Pressable>
   );
 }

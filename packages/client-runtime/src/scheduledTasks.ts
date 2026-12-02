@@ -5,6 +5,8 @@ import {
   type ScheduledTaskLifecycle,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { mFallback, msg, part, plural } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
@@ -35,20 +37,41 @@ export function scheduledTaskStatusText(
   task: ScheduledTask,
   formatTime: (iso: string) => string,
   nowMs: number,
+  resolve: M = mFallback,
 ): string {
   const timing = scheduledTaskTiming(task, nowMs);
   // The shared label carries a one-time task's raw ISO time; show it in the reader's format.
   const cadence =
-    task.schedule.type === "once" ? `Once, ${formatTime(task.schedule.runAt)}` : timing.cadence;
-  if (timing.lifecycle === "paused") return `${cadence} · Paused`;
+    task.schedule.type === "once"
+      ? resolve(msg`Once, ${{ time: formatTime(task.schedule.runAt) }}`)
+      : timing.cadence;
+  if (timing.lifecycle === "paused") return resolve(msg`${{ cadence }} · Paused`);
   if (timing.lifecycle === "ended") {
-    return `${cadence} · Ended after ${task.runCount} ${task.runCount === 1 ? "run" : "runs"}`;
+    const count = task.runCount;
+    return resolve(
+      msg`${{ cadence }} · Ended after ${plural(
+        { count },
+        { one: part`${{ count }} run`, other: part`${{ count }} runs` },
+      )}`,
+    );
   }
   const parts = [cadence];
-  if (task.schedule.type === "webhook") parts.push("Listening");
-  if (timing.endsAt !== null) parts.push(`until ${formatTime(timing.endsAt)}`);
+  if (task.schedule.type === "webhook") {
+    parts.push(resolve(msg({ context: "a webhook schedule waiting for events" })`Listening`));
+  }
+  if (timing.endsAt !== null) {
+    parts.push(resolve(msg`until ${{ time: formatTime(timing.endsAt) }}`));
+  }
   if (timing.runsLeft !== null) {
-    parts.push(`${timing.runsLeft} ${timing.runsLeft === 1 ? "run" : "runs"} left`);
+    const count = timing.runsLeft;
+    parts.push(
+      resolve(
+        msg`${plural(
+          { count },
+          { one: part`${{ count }} run left`, other: part`${{ count }} runs left` },
+        )}`,
+      ),
+    );
   }
   return parts.join(" · ");
 }
@@ -90,26 +113,27 @@ export function resolveScheduleEnd(
     readonly maxRuns: string;
   },
   nowMs: number,
+  resolve: M = mFallback,
 ):
   | { readonly endsAt: string | null; readonly maxRuns: number | null }
   | { readonly error: string } {
   const maxRunsText = input.maxRuns.trim();
   const maxRuns = maxRunsText === "" ? null : Number(maxRunsText);
   if (maxRuns !== null && (!Number.isSafeInteger(maxRuns) || maxRuns < 1)) {
-    return { error: "Enter a whole number of runs, or leave it blank." };
+    return { error: resolve(msg("Enter a whole number of runs, or leave it blank.")) };
   }
   if (input.mode === "never") return { endsAt: null, maxRuns };
   if (input.mode === "duration") {
     const hours = Number(input.afterHours);
     if (!Number.isFinite(hours) || hours <= 0) {
-      return { error: "Enter how many hours the schedule should run." };
+      return { error: resolve(msg("Enter how many hours the schedule should run.")) };
     }
     return { endsAt: isoAt(nowMs + Math.round(hours * 3_600_000)), maxRuns };
   }
   if (input.endAt !== null && input.endAtUnchanged) return { endsAt: input.endAt, maxRuns };
   const endMs = input.endAt === null ? Number.NaN : Date.parse(input.endAt);
-  if (Number.isNaN(endMs)) return { error: "Choose when the schedule should end." };
-  if (endMs <= nowMs) return { error: "Choose an end time in the future." };
+  if (Number.isNaN(endMs)) return { error: resolve(msg("Choose when the schedule should end.")) };
+  if (endMs <= nowMs) return { error: resolve(msg("Choose an end time in the future.")) };
   return { endsAt: isoAt(endMs), maxRuns };
 }
 

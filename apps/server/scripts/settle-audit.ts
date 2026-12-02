@@ -71,6 +71,11 @@ const NESTED_DATES: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   ["pendingRuntimeRequest", ["createdAt"]],
 ];
 
+// Decisions logged before the candidate field was renamed carry the old name.
+const RENAMED_FIELDS: ReadonlyArray<readonly [legacy: string, current: string]> = [
+  ["latestUserAuthoredMessageAt", "latestResumingMessageAt"],
+];
+
 const revive = (value: unknown) =>
   typeof value === "string" && !Number.isNaN(Date.parse(value))
     ? DateTime.makeUnsafe(value)
@@ -87,6 +92,11 @@ function reviveSettlementInputs(inputs: {
   const thread: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(inputs.thread)) {
     thread[key] = /(At|Until)$/.test(key) ? revive(value) : value;
+  }
+  for (const [legacy, current] of RENAMED_FIELDS) {
+    if (!(legacy in thread)) continue;
+    if (!(current in thread)) thread[current] = thread[legacy];
+    delete thread[legacy];
   }
   for (const [key, fields] of NESTED_DATES) {
     const nested = thread[key];

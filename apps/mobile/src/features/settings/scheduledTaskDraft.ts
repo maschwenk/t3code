@@ -29,6 +29,7 @@ import {
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
 } from "../../lib/modelOptions";
+import type { MessageResolver } from "../../i18n/messages";
 
 export function scheduledTaskDefaultModel(
   config: ServerConfig | null,
@@ -233,7 +234,11 @@ export function scheduleEndDraftForTask(
 }
 
 /** The end time and run limit an edit saves, or why it cannot. */
-export function scheduleEndFromDraft(end: ScheduleEndDraft, nowMs: number) {
+export function scheduleEndFromDraft(
+  end: ScheduleEndDraft,
+  nowMs: number,
+  resolve?: MessageResolver,
+) {
   return resolveScheduleEnd(
     {
       mode: end.mode,
@@ -243,6 +248,7 @@ export function scheduleEndFromDraft(end: ScheduleEndDraft, nowMs: number) {
       maxRuns: end.maxRuns,
     },
     nowMs,
+    resolve,
   );
 }
 
@@ -336,7 +342,7 @@ export function changeDraftProject(
   projectId: ProjectId,
 ): ScheduledTaskDraft {
   if (projectId === draft.projectId) return draft;
-  return { ...unbindDraftFromThread(draft), projectId };
+  return { ...unbindDraftFromThread(draft), projectId, baseRef: "", checkoutPath: "" };
 }
 
 export function createDraft(
@@ -355,7 +361,7 @@ export function createDraft(
     end: DEFAULT_SCHEDULE_END,
     threadMode: "new_thread",
     workspace: "worktree",
-    baseRef: "main",
+    baseRef: "",
     checkoutPath: "",
     enabled: true,
     startFromOrigin: true,
@@ -376,7 +382,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     end: scheduleEndDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
     workspace: task.workspaceStrategy.type,
-    baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "main",
+    baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "",
     checkoutPath:
       task.workspaceStrategy.type === "existing_worktree"
         ? task.workspaceStrategy.worktreePath
