@@ -357,6 +357,28 @@ connects to T3 as a browser only with a Developer ID signature, after adding the
 1Password Settings → Browser → Add Browser; its extension then unlocks with the app instead of
 locking on every restart.
 
+#### Restore points and rollback
+
+Before it replaces the app, the installer saves a restore point in `~/.t3/backups`: the old app,
+plus copies of `~/.t3/userdata` (database, settings, secrets), `~/.t3/tools` (managed agent
+runtimes) and the Electron profile (`~/Library/Application Support/t3code-v2`). The copies are
+APFS clones, so they take seconds and use disk space only as the live files change afterwards.
+A newer build can migrate the database in ways an older build can't read, which is why the data
+is saved along with the app. The two newest restore points are kept; `--no-restore-point` skips
+saving one.
+
+```sh
+vp run fork:install --list-restore-points
+vp run fork:rollback                      # newest restore point
+vp run fork:rollback fork-install-<time>  # a specific one
+```
+
+A rollback quits the app (from a detached process when the app is running, logging to
+`~/.t3/backups/rollback.log`), moves the current app and data to `~/.t3/backups/rolled-back-<time>`
+so the rollback can itself be undone, puts the restore point's copies back, and relaunches.
+Anything done in T3 between the install and the rollback stays in that `rolled-back-` folder,
+not in the restored app. Delete it once you no longer need it.
+
 ### Prepared server bytecode
 
 Native macOS and Windows desktop artifact builds, and native Linux x64 and ARM64 builds, generate server

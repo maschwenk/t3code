@@ -12,6 +12,7 @@
     "dev:marketing": "vp run --filter @t3tools/marketing dev",
     "fork:install": "node scripts/install-fork-desktop.ts",
     "fork:migrate": "node scripts/migrate-fork-userdata.ts",
+    "fork:rollback": "node scripts/install-fork-desktop.ts --rollback",
     "dev:desktop": "node scripts/dev-runner.ts dev:desktop",
     "migrate-dev-db": "node apps/server/scripts/migrate-dev-db.ts",
     "start": "vp run --filter t3 start",
