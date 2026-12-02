@@ -52,6 +52,6 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-- T3 Code does not read your Google account's Antigravity allowances; **Usage** shows tokens and cost from Antigravity's local history.
+- For Google sign-ins, **Usage → Limits** shows the Gemini and shared Claude/GPT five-hour and weekly allowances. T3 Code asks a running Antigravity session for them, never Google's quota APIs, so they appear once a session runs and keep the last reading after a session ends. **Usage** shows tokens and cost from Antigravity's local history.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).
