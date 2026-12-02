@@ -345,6 +345,7 @@ const BUTTON_STEPS: Readonly<Record<DeviceHardwareButton, string>> = {
   power: "Pressed the power button",
 };
 
+/* oxlint-disable t3code/no-untranslated-copy -- recorded steps are prompt text sent to the agent */
 function describeDeviceStep(step: Pick<DeviceRecordingStep, "action" | "target">): string {
   const { action, target } = step;
   switch (action.kind) {
@@ -374,6 +375,7 @@ function describeDeviceStep(step: Pick<DeviceRecordingStep, "action" | "target">
       return action.description;
   }
 }
+/* oxlint-enable t3code/no-untranslated-copy */
 
 export function formatRecordingDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -406,6 +408,7 @@ export function formatDeviceRecordingPrompt(input: {
   return lines.join("\n");
 }
 
+/* oxlint-disable t3code/no-untranslated-copy -- recorded steps are prompt text sent to the agent */
 /** Phrases a Device panel host action as a recorded step. */
 export function describeDeviceAction(action: DeviceActionBody): string {
   switch (action.type) {
@@ -443,3 +446,4 @@ export function describeDeviceAction(action: DeviceActionBody): string {
       return `Sent a push notification to ${action.appId}`;
   }
 }
+/* oxlint-enable t3code/no-untranslated-copy */

@@ -5,6 +5,7 @@
  * @module BrowserExtensionsSettings
  */
 import type { PreviewExtension, PreviewExtensionCandidateProfile } from "@t3tools/contracts";
+import { T, useGT } from "gt-react";
 import { MoreVertical, Plus as PlusIcon, Puzzle } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 
@@ -53,23 +54,26 @@ export function BrowserExtensionsSetting({ disabled }: { readonly disabled: bool
   // Remounts the import dialog on each open, so it starts with a fresh scan.
   const [importSession, setImportSession] = useState(0);
   const unavailable = disabled || bridge === null;
+  const gt = useGT();
 
   const setEnabled = (extension: PreviewExtension, enabled: boolean) => {
     bridge?.setEnabled(extension.id, enabled).catch((error: unknown) => {
       toastManager.add({
         type: "error",
-        title: `Could not turn ${enabled ? "on" : "off"} ${extension.name}`,
+        title: enabled
+          ? gt`Could not turn on ${{ name: extension.name }}`
+          : gt`Could not turn off ${{ name: extension.name }}`,
         description: extensionErrorMessage(error),
       });
     });
   };
   const remove = (extension: PreviewExtension) => {
     bridge?.remove(extension.id).then(
-      () => toastManager.add({ type: "success", title: `Removed ${extension.name}` }),
+      () => toastManager.add({ type: "success", title: gt`Removed ${{ name: extension.name }}` }),
       (error: unknown) =>
         toastManager.add({
           type: "error",
-          title: `Could not remove ${extension.name}`,
+          title: gt`Could not remove ${{ name: extension.name }}`,
           description: extensionErrorMessage(error),
         }),
     );
@@ -78,13 +82,13 @@ export function BrowserExtensionsSetting({ disabled }: { readonly disabled: bool
   return (
     <SettingsRow
       id="browser-extensions"
-      title="Extensions"
-      description="Chrome extensions such as 1Password run in every profile except Incognito. Each profile keeps its own sign-ins."
+      title={gt`Extensions`}
+      description={gt`Chrome extensions such as 1Password run in every profile except Incognito. Each profile keeps its own sign-ins.`}
       control={
         <Menu>
           <MenuTrigger render={<Button size="sm" variant="outline" disabled={unavailable} />}>
             <PlusIcon />
-            Add extension
+            <T>Add extension</T>
           </MenuTrigger>
           <MenuPopup align="end">
             <MenuItem
@@ -93,9 +97,11 @@ export function BrowserExtensionsSetting({ disabled }: { readonly disabled: bool
                 setDialog("browser");
               }}
             >
-              From a browser on this computer…
+              <T>From a browser on this computer…</T>
             </MenuItem>
-            <MenuItem onClick={() => setDialog("webStore")}>From the Chrome Web Store…</MenuItem>
+            <MenuItem onClick={() => setDialog("webStore")}>
+              <T>From the Chrome Web Store…</T>
+            </MenuItem>
           </MenuPopup>
         </Menu>
       }
@@ -129,7 +135,11 @@ export function BrowserExtensionsSetting({ disabled }: { readonly disabled: bool
                 size="sm"
                 checked={extension.enabled}
                 disabled={unavailable}
-                aria-label={`Turn ${extension.name} ${extension.enabled ? "off" : "on"}`}
+                aria-label={
+                  extension.enabled
+                    ? gt`Turn ${{ name: extension.name }} off`
+                    : gt`Turn ${{ name: extension.name }} on`
+                }
                 onCheckedChange={(checked) => setEnabled(extension, checked)}
               />
               <Menu>
@@ -139,7 +149,7 @@ export function BrowserExtensionsSetting({ disabled }: { readonly disabled: bool
                       size="icon-xs"
                       variant="ghost-muted"
                       disabled={unavailable}
-                      aria-label={`${extension.name} options`}
+                      aria-label={gt`${{ name: extension.name }} options`}
                     />
                   }
                 >
@@ -147,7 +157,7 @@ export function BrowserExtensionsSetting({ disabled }: { readonly disabled: bool
                 </MenuTrigger>
                 <MenuPopup align="end">
                   <MenuItem variant="destructive" onClick={() => remove(extension)}>
-                    Remove
+                    <T>Remove</T>
                   </MenuItem>
                 </MenuPopup>
               </Menu>
@@ -181,6 +191,7 @@ function ImportFromBrowserDialog({
   );
   const [adding, setAdding] = useState<string | null>(null);
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
+  const gt = useGT();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads other browsers' extensions from the desktop bridge while the dialog is open
   useEffect(() => {
@@ -212,12 +223,12 @@ function ImportFromBrowserDialog({
       .then(
         () => {
           setAdded((previous) => new Set(previous).add(extensionId));
-          toastManager.add({ type: "success", title: `Added ${name}` });
+          toastManager.add({ type: "success", title: gt`Added ${{ name }}` });
         },
         (error: unknown) =>
           toastManager.add({
             type: "error",
-            title: `Could not add ${name}`,
+            title: gt`Could not add ${{ name }}`,
             description: extensionErrorMessage(error),
           }),
       )
@@ -228,18 +239,24 @@ function ImportFromBrowserDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Add from a browser</DialogTitle>
+          <DialogTitle>
+            <T>Add from a browser</T>
+          </DialogTitle>
           <DialogDescription>
-            Copies an extension you already use in Chrome or another Chromium browser. Sign in to it
-            again inside T3 Code.
+            <T>
+              Copies an extension you already use in Chrome or another Chromium browser. Sign in to
+              it again inside T3 Code.
+            </T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="max-h-[60vh] overflow-y-auto">
           {profiles === null ? (
-            <p className="text-sm text-muted-foreground">Looking for browsers…</p>
+            <p className="text-sm text-muted-foreground">
+              <T>Looking for browsers…</T>
+            </p>
           ) : profiles.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No extensions found in Chrome, Edge, Brave, Arc or other Chromium browsers.
+              <T>No extensions found in Chrome, Edge, Brave, Arc or other Chromium browsers.</T>
             </p>
           ) : (
             <div className="grid gap-4">
@@ -277,7 +294,11 @@ function ImportFromBrowserDialog({
                             disabled={isAdded || adding !== null}
                             onClick={() => add(profile, extension.id, extension.name)}
                           >
-                            {isAdded ? "Added" : adding === key ? "Adding…" : "Add"}
+                            {isAdded
+                              ? gt({ context: "extension state, already installed" })`Added`
+                              : adding === key
+                                ? gt`Adding…`
+                                : gt({ context: "verb, installs an extension" })`Add`}
                           </Button>
                         </div>
                       );
@@ -290,7 +311,7 @@ function ImportFromBrowserDialog({
         </DialogPanel>
         <DialogFooter variant="bare">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Done
+            <T>Done</T>
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -309,6 +330,7 @@ function WebStoreDialog({
   const [reference, setReference] = useState("");
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const gt = useGT();
 
   const close = (next: boolean) => {
     if (!next) {
@@ -326,7 +348,7 @@ function WebStoreDialog({
       .installFromWebStore(reference.trim())
       .then(
         (extension) => {
-          toastManager.add({ type: "success", title: `Added ${extension.name}` });
+          toastManager.add({ type: "success", title: gt`Added ${{ name: extension.name }}` });
           close(false);
         },
         (failure: unknown) => setError(extensionErrorMessage(failure)),
@@ -338,15 +360,21 @@ function WebStoreDialog({
     <Dialog open={open} onOpenChange={close}>
       <DialogPopup className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Add from the Chrome Web Store</DialogTitle>
+          <DialogTitle>
+            <T>Add from the Chrome Web Store</T>
+          </DialogTitle>
           <DialogDescription>
-            Paste the extension&rsquo;s Chrome Web Store link. Most extensions work; ones that rely
-            on Chrome-only features may not.
+            <T>
+              Paste the extension&rsquo;s Chrome Web Store link. Most extensions work; ones that
+              rely on Chrome-only features may not.
+            </T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <form className="grid gap-1.5" onSubmit={install}>
-            <Label htmlFor="extension-web-store-link">Link or extension id</Label>
+            <Label htmlFor="extension-web-store-link">
+              <T>Link or extension id</T>
+            </Label>
             <Input
               id="extension-web-store-link"
               placeholder="https://chromewebstore.google.com/detail/…"
@@ -359,10 +387,10 @@ function WebStoreDialog({
         </DialogPanel>
         <DialogFooter variant="bare">
           <Button variant="outline" onClick={() => close(false)}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button onClick={() => install()} disabled={reference.trim() === "" || installing}>
-            {installing ? "Adding…" : "Add extension"}
+            {installing ? gt`Adding…` : gt`Add extension`}
           </Button>
         </DialogFooter>
       </DialogPopup>

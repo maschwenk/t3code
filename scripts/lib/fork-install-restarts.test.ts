@@ -4,6 +4,7 @@ import * as NodeSqlite from "node:sqlite";
 import {
   classifyAppBinaryProcess,
   DEFAULT_GRACE_MS,
+  isInstalledServerRunning,
   parseGrace,
   readRestartThreads,
   readResumeOutcome,
@@ -300,5 +301,32 @@ describe("resume outcomes", () => {
       ),
       "1 resumed, 1 failed to resume, 2 not resumed (snoozed, server declined), 1 finished before the quit",
     );
+  });
+});
+
+describe("isInstalledServerRunning", () => {
+  const record = (pid: number, serverVersion: string) => JSON.stringify({ pid, serverVersion });
+  const alive = new Set([4242]);
+  const isAlive = (pid: number) => alive.has(pid);
+
+  it("waits out the previous build's record, even while its pid is still alive", () => {
+    assert.isFalse(
+      isInstalledServerRunning(record(4242, "0.1.10-fork.a"), "0.1.13-fork.b", isAlive),
+    );
+  });
+
+  it("does not count a record for the new version whose server has exited", () => {
+    assert.isFalse(isInstalledServerRunning(record(7, "0.1.13-fork.b"), "0.1.13-fork.b", isAlive));
+  });
+
+  it("is ready once a live server of the new version owns the home", () => {
+    assert.isTrue(
+      isInstalledServerRunning(record(4242, "0.1.13-fork.b"), "0.1.13-fork.b", isAlive),
+    );
+  });
+
+  it("treats a missing or half-written record as not started", () => {
+    assert.isFalse(isInstalledServerRunning(null, "0.1.13-fork.b", isAlive));
+    assert.isFalse(isInstalledServerRunning('{"pid": 42', "0.1.13-fork.b", isAlive));
   });
 });

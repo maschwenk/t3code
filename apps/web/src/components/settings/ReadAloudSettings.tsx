@@ -3,6 +3,7 @@ import {
   configuredSecretSources,
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
+import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
 import {
   AuthSettingsWriteScope,
@@ -13,8 +14,8 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { T, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
-import { isSecretsFeatureEnabled } from "../../env";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
@@ -33,7 +34,7 @@ import { Label } from "../ui/label";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceSelect } from "./SecretSourceInput";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
 
@@ -42,12 +43,14 @@ export function ReadAloudSettings() {
   const speaking = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.voiceSynthesis,
   );
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
   return (
-    <SettingsSection id="voice-read-aloud" title="Read aloud">
+    <SettingsSection id="voice-read-aloud" title={gt`Read aloud`}>
       {speaking.length === 0 ? (
         <SettingsRow
           {...searchableSetting("read-aloud-voice")}
-          description="Connect an environment on macOS, Windows x64, or Linux to hear replies on your phone."
+          description={gt`Connect an environment on macOS, Windows x64, or Linux to hear replies on your phone.`}
         />
       ) : (
         speaking.map((environment, index) => (
@@ -76,22 +79,31 @@ function ReadAloudVoiceRow({
   const canManage = useEnvironmentScope(environment.environmentId, AuthSettingsWriteScope);
   const prepared = Option.getOrNull(usePreparedConnection(environment.environmentId));
   const saved = Boolean(environment.serverConfig?.settings?.cloudSpeechCredentials?.elevenlabs);
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
   return (
     <>
       <SettingsRow
         {...(searchable ? searchableSetting("read-aloud-voice") : { fork: true })}
-        title={named ? `Read-aloud voice on ${environment.label}` : "Read-aloud voice"}
+        title={
+          named
+            ? gt`Read-aloud voice on ${{ environment: environment.label }}`
+            : gt`Read-aloud voice`
+        }
         description={
           saved
-            ? `Replies you play on your phone are spoken by ElevenLabs. ${environment.label} sends their text to ElevenLabs with your key.`
-            : `Replies you play on your phone are spoken by Kokoro on ${environment.label}. Add an ElevenLabs API key for a more natural voice.`
+            ? gt`Replies you play on your phone are spoken by ElevenLabs. ${{ environment: environment.label }} sends their text to ElevenLabs with your key.`
+            : gt`Replies you play on your phone are spoken by Kokoro on ${{ environment: environment.label }}. Add an ElevenLabs API key for a more natural voice.`
         }
         control={
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">{saved ? "ElevenLabs" : "Kokoro"}</span>
+            <span className="text-xs text-muted-foreground">
+              {/* oxlint-disable-next-line t3code/no-untranslated-copy -- speech engine product names */}
+              {saved ? "ElevenLabs" : "Kokoro"}
+            </span>
             {canManage && prepared && (
               <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-                {saved ? "Manage key" : "Add key"}
+                {saved ? gt`Manage key` : gt`Add key`}
               </Button>
             )}
           </div>
@@ -121,10 +133,13 @@ function ElevenLabsKeyDialog({
   close: () => void;
 }) {
   const formId = useId();
+  const gt = useGT();
+  const messages = useMessages();
   const existing = environment.serverConfig?.settings?.cloudSpeechCredentials?.elevenlabs;
   const sources =
-    isSecretsFeatureEnabled && environment.serverConfig?.secretReferences
-      ? configuredSecretSources(environment.serverConfig.settings?.secretProviders ?? {})
+    hasFeatureFlag(environment.serverConfig, "secretProviders") &&
+    environment.serverConfig?.secretReferences
+      ? configuredSecretSources(environment.serverConfig.settings?.secretProviders ?? {}, messages)
       : [];
   const reference =
     isSecretReference(existing) && sources.some((s) => s.id === existing.provider)
@@ -151,7 +166,7 @@ function ElevenLabsKeyDialog({
       await runEnvironmentSpeech(setCloudSpeechKey(prepared, "elevenlabs", value));
       close();
     } catch {
-      setError("Couldn’t save this change. Check your connection and try again.");
+      setError(gt`Couldn’t save this change. Check your connection and try again.`);
       setBusy(false);
     }
   };
@@ -167,15 +182,15 @@ function ElevenLabsKeyDialog({
         <DialogHeader>
           <DialogTitle>
             {remove
-              ? "Remove the ElevenLabs key?"
+              ? gt`Remove the ElevenLabs key?`
               : saved
-                ? "Manage ElevenLabs key"
-                : "Read aloud with ElevenLabs?"}
+                ? gt`Manage ElevenLabs key`
+                : gt`Read aloud with ElevenLabs?`}
           </DialogTitle>
           <DialogDescription>
             {remove
-              ? `Replies played from ${environment.label} go back to Kokoro on that computer.`
-              : `When you play a reply, ${environment.label} sends its text to ElevenLabs. Anyone who can use ${environment.label} can bill this key.`}
+              ? gt`Replies played from ${{ environment: environment.label }} go back to Kokoro on that computer.`
+              : gt`When you play a reply, ${{ environment: environment.label }} sends its text to ElevenLabs. Anyone who can use ${{ environment: environment.label }} can bill this key.`}
           </DialogDescription>
         </DialogHeader>
         {!remove && (
@@ -188,13 +203,15 @@ function ElevenLabsKeyDialog({
                 if (credential !== undefined) void save(credential);
               }}
             >
-              <Label htmlFor="read-aloud-key">API key</Label>
+              <Label htmlFor="read-aloud-key">
+                <T>API key</T>
+              </Label>
               <div className="flex min-w-0 items-start gap-2">
                 {sources.length > 0 && (
                   <SecretSourceSelect
                     value={sourceId}
                     sources={sources}
-                    label="ElevenLabs API key"
+                    label={gt`ElevenLabs API key`}
                     disabled={busy}
                     onValueChange={(next) => {
                       setSourceId(next);
@@ -209,7 +226,7 @@ function ElevenLabsKeyDialog({
                       key={sourceId}
                       id="read-aloud-key"
                       name="reference"
-                      aria-label="ElevenLabs API key reference"
+                      aria-label={gt`ElevenLabs API key reference`}
                       autoFocus
                       placeholder={source?.referencePlaceholder}
                       value={draft}
@@ -222,9 +239,9 @@ function ElevenLabsKeyDialog({
                     <SecretInput
                       id="read-aloud-key"
                       name="key"
-                      aria-label="ElevenLabs API key"
+                      aria-label={gt`ElevenLabs API key`}
                       autoFocus
-                      placeholder="Enter API key"
+                      placeholder={gt`Enter API key`}
                       value={draft}
                       configured={saved && !isSecretReference(existing)}
                       disabled={busy}
@@ -237,8 +254,8 @@ function ElevenLabsKeyDialog({
               <p className="text-sm text-muted-foreground">
                 {draft.trim() && !credential
                   ? (source?.invalidReferenceMessage ??
-                    "Enter an API key, not a URL or secret reference.")
-                  : "The key needs Text to Speech access."}
+                    gt`Enter an API key, not a URL or secret reference.`)
+                  : gt`The key needs Text to Speech access.`}
               </p>
             </form>
           </DialogPanel>
@@ -258,12 +275,12 @@ function ElevenLabsKeyDialog({
                 disabled={busy}
                 onClick={() => setRemove(true)}
               >
-                Remove key…
+                <T>Remove key…</T>
               </Button>
             </div>
           )}
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={close}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           {remove ? (
             <Button
@@ -273,11 +290,11 @@ function ElevenLabsKeyDialog({
               disabled={busy}
               onClick={() => void save(null)}
             >
-              Remove key
+              <T>Remove key</T>
             </Button>
           ) : (
             <Button type="submit" form={formId} size="sm" disabled={busy || !credential}>
-              {saved ? "Save key" : "Save and use ElevenLabs"}
+              {saved ? gt`Save key` : gt`Save and use ElevenLabs`}
             </Button>
           )}
         </DialogFooter>

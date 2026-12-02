@@ -6,9 +6,11 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import * as Exit from "effect/Exit";
+import { msg } from "gt-react-native";
 import type { LiveActivity } from "expo-widgets";
 import { AppState } from "react-native";
 
+import { m } from "../../i18n/messages";
 import { loadOrCreateAgentAwarenessDeviceId, loadPreferences } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
 import type { AgentActivityProps } from "../../widgets/AgentActivity";
@@ -210,7 +212,7 @@ export function armDirectPushLiveActivity(input: {
       const nowIso = new Date().toISOString();
       startCard({
         title: "T3 Code",
-        subtitle: "Agent work in progress",
+        subtitle: m(msg("Agent work in progress")),
         activeCount: 1,
         updatedAt: nowIso,
         activities: [
@@ -221,7 +223,7 @@ export function armDirectPushLiveActivity(input: {
             threadTitle: input.threadTitle,
             modelTitle: "",
             phase: "starting",
-            status: "Connecting",
+            status: m(msg({ context: "agent status" })`Connecting`),
             updatedAt: nowIso,
             deepLink: "/",
           },

@@ -1,5 +1,8 @@
 // CDP input follows shared window focus; send directly to unfocused guests to avoid typing into the app.
 
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
 const FOCUS_ROUTED_INPUT = new Set([
   "Input.insertText",
   "Input.dispatchKeyEvent",
@@ -17,8 +20,24 @@ const FOCUSED_DOCUMENT = `(() => {
   }
 })()`;
 
+/** The cross-site frame element holding the document's focus, past same-site frames; null if none does. */
+const FOCUSED_CROSS_SITE_FRAME = `(() => {
+  let doc = document;
+  for (;;) {
+    const active = doc.activeElement;
+    if (active?.tagName !== "IFRAME" && active?.tagName !== "FRAME") return null;
+    if (!active.contentDocument) return active;
+    doc = active.contentDocument;
+  }
+})()`;
+
 /** Electron runs editing commands only for CDP keys; exclude clipboard commands to preserve the user's clipboard. */
 const EDITING_COMMANDS = new Set(["selectAll", "undo", "redo"]);
+
+const editingCommands = (params: Record<string, unknown>) =>
+  Array.isArray(params["commands"])
+    ? params["commands"].filter((command) => EDITING_COMMANDS.has(command))
+    : undefined;
 
 const CROSS_SITE_FOCUS_MESSAGE =
   "The page's focus is inside a cross-site frame, which takes typed input only while the preview has focus. Click the field first.";
@@ -98,15 +117,10 @@ const HOST_FOCUS = "globalThis.__t3PreviewFocus";
 /** A CDP pointer press focuses the guest's native view even with focus emulation enabled. */
 const sendPointerPress = async (
   webContents: Electron.WebContents,
-  debuggee: Electron.Debugger,
-  method: string,
-  params: Record<string, unknown>,
-  sessionId: string | undefined,
+  dispatch: () => Promise<unknown>,
 ) => {
   const host = webContents.hostWebContents;
-  if (!host || host.isDestroyed() || webContents.focusedFrame) {
-    return debuggee.sendCommand(method, params, sessionId);
-  }
+  if (!host || host.isDestroyed() || webContents.focusedFrame) return dispatch();
   // Focus in a webview with a press in flight came from that press, so keep the earlier save.
   await host.executeJavaScript(`(() => {
     const state = (${HOST_FOCUS} ??= { saved: null, presses: [] });
@@ -121,7 +135,7 @@ const sendPointerPress = async (
     state.presses.push(${webContents.id});
   })()`);
   try {
-    return await debuggee.sendCommand(method, params, sessionId);
+    return await dispatch();
   } finally {
     if (!host.isDestroyed()) {
       // Membership check: a host reload starts a new state without this press.
@@ -141,72 +155,107 @@ const sendPointerPress = async (
   }
 };
 
-/**
- * The child sessions Chromium attached for the page's out-of-process frames, such as
- * cross-site and extension iframes, keyed by frame id.
- */
-export type FrameSessions = ReadonlyMap<string, string>;
+/** Calls `listener` once the frame session detaches, at once if it already has; returns a stop. */
+export type FrameDetachWatch = (sessionId: string, listener: () => void) => () => void;
 
-const NO_FRAME_SESSIONS: FrameSessions = new Map();
-const INPUT_WORLD = "t3-preview-input";
-const MAX_FRAME_DEPTH = 8;
-let lookupSequence = 0;
-
-// Called on a window, document, or shadow root, so one lookup also works inside closed roots.
-const ELEMENT_AT = "function (x, y) { return (this.document ?? this).elementFromPoint(x, y); }";
-const ACTIVE_ELEMENT = "function () { return (this.document ?? this).activeElement; }";
-const CONTENT_ORIGIN = `function () {
-  const box = this.getBoundingClientRect();
-  const style = getComputedStyle(this);
-  return [
-    box.left + this.clientLeft + parseFloat(style.paddingLeft),
-    box.top + this.clientTop + parseFloat(style.paddingTop),
-  ];
-}`;
-
-interface RemoteObject {
-  readonly objectId?: string;
-  readonly value?: unknown;
+interface FrameRoute {
+  readonly params: Record<string, unknown>;
+  readonly sessionId: string;
+  readonly onDetach: FrameDetachWatch;
 }
 
+/** Moves a page point into the cross-site frame under it, if one has a session; null when none does. */
+export type PointerRoute = (params: Record<string, unknown>) => Promise<FrameRoute | null>;
+
+const FRAME_GONE_MESSAGE =
+  "The frame went away before it took this input. Check the page before retrying.";
+
+const MAX_FRAME_DEPTH = 8;
+const ROUTE_DEADLINE = "1 second";
+
 /**
- * The out-of-process frame a lookup lands on in one frame's document, with the
- * top-left of that frame's viewport. Runs in an isolated world so page script
- * can't redirect agent input into another frame, and descends through shadow
- * roots, closed ones too: 1Password keeps its menu frame in one.
+ * Chromium picks a pointer event's frame by hit-testing what the window composites, so on a
+ * guest the window does not show, input over a cross-site frame lands on the page instead.
+ * That frame's own session takes the event at frame-local coordinates.
  */
-const ownedFrameAt = async (
-  debuggee: Electron.Debugger,
-  sessionId: string | undefined,
-  lookup: string,
-  args: ReadonlyArray<number>,
-) => {
+export const routeMouseToFrame =
+  (
+    debuggee: Electron.Debugger,
+    frameSessions: ReadonlyMap<string, string>,
+    onDetach: FrameDetachWatch,
+  ): PointerRoute =>
+  async (params) => {
+    // A wheel over a frame that cannot scroll would no longer reach the page behind it.
+    if (params["type"] === "mouseWheel" || frameSessions.size === 0) return null;
+    // Chromium never answers a lookup on a frame that detaches mid-navigation; the page takes it.
+    const routed = await Effect.runPromise(
+      Effect.promise(() => locateFrame(debuggee, frameSessions, params)).pipe(
+        Effect.timeoutOption(ROUTE_DEADLINE),
+        Effect.map(Option.getOrNull),
+      ),
+    );
+    if (!routed || ![...frameSessions.values()].includes(routed.sessionId)) return null;
+    return { ...routed, onDetach };
+  };
+
+/** Finds the cross-site frame holding an unfocused guest's focus, if it has a session; null when none does. */
+export type KeyRoute = (params: Record<string, unknown>) => Promise<FrameRoute | null>;
+
+/**
+ * Direct input cannot reach a cross-site frame, and the page session's CDP keys follow window
+ * focus into the app. The focused frame's own session delivers them to that frame.
+ */
+export const routeKeysToFrame =
+  (
+    debuggee: Electron.Debugger,
+    frameSessions: ReadonlyMap<string, string>,
+    onDetach: FrameDetachWatch,
+  ): KeyRoute =>
+  async (params) => {
+    if (frameSessions.size === 0) return null;
+    const sessionId = await Effect.runPromise(
+      Effect.promise(() => locateFocusedFrame(debuggee, frameSessions)).pipe(
+        Effect.timeoutOption(ROUTE_DEADLINE),
+        Effect.map(Option.getOrNull),
+      ),
+    );
+    if (!sessionId) return null;
+    const commands = editingCommands(params);
+    return { params: commands ? { ...params, commands } : params, sessionId, onDetach };
+  };
+
+const SHADOW_FOCUS_WORLD = "t3-preview-input";
+let shadowFocusLookups = 0;
+
+// Called on a window or a shadow root, so one lookup also works inside closed roots.
+const ACTIVE_ELEMENT = "function () { return (this.document ?? this).activeElement; }";
+
+/**
+ * The id of the frame holding focus inside one of the page's shadow roots, closed ones too, which
+ * page script cannot see into: 1Password keeps its inline menu's frame in one. Runs in an
+ * isolated world so page script can't steer agent keys into another frame.
+ */
+const focusedFrameInShadowRoot = async (debuggee: Electron.Debugger): Promise<string | null> => {
   const send = (method: string, params: Record<string, unknown>) =>
-    debuggee.sendCommand(method, params, sessionId);
+    debuggee.sendCommand(method, params);
   const { frameTree } = (await send("Page.getFrameTree", {})) as {
     readonly frameTree: { readonly frame: { readonly id: string } };
   };
   const { executionContextId } = (await send("Page.createIsolatedWorld", {
     frameId: frameTree.frame.id,
-    worldName: INPUT_WORLD,
+    worldName: SHADOW_FOCUS_WORLD,
   })) as { readonly executionContextId: number };
-  const objectGroup = `${INPUT_WORLD}-${++lookupSequence}`;
-  const call = async (
-    on: Record<string, unknown>,
-    functionDeclaration: string,
-    returnByValue = false,
-  ) =>
+  const objectGroup = `${SHADOW_FOCUS_WORLD}-${++shadowFocusLookups}`;
+  const activeElement = async (on: Record<string, unknown>) =>
     (
       (await send("Runtime.callFunctionOn", {
         ...on,
-        functionDeclaration,
-        arguments: args.map((value) => ({ value })),
+        functionDeclaration: ACTIVE_ELEMENT,
         objectGroup,
-        returnByValue,
-      })) as { readonly result: RemoteObject }
+      })) as { readonly result: { readonly objectId?: string } }
     ).result;
   try {
-    let found = await call({ executionContextId }, lookup);
+    let found = await activeElement({ executionContextId });
     let previous: number | undefined;
     while (found.objectId !== undefined) {
       const { node } = (await send("DOM.describeNode", {
@@ -221,20 +270,17 @@ const ownedFrameAt = async (
         };
       };
       if (node.frameId !== undefined && (node.nodeName === "IFRAME" || node.nodeName === "FRAME")) {
-        const origin = await call({ objectId: found.objectId }, CONTENT_ORIGIN, true);
-        const [x, y] = origin.value as readonly [number, number];
-        return { frameId: node.frameId, x, y };
+        return node.frameId;
       }
       const root = node.shadowRoots?.[0];
-      // A shadow root's lookup lands back on its host when nothing inside it matches.
       if (root === undefined || node.backendNodeId === previous) return null;
       previous = node.backendNodeId;
       const { object } = (await send("DOM.resolveNode", {
         backendNodeId: root.backendNodeId,
         executionContextId,
         objectGroup,
-      })) as { readonly object: RemoteObject };
-      found = await call({ objectId: object.objectId }, lookup);
+      })) as { readonly object: { readonly objectId?: string } };
+      found = await activeElement({ objectId: object.objectId });
     }
     return null;
   } finally {
@@ -242,58 +288,139 @@ const ownedFrameAt = async (
   }
 };
 
-/**
- * Follows a lookup from the page down through its out-of-process frames, to the
- * session of the deepest one it lands in, or undefined for the page itself.
- */
-const frameTarget = async (
+const locateFocusedFrame = async (
   debuggee: Electron.Debugger,
-  frames: FrameSessions,
-  lookup: string,
-  point: { readonly x: number; readonly y: number } = { x: 0, y: 0 },
+  frameSessions: ReadonlyMap<string, string>,
 ) => {
   let sessionId: string | undefined;
-  let at = point;
-  for (let depth = 0; depth < MAX_FRAME_DEPTH && frames.size > 0; depth += 1) {
-    const owned = await ownedFrameAt(debuggee, sessionId, lookup, [at.x, at.y]).catch(() => null);
-    const child = owned === null ? undefined : frames.get(owned.frameId);
-    if (owned === null || child === undefined) break;
-    sessionId = child;
-    at = { x: at.x - owned.x, y: at.y - owned.y };
+  for (let depth = 0; depth < MAX_FRAME_DEPTH; depth++) {
+    try {
+      const { result } = (await debuggee.sendCommand(
+        "Runtime.evaluate",
+        { expression: FOCUSED_CROSS_SITE_FRAME },
+        sessionId,
+      )) as { readonly result: { readonly objectId?: string } };
+      if (result.objectId === undefined) {
+        // Page script sees a frame focused inside the page's closed shadow root as its host element.
+        const shadowFrame =
+          sessionId === undefined
+            ? await focusedFrameInShadowRoot(debuggee).catch(() => null)
+            : null;
+        const shadowSession = shadowFrame === null ? undefined : frameSessions.get(shadowFrame);
+        if (shadowSession === undefined) return sessionId ?? null;
+        sessionId = shadowSession;
+        continue;
+      }
+      const { objectId } = result;
+      const { node } = (await debuggee
+        .sendCommand("DOM.describeNode", { objectId }, sessionId)
+        .finally(() => {
+          debuggee.sendCommand("Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
+        })) as { readonly node: { readonly frameId?: string } };
+      // A cross-site frame's target id is its frame id.
+      const frameSession = node.frameId === undefined ? undefined : frameSessions.get(node.frameId);
+      if (frameSession === undefined) return null;
+      sessionId = frameSession;
+    } catch {
+      return null;
+    }
   }
-  return { sessionId, point: at };
+  return null;
+};
+
+/** Chromium can drop the reply to input on a frame that detaches before acknowledging it. */
+const sendToFrame = (debuggee: Electron.Debugger, method: string, route: FrameRoute) =>
+  new Promise<unknown>((resolve, reject) => {
+    let gone = false;
+    const stop = route.onDetach(route.sessionId, () => {
+      gone = true;
+      reject(new Error(FRAME_GONE_MESSAGE));
+    });
+    if (gone) return;
+    debuggee.sendCommand(method, route.params, route.sessionId).then(resolve, reject).finally(stop);
+  });
+
+const locateFrame = async (
+  debuggee: Electron.Debugger,
+  frameSessions: ReadonlyMap<string, string>,
+  params: Record<string, unknown>,
+) => {
+  let { x, y } = params;
+  if (typeof x !== "number" || typeof y !== "number") return null;
+  let sessionId: string | undefined;
+  for (let depth = 0; depth < MAX_FRAME_DEPTH; depth++) {
+    try {
+      const { cssLayoutViewport: scroll } = (await debuggee.sendCommand(
+        "Page.getLayoutMetrics",
+        {},
+        sessionId,
+      )) as { readonly cssLayoutViewport: { readonly pageX: number; readonly pageY: number } };
+      // The lookup takes whole document pixels; the event and box model use the viewport.
+      const { backendNodeId } = (await debuggee.sendCommand(
+        "DOM.getNodeForLocation",
+        {
+          x: Math.round(x + scroll.pageX),
+          y: Math.round(y + scroll.pageY),
+          includeUserAgentShadowDOM: true,
+        },
+        sessionId,
+      )) as { readonly backendNodeId: number };
+      const { node } = (await debuggee.sendCommand(
+        "DOM.describeNode",
+        { backendNodeId },
+        sessionId,
+      )) as { readonly node: { readonly frameId?: string } };
+      // A cross-site frame's target id is its frame id; a same-site frame has no session,
+      // and a document's own root element names the frame it is already in.
+      const frameSession = node.frameId === undefined ? undefined : frameSessions.get(node.frameId);
+      if (frameSession === undefined || frameSession === sessionId) break;
+      const { model } = (await debuggee.sendCommand(
+        "DOM.getBoxModel",
+        { backendNodeId },
+        sessionId,
+      )) as { readonly model: { readonly content: ReadonlyArray<number> } };
+      const xs = model.content.filter((_, index) => index % 2 === 0);
+      const ys = model.content.filter((_, index) => index % 2 === 1);
+      const left = Math.min(...xs);
+      const top = Math.min(...ys);
+      // The frame owner's border and padding belong to the page.
+      if (x < left || x >= Math.max(...xs) || y < top || y >= Math.max(...ys)) break;
+      x -= left;
+      y -= top;
+      sessionId = frameSession;
+    } catch {
+      break;
+    }
+  }
+  return sessionId === undefined ? null : { params: { ...params, x, y }, sessionId };
 };
 
 const pointerCommands = new WeakMap<Electron.WebContents, Promise<unknown>>();
 
-/**
- * Focus capture crosses processes; later pointer events must not overtake the press.
- * Mouse events over an out-of-process frame use its own session: Chromium's window hit
- * test misses a guest the app isn't showing under the pointer and lands on the page.
- */
+/** Focus capture crosses processes; later pointer events must not overtake the press. */
 const sendPointerCommand = async (
   webContents: Electron.WebContents,
   debuggee: Electron.Debugger,
   method: string,
   params: Record<string, unknown>,
   sessionId: string | undefined,
-  frames: FrameSessions,
+  route: PointerRoute | undefined,
+  beforeDispatch: (() => void) | undefined,
 ) => {
   const previous = pointerCommands.get(webContents) ?? Promise.resolve();
   const current = previous
     .catch(() => {})
     .then(async () => {
-      const target =
-        method === "Input.dispatchMouseEvent" &&
-        sessionId === undefined &&
-        typeof params["x"] === "number" &&
-        typeof params["y"] === "number"
-          ? await frameTarget(debuggee, frames, ELEMENT_AT, { x: params["x"], y: params["y"] })
-          : { sessionId, point: undefined };
-      const routed = target.point ? { ...params, ...target.point } : params;
+      const routed = route && sessionId === undefined ? await route(params) : null;
+      const dispatch = () => {
+        beforeDispatch?.();
+        return routed
+          ? sendToFrame(debuggee, method, routed)
+          : debuggee.sendCommand(method, params, sessionId);
+      };
       return params["type"] === "mousePressed" || params["type"] === "touchStart"
-        ? sendPointerPress(webContents, debuggee, method, routed, target.sessionId)
-        : debuggee.sendCommand(method, routed, target.sessionId);
+        ? sendPointerPress(webContents, dispatch)
+        : dispatch();
     });
   pointerCommands.set(webContents, current);
   try {
@@ -303,17 +430,41 @@ const sendPointerCommand = async (
   }
 };
 
-/** Sends one command to the guest's page, keeping reloads and input inside it. */
+/**
+ * Sends one command to the guest's page, keeping reloads and input inside it. Input that waits
+ * before it reaches the guest calls `beforeDispatch` once the wait ends, which throws to drop it.
+ */
 export const sendPageCommand = async (
   webContents: Electron.WebContents,
   debuggee: Electron.Debugger,
   method: string,
   params: Record<string, unknown>,
   sessionId?: string,
-  frames: FrameSessions = NO_FRAME_SESSIONS,
+  routeMouse?: PointerRoute,
+  beforeDispatch?: () => void,
+  routeKeys?: KeyRoute,
 ): Promise<unknown> => {
-  if (method === "Input.dispatchMouseEvent" || method === "Input.dispatchTouchEvent") {
-    return sendPointerCommand(webContents, debuggee, method, params, sessionId, frames);
+  if (method === "Input.dispatchMouseEvent") {
+    return sendPointerCommand(
+      webContents,
+      debuggee,
+      method,
+      params,
+      sessionId,
+      routeMouse,
+      beforeDispatch,
+    );
+  }
+  if (method === "Input.dispatchTouchEvent") {
+    return sendPointerCommand(
+      webContents,
+      debuggee,
+      method,
+      params,
+      sessionId,
+      undefined,
+      beforeDispatch,
+    );
   }
   if (sessionId !== undefined) return debuggee.sendCommand(method, params, sessionId);
   // Electron's debugger routes Page.reload on a webview to its embedder window.
@@ -329,33 +480,23 @@ export const sendPageCommand = async (
   if (!FOCUS_ROUTED_INPUT.has(method) || webContents.focusedFrame) {
     return debuggee.sendCommand(method, params);
   }
-  // A frame's own session takes input straight to its focused element, where
-  // Electron's direct input stops at the page's process.
-  const focused = await frameTarget(debuggee, frames, ACTIVE_ELEMENT);
-  if (focused.sessionId !== undefined) {
-    return debuggee.sendCommand(
-      method,
-      Array.isArray(params["commands"])
-        ? {
-            ...params,
-            commands: params["commands"].filter((command) => EDITING_COMMANDS.has(command)),
-          }
-        : params,
-      focused.sessionId,
-    );
+  const focusInPage = (await evaluate(debuggee, `${FOCUSED_DOCUMENT} !== null`)) === true;
+  // Asked even when the page looks focused: a frame focused in a closed shadow root looks like
+  // the page to page script, and direct input stops at the page's process.
+  const routed = routeKeys ? await routeKeys(params) : null;
+  if (routed) {
+    beforeDispatch?.();
+    return sendToFrame(debuggee, method, routed);
   }
-  if ((await evaluate(debuggee, `${FOCUSED_DOCUMENT} !== null`)) !== true) {
-    throw new Error(CROSS_SITE_FOCUS_MESSAGE);
-  }
+  if (!focusInPage) throw new Error(CROSS_SITE_FOCUS_MESSAGE);
+  beforeDispatch?.();
   switch (method) {
     case "Input.insertText":
       await webContents.insertText(typeof params["text"] === "string" ? params["text"] : "");
       return {};
     case "Input.dispatchKeyEvent": {
       for (const event of toKeyboardInputEvents(params)) webContents.sendInputEvent(event);
-      const commands = Array.isArray(params["commands"])
-        ? params["commands"].filter((command) => EDITING_COMMANDS.has(command))
-        : [];
+      const commands = editingCommands(params) ?? [];
       // Runs after the page handles the keys, so the reply also waits for them.
       await evaluate(
         debuggee,

@@ -16,15 +16,10 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 import { isProcessAlive } from "../serverRuntimeState.ts";
 
-export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
-  return `antigravity/hub/2.24.0 (aidev_client; os_type=${platform}; arch=${architecture}; cl=963137146)`;
-}
-
 const SUMMARY_WINDOW_MINS = new Map([
   ["5h", 5 * 60],
   ["weekly", 7 * 24 * 60],
 ]);
-const UserInfo = Schema.Struct({ id: Schema.NonEmptyString });
 const Quota = Schema.Struct({
   remainingFraction: Schema.optional(Schema.Number),
   resetTime: Schema.optional(Schema.String),
@@ -50,8 +45,6 @@ const Summary = Schema.Struct({
 });
 const LocalSummary = Schema.Struct({ response: Summary });
 
-const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
-const decodeSummary = Schema.decodeUnknownEffect(Summary);
 const decodeLocalSummary = Schema.decodeUnknownEffect(LocalSummary);
 
 function iso(value: string | undefined): string | undefined {
@@ -102,14 +95,6 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
   );
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 });
-
-/** Keys an account by its Google ID, which matches across machines and hubs; refresh tokens do not. */
-export const antigravityAccountFingerprint = (userInfo: unknown) =>
-  decodeUserInfo(userInfo).pipe(Effect.flatMap((info) => sha256(`google-account\0${info.id}`)));
-
-/** Windows from a `retrieveUserQuotaSummary` answer requested at `requestedAt`. */
-export const antigravitySummaryWindows = (response: unknown, requestedAt: number) =>
-  decodeSummary(response).pipe(Effect.map((summary) => summaryWindows(summary, requestedAt)));
 
 function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
   const windows = new Map<string, ServerProviderUsageWindow>();
