@@ -485,6 +485,22 @@ export const make = Effect.gen(function* () {
   const sendOne = (item: HeldWake) =>
     record(item.target, item.next, item.wake, item.endedWatch).pipe(
       Effect.tap(() => woke(item.target)),
+      // A merged or closed PR's watch ends even when its thread can never take the wake (say its
+      // provider was removed), or the live watch would hold auto-settle forever. A thread that is
+      // moving keeps it: the move ends the watch once it lands.
+      Effect.catch((error) =>
+        item.reason === "merged" || item.reason === "closed"
+          ? engine
+              .getThreadShell(item.target.thread.id)
+              .pipe(
+                Effect.flatMap((thread) =>
+                  thread?.handoff?.state === "departing"
+                    ? Effect.fail(error)
+                    : record(item.target, null),
+                ),
+              )
+          : Effect.fail(error),
+      ),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
       Effect.catchCause((cause) => {
         lastReads.delete(item.groupKey);

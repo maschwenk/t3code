@@ -6186,9 +6186,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
                 watchFingerprint: () => Effect.succeed(null),
-                detail: () =>
+                detail: (reference) =>
                   Effect.sync(() => {
-                    reads += 1;
+                    if (reference.projectId === projectId) reads += 1;
                     return {
                       ...watchedPullRequestDetail({
                         projectId,
@@ -6224,7 +6224,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch,
         );
         assert.deepEqual(yield* summaries, deliverable ? ["#21: merged, stopped watching"] : []);
-        assert.equal(reads, seenBy === "host read" ? 1 : 0);
+        assert.equal(reads, 1);
       }),
   );
 
