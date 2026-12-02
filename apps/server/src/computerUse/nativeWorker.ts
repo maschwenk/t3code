@@ -3,6 +3,7 @@ import type { Element } from "@crowecawcaw/xa11y";
 import * as Schema from "effect/Schema";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
@@ -40,6 +41,8 @@ import {
 const decodeRequest = Schema.decodeUnknownSync(Schema.fromJsonString(WorkerRequest));
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 type Xa11y = typeof import("@crowecawcaw/xa11y");
+// A single-executable server resolves packages on disk only through `require`.
+const requireNative = NodeModule.createRequire(import.meta.url);
 type App = import("@crowecawcaw/xa11y").App;
 type Rect = { x: number; y: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -1190,9 +1193,7 @@ async function execute(
   // oxlint-disable-next-line t3code/no-global-process-runtime -- This isolated CLI worker runs before an Effect runtime exists.
   if (process.platform !== "darwin") return { ok: false, code: "unavailable" };
   stage("load");
-  // xa11y is CommonJS. Node's ESM interop only detects `App` and `Element` as
-  // named exports, so `inputSim` and `screenshot` exist only on the default export.
-  const xa11y = (await import("@crowecawcaw/xa11y")).default;
+  const xa11y = requireNative("@crowecawcaw/xa11y") as Xa11y;
   const { App } = xa11y;
   const native = await (nativeLibrary ??= loadMacNative());
   if (request.kind === "permissions")
@@ -1313,12 +1314,12 @@ function preload() {
   // A failed load fails the first request instead, as it would without the preload.
   (nativeLibrary ??= loadMacNative()).catch(() => undefined);
   Promise.all([
-    import("@crowecawcaw/xa11y"),
+    Promise.resolve().then(() => requireNative("@crowecawcaw/xa11y") as Xa11y),
     execFile("/usr/bin/pgrep", ["-x", "-U", String(process.getuid?.() ?? ""), "Dock"]),
   ])
     .then(([xa11y, { stdout }]) => {
       const dock = Number.parseInt(stdout, 10);
-      return Number.isInteger(dock) ? xa11y.default.App.byPid(dock, { timeout: 0 }) : undefined;
+      return Number.isInteger(dock) ? xa11y.App.byPid(dock, { timeout: 0 }) : undefined;
     })
     .catch(() => undefined);
 }
