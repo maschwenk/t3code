@@ -110,6 +110,50 @@ export interface CompletionSummaryResult {
   summary: string;
 }
 
+/** What an armed watch checks, for a model to judge whether it watches the right thing. */
+export type WatchReviewSubject =
+  | {
+      readonly kind: "command";
+      readonly label: string;
+      readonly command: string;
+      /** The directory the command runs in. */
+      readonly directory: string;
+      readonly everyMs: number;
+      readonly armedForMs: number;
+      readonly lastCheckAgoMs: number | null;
+      readonly consecutiveFailures: number;
+      readonly lastError: string | null;
+      /** The stdout of the last successful check; null before one succeeded. */
+      readonly lastOutput: string | null;
+    }
+  | {
+      readonly kind: "pullRequest";
+      readonly repository: string;
+      readonly number: number;
+      readonly url: string;
+      /** From the thread's last sync of the pull request; null when it was never read. */
+      readonly title: string | null;
+      readonly state: string | null;
+      readonly watchedForMs: number;
+    };
+
+export interface WatchReviewInput {
+  cwd: string;
+  watch: WatchReviewSubject;
+  threadTitle: string;
+  /** The user's own latest message in the thread, not a wake. */
+  latestUserMessage: string | null;
+  latestReply: string | null;
+  /** The reason an earlier review gave for judging this watch wrong, when the agent kept it. */
+  previousWarning: string | null;
+  modelSelection: ModelSelection;
+}
+
+export interface WatchReviewResult {
+  verdict: "ok" | "wrong";
+  reason: string;
+}
+
 export interface SettlementReplyCheckInput {
   cwd: string;
   /** The message that started the run. */
@@ -252,6 +296,11 @@ export interface ProviderTextGeneration {
   readonly summarizeCompletion: (
     input: CompletionSummaryInput,
   ) => Effect.Effect<CompletionSummaryResult, TextGenerationError>;
+
+  /** Whether an armed watch is checking the thing its thread is waiting for. */
+  readonly reviewWatch: (
+    input: WatchReviewInput,
+  ) => Effect.Effect<WatchReviewResult, TextGenerationError>;
 
   /** Whether a run's last reply still needs the user before its pull request settles the thread. */
   readonly checkSettlementReply: (

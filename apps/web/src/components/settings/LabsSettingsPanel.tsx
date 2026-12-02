@@ -59,6 +59,7 @@ export function LabsSettingsPanel() {
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <PromptSuggestionsRow />
+        <WatchReviewModelRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
@@ -393,6 +394,102 @@ function NextStepPillsModelRow() {
               modelOptionsByInstance={modelOptionsByInstance}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               triggerAriaLabel={gt`Next-step pills model`}
+              getModelDisabledReason={modelDisabledReason}
+              onInstanceModelChange={(instanceId, model) =>
+                setModel(pickModelSelection(selection, instanceId, model))
+              }
+            />
+            <TraitsPicker
+              provider={instanceEntry.driverKind}
+              models={instanceEntry.models}
+              model={selection.model}
+              modelOptions={selection.options ?? []}
+              allowPromptInjectedEffort={false}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              onModelOptionsChange={(options) =>
+                setModel(createModelSelection(selection.instanceId, selection.model, options))
+              }
+            />
+          </div>
+        )
+      }
+    />
+  );
+}
+
+/** Until one is picked, the watch check follows the text generation model. */
+function WatchReviewModelRow() {
+  const searchableSetting = useSearchableSetting();
+  const { environment, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  const providersByEnvironment = useEnvironmentProviders();
+  const providers =
+    (environment?.serverConfig
+      ? providersByEnvironment.get(environment.environmentId)
+      : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const reviewSelection =
+    settings.watchReviewModelSelection ?? settings.textGenerationModelSelection;
+  const targets = useTextGenerationTargets({
+    environmentId: environment?.environmentId ?? null,
+    settings,
+    providers: providers.filter((provider) => provider.supportsTextGeneration !== false),
+    projectId: null,
+    selections: [reviewSelection],
+  });
+  const instanceEntries = targets.entries;
+  const selection = resolveAppModelSelectionState(
+    { ...settings, textGenerationModelSelection: reviewSelection },
+    targets.providers,
+    instanceEntries,
+  );
+  const modelOptionsByInstance = getTextGenerationModelOptionsByInstance(
+    settings,
+    targets.providers,
+    selection.instanceId,
+    selection.model,
+  );
+  const instanceEntry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
+  const modelDisabledReason = useScopedModelDisabledReason(settings, instanceEntries, true);
+  const setModel = (next: ReturnType<typeof createModelSelection>) => {
+    const reason = modelDisabledReason(next.instanceId, next.model);
+    if (reason) {
+      toastManager.add({
+        type: "error",
+        title: gt`Watch check model not saved`,
+        description: reason,
+      });
+      return;
+    }
+    updateSettings({ watchReviewModelSelection: next });
+  };
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["watchReviewModelSelection"]}
+      {...searchableSetting("watch-review-model")}
+      description={gt`Every 30 minutes this model checks that each command or pull request an agent is watching is the thing its thread waits for, and wakes the thread when it looks wrong. Until you pick one, it uses the text generation model.`}
+      control={
+        connectedEnvironments.length === 0 ? (
+          <span className="text-sm text-muted-foreground">
+            <T>Connect an environment first.</T>
+          </span>
+        ) : instanceEntry === undefined ? (
+          <span className="text-sm text-muted-foreground">
+            <T>No text generation providers available.</T>
+          </span>
+        ) : (
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
+            <ProviderModelPicker
+              environmentId={environment?.environmentId ?? null}
+              activeInstanceId={selection.instanceId}
+              model={selection.model}
+              lockedProvider={null}
+              instanceEntries={instanceEntries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              triggerAriaLabel={gt`Watch check model`}
               getModelDisabledReason={modelDisabledReason}
               onInstanceModelChange={(instanceId, model) =>
                 setModel(pickModelSelection(selection, instanceId, model))

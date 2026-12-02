@@ -11,6 +11,8 @@ import type {
   NextStepsInput,
   ReviewGuideStackLayer,
   SettlementReplyCheckInput,
+  WatchReviewInput,
+  WatchReviewSubject,
 } from "./textGeneration.ts";
 import type { TextGenerationPolicy } from "@t3tools/provider-core/server/textGenerationPolicy";
 
@@ -632,6 +634,92 @@ export function buildCompletionSummaryPrompt(input: CompletionSummaryPromptInput
   ].join("\n");
 
   return { prompt, outputSchema: Schema.Struct({ summary: Schema.String }) };
+}
+
+const formatDuration = (ms: number) => {
+  if (ms < 60_000) return `${Math.max(0, Math.round(ms / 1000))} s`;
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
+  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+};
+
+function watchReviewSubjectLines(watch: WatchReviewSubject): ReadonlyArray<string> {
+  if (watch.kind === "pullRequest") {
+    return [
+      `Watch: T3 Code reads pull request #${watch.number} in ${watch.repository} every 2 minutes and wakes the thread on failed or passed checks, new comments or reviews from others, conflicts, merge-queue drops, and merge or close.`,
+      `URL: ${limitSection(watch.url, 300)}`,
+      ...(watch.title === null ? [] : [`Title: ${limitSection(watch.title, 200)}`]),
+      `State at the last sync: ${watch.state === null ? "unknown" : limitSection(watch.state, 200)}`,
+      `Watched for ${formatDuration(watch.watchedForMs)}.`,
+    ];
+  }
+  return [
+    `Watch: T3 Code reruns a shell command every ${formatDuration(watch.everyMs)} in ${limitSection(watch.directory, 300)} and wakes the thread when its stdout is non-empty and differs from the last wake.`,
+    `Label: ${limitSection(watch.label, 100)}`,
+    "Command:",
+    limitSection(watch.command, 1_000),
+    `Armed ${formatDuration(watch.armedForMs)} ago. ${watch.lastCheckAgoMs === null ? "Not checked yet." : `Last checked ${formatDuration(watch.lastCheckAgoMs)} ago.`}`,
+    ...(watch.lastError === null
+      ? []
+      : [
+          `The last check failed${watch.consecutiveFailures > 1 ? ` (${watch.consecutiveFailures} in a row)` : ""}:`,
+          limitSection(watch.lastError, 500),
+        ]),
+    watch.lastOutput === null
+      ? "No check has succeeded yet."
+      : watch.lastOutput.trim() === ""
+        ? "The last successful check printed nothing."
+        : `Output of the last successful check:\n${limitSection(watch.lastOutput, 2_000)}`,
+  ];
+}
+
+export type WatchReviewPromptInput = Omit<WatchReviewInput, "cwd" | "modelSelection">;
+
+/** Asks whether an armed watch is checking the thing its thread is waiting for. */
+export function buildWatchReviewPrompt(input: WatchReviewPromptInput) {
+  // A reply's plan for the watch is usually near its end.
+  const reply =
+    input.latestReply === null
+      ? "(none yet)"
+      : input.latestReply.length <= 3_000
+        ? input.latestReply
+        : `${EARLIER_CONTENT_TRUNCATION_MARKER}${input.latestReply.slice(-3_000)}`;
+  const prompt = [
+    "A coding agent armed a watch that wakes its thread when something changes, so it can act while the user is away. A watch that checks the wrong thing leaves the thread waiting forever, so every 30 minutes you check each armed watch.",
+    'Return a JSON object with keys: verdict ("ok" or "wrong") and reason (string).',
+    "Judge only whether this watch checks the thing the thread is waiting for and could plausibly change when that thing happens.",
+    '- "wrong" when it plainly checks something else (another pull request, channel, thread, file, branch, or job than the conversation is about), filters out the event the thread waits for, or can never print anything new.',
+    '- "ok" when it fits, and whenever you are unsure or the conversation does not say what the thread waits for.',
+    '- Never answer "wrong" just because nothing has changed yet. Waiting hours for news is normal.',
+    '- reason: one or two plain sentences the agent will read. For "wrong", say what looks off and what the watch should check instead.',
+    "",
+    ...watchReviewSubjectLines(input.watch),
+    ...(input.previousWarning === null
+      ? []
+      : [
+          "",
+          `An earlier check judged this watch wrong and told the agent: ${limitSection(input.previousWarning, 500)}`,
+          "The agent kept the watch after that warning.",
+        ]),
+    "",
+    `Thread title: ${limitSection(input.threadTitle, 200)}`,
+    "",
+    "The user's latest message:",
+    input.latestUserMessage === null ? "(none)" : limitSection(input.latestUserMessage, 3_000),
+    "",
+    "The agent's latest reply:",
+    reply,
+  ].join("\n");
+
+  return {
+    prompt,
+    outputSchema: Schema.Struct({
+      verdict: Schema.Literals(["ok", "wrong"]),
+      reason: Schema.String,
+    }),
+  };
 }
 
 export type SettlementReplyPromptInput = Omit<SettlementReplyCheckInput, "cwd" | "modelSelection">;

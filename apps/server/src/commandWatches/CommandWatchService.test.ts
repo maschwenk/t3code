@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -39,7 +40,7 @@ const withWatches = <A, E>(
     readonly world: World;
     readonly dir: string;
     readonly restart: Effect.Effect<CommandWatchService.CommandWatchService["Service"]>;
-  }) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>,
+  }) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope | SqlClient.SqlClient>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -225,6 +226,20 @@ it.effect("keeps watching after a server restart without repeating the last wake
       yield* afterRestart.checkDue;
       expect(world.wakes).toHaveLength(2);
       expect(world.wakes[1]!.text).toContain("deploy: red");
+    }),
+  ),
+);
+
+it.effect("adds the last-output column to a table made by the first dev build", () =>
+  withWatches(({ restart }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`ALTER TABLE command_watches DROP COLUMN last_output`;
+
+      const upgraded = yield* restart;
+      yield* upgraded.watch({ threadId, label: "deploy", command: "echo deploy: green" });
+      yield* upgraded.checkDue;
+      expect((yield* upgraded.armed).map((watch) => watch.lastOutput)).toEqual(["deploy: green"]);
     }),
   ),
 );

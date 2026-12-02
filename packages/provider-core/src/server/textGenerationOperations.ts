@@ -17,6 +17,7 @@ import {
   buildReviewGuidePrompt,
   buildSettlementReplyPrompt,
   buildThreadTitlePrompt,
+  buildWatchReviewPrompt,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
@@ -228,6 +229,17 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     });
   });
 
+  const reviewWatch: ProviderTextGeneration["reviewWatch"] = Effect.fn(`${name}.reviewWatch`)(
+    function* (input) {
+      return yield* run({
+        operation: "reviewWatch",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildWatchReviewPrompt(input),
+      });
+    },
+  );
+
   const checkSettlementReply: ProviderTextGeneration["checkSettlementReply"] = Effect.fn(
     `${name}.checkSettlementReply`,
   )(function* (input) {
@@ -269,6 +281,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateReviewGuide,
     triageCompletion,
     summarizeCompletion,
+    reviewWatch,
     checkSettlementReply,
     suggestNextPrompt,
     summarizeNextStepProfile,

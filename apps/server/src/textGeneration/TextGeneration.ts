@@ -50,6 +50,7 @@ type TextGenerationOp =
   | "generateTranscriptionPostProcessing"
   | "triageCompletion"
   | "summarizeCompletion"
+  | "reviewWatch"
   | "checkSettlementReply"
   | "suggestNextPrompt"
   | "summarizeNextStepProfile";
@@ -235,6 +236,12 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         null,
         (service, modelSelection) => service.summarizeCompletion({ ...input, modelSelection }),
+      );
+    }),
+    reviewWatch: Effect.fn("TextGeneration.reviewWatch")(function (input) {
+      // Model selection is already resolved for the thread's project by the caller.
+      return generate("reviewWatch", input.modelSelection, null, (service, modelSelection) =>
+        service.reviewWatch({ ...input, modelSelection }),
       );
     }),
     checkSettlementReply: Effect.fn("TextGeneration.checkSettlementReply")(function (input) {

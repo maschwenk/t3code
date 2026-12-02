@@ -639,6 +639,9 @@ export function applyServerSettingsPatch(
     ...(patch.nextStepPillsModelSelection !== undefined
       ? { nextStepPillsModelSelection: patch.nextStepPillsModelSelection }
       : {}),
+    ...(patch.watchReviewModelSelection !== undefined
+      ? { watchReviewModelSelection: patch.watchReviewModelSelection }
+      : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),

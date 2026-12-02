@@ -43,6 +43,16 @@ export interface CommandWatch {
   readonly lastError: string | null;
 }
 
+/** A watch with what the 30-minute watch review reads about it. */
+export interface ArmedCommandWatch extends CommandWatch {
+  /** When the watch's current command was set. */
+  readonly armedAtMs: number;
+  readonly lastCheckAtMs: number | null;
+  readonly consecutiveFailures: number;
+  /** The stdout of the last successful check, cut to its first 2,000 characters. */
+  readonly lastOutput: string | null;
+}
+
 export class CommandWatchFailedError extends Schema.TaggedError<CommandWatchFailedError>()(
   "CommandWatchFailedError",
   { cause: Schema.Defect() },
@@ -89,6 +99,8 @@ export class CommandWatchService extends Context.Service<
     readonly subscribe: (
       threadId: ThreadId,
     ) => Stream.Stream<CommandWatchesSnapshot, CommandWatchesError>;
+    /** Every thread's watches that have not ended. */
+    readonly armed: Effect.Effect<ReadonlyArray<ArmedCommandWatch>, CommandWatchFailedError>;
     /** Runs every check that is due now. The server loop calls it; tests call it directly. */
     readonly checkDue: Effect.Effect<void>;
   }
@@ -100,6 +112,7 @@ interface CommandWatchRow {
   readonly label: string;
   readonly command: string;
   readonly every_ms: number;
+  readonly created_at_ms: number;
   readonly ends_at_ms: number;
   readonly next_check_at_ms: number;
   readonly last_check_at_ms: number | null;
@@ -107,6 +120,7 @@ interface CommandWatchRow {
   readonly consecutive_failures: number;
   readonly failure_reported: number;
   readonly last_error: string | null;
+  readonly last_output: string | null;
 }
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -132,6 +146,14 @@ const CHECK_CONCURRENCY = 4;
 const tail = (text: string, maxChars: number) =>
   text.length <= maxChars ? text : `…${text.slice(text.length - maxChars)}`;
 
+const LAST_OUTPUT_CHARS = 2_000;
+const head = (text: string, maxChars: number) => {
+  if (text.length <= maxChars) return text;
+  // Never end on half of a surrogate pair; provider JSON parsers reject a lone one.
+  const last = text.charCodeAt(maxChars - 1);
+  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? maxChars - 1 : maxChars)}…`;
+};
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   // Created here rather than in a migration: fork migration ids collide with upstream's
@@ -153,9 +175,15 @@ export const make = Effect.gen(function* () {
         last_wake_output_sha256 TEXT,
         consecutive_failures INTEGER NOT NULL DEFAULT 0,
         failure_reported INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT
+        last_error TEXT,
+        last_output TEXT
       )
     `;
+    // Tables made by the first dev build of watch_command lack it.
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(command_watches)`;
+    if (!columns.some((column) => column.name === "last_output")) {
+      yield* sql`ALTER TABLE command_watches ADD COLUMN last_output TEXT`;
+    }
     yield* sql`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_command_watches_thread_label
       ON command_watches(thread_id, label)
@@ -224,31 +252,36 @@ export const make = Effect.gen(function* () {
 
       const now = yield* Clock.currentTimeMillis;
       const id = previous?.watch_id ?? `cw_${(yield* uuid).replaceAll("-", "")}`;
-      // A changed command starts over, so its first non-empty output wakes the thread.
+      // A changed command starts over, so its first non-empty output wakes the thread, and the
+      // watch review treats it as newly armed.
       const keepState = previous !== undefined && previous.command === command;
       yield* sql`
         INSERT INTO command_watches (
           watch_id, thread_id, label, command, every_ms, created_at_ms, ends_at_ms,
           next_check_at_ms, last_check_at_ms, last_wake_output_sha256,
-          consecutive_failures, failure_reported, last_error
+          consecutive_failures, failure_reported, last_error, last_output
         ) VALUES (
-          ${id}, ${input.threadId}, ${label}, ${command}, ${everyMs}, ${now}, ${now + endsAfterMs},
+          ${id}, ${input.threadId}, ${label}, ${command}, ${everyMs},
+          ${keepState ? previous.created_at_ms : now}, ${now + endsAfterMs},
           ${now}, ${keepState ? previous.last_check_at_ms : null},
           ${keepState ? previous.last_wake_output_sha256 : null},
           ${keepState ? previous.consecutive_failures : 0},
           ${keepState ? previous.failure_reported : 0},
-          ${keepState ? previous.last_error : null}
+          ${keepState ? previous.last_error : null},
+          ${keepState ? previous.last_output : null}
         )
         ON CONFLICT (watch_id) DO UPDATE SET
           command = excluded.command,
           every_ms = excluded.every_ms,
+          created_at_ms = excluded.created_at_ms,
           ends_at_ms = excluded.ends_at_ms,
           next_check_at_ms = excluded.next_check_at_ms,
           last_check_at_ms = excluded.last_check_at_ms,
           last_wake_output_sha256 = excluded.last_wake_output_sha256,
           consecutive_failures = excluded.consecutive_failures,
           failure_reported = excluded.failure_reported,
-          last_error = excluded.last_error
+          last_error = excluded.last_error,
+          last_output = excluded.last_output
       `.pipe(Effect.mapError(failed));
       const saved = (yield* rowsFor(input.threadId)).find((row) => row.watch_id === id);
       if (saved === undefined) return yield* failed("The watch was not saved.");
@@ -382,11 +415,26 @@ export const make = Effect.gen(function* () {
         last_wake_output_sha256 = ${decision.state.lastWakeOutputSha256},
         consecutive_failures = ${decision.state.consecutiveFailures},
         failure_reported = ${decision.state.failureReported ? 1 : 0},
-        last_error = ${result.type === "failure" ? result.detail : null}
+        last_error = ${result.type === "failure" ? result.detail : null},
+        last_output = ${result.type === "output" ? head(result.output, LAST_OUTPUT_CHARS) : row.last_output}
       WHERE watch_id = ${row.watch_id}
     `;
     yield* changed(row.thread_id);
   });
+
+  const armed: CommandWatchService["Service"]["armed"] = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const rows = yield* sql<CommandWatchRow>`
+      SELECT * FROM command_watches WHERE ends_at_ms > ${now} ORDER BY created_at_ms
+    `;
+    return rows.map((row): ArmedCommandWatch => ({
+      ...toWatch(row),
+      armedAtMs: row.created_at_ms,
+      lastCheckAtMs: row.last_check_at_ms,
+      consecutiveFailures: row.consecutive_failures,
+      lastOutput: row.last_output,
+    }));
+  }).pipe(Effect.mapError(failed));
 
   const checkDue: CommandWatchService["Service"]["checkDue"] = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -436,7 +484,7 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  return CommandWatchService.of({ watch, unwatch, list, subscribe, checkDue });
+  return CommandWatchService.of({ watch, unwatch, list, subscribe, armed, checkDue });
 });
 
 export const layer = Layer.effect(CommandWatchService, make);

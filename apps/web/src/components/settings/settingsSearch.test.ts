@@ -318,6 +318,7 @@ describe("searchSettings", () => {
     );
     expect(forkIds).toContain("notification-triage");
     expect(forkIds).toContain("notification-summaries");
+    expect(forkIds).toContain("watch-review-model");
     expect(
       searchSettings("fork")
         .map((item) => item.id)
