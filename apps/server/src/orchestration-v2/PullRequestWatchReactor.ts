@@ -485,14 +485,6 @@ export const make = Effect.gen(function* () {
   const sendOne = (item: HeldWake) =>
     record(item.target, item.next, item.wake, item.endedWatch).pipe(
       Effect.tap(() => woke(item.target)),
-      // A merged or closed pull request's watch ends even when the thread refuses its wake (say
-      // the thread's provider was removed): pending-work derivation counts a live watch as
-      // awaited, so a stuck one would hold auto-settle forever.
-      Effect.catch((error) =>
-        item.reason === "merged" || item.reason === "closed"
-          ? record(item.target, null)
-          : Effect.fail(error),
-      ),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
       Effect.catchCause((cause) => {
         lastReads.delete(item.groupKey);
