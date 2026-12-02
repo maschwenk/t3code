@@ -338,3 +338,23 @@ function parseRecord(json: string): Record<string, unknown> {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/**
+ * True once `server-runtime.json` names a live server of `version`. A record left by the
+ * previous build, or by a server that has exited, does not count.
+ */
+export function isInstalledServerRunning(
+  runtimeJson: string | null,
+  version: string,
+  isAlive: (pid: number) => boolean,
+): boolean {
+  if (runtimeJson === null) return false;
+  try {
+    const runtime = JSON.parse(runtimeJson) as { pid?: unknown; serverVersion?: unknown };
+    return (
+      runtime.serverVersion === version && typeof runtime.pid === "number" && isAlive(runtime.pid)
+    );
+  } catch {
+    return false;
+  }
+}

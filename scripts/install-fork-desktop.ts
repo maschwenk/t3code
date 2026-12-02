@@ -13,6 +13,7 @@ import {
   classifyAppBinaryProcess,
   describeOutcome,
   formatGrace,
+  isInstalledServerRunning,
   parseGrace,
   readRestartThreads,
   readResumeOutcome,
@@ -50,6 +51,9 @@ const RESTORE_POINTS_KEPT = 2;
 const BACKGROUND_ROLLBACK_FLAG = "--background-rollback";
 // How long after the relaunch to wait for the server to continue the turns the quit cut short.
 const RESUME_CHECK_MS = 180_000;
+// Database updates on a large T3 home can take minutes before the relaunched server starts.
+const SERVER_START_WAIT_MS = 600_000;
+const SERVER_RUNTIME_FILE = NodePath.join(USERDATA_DIR, "server-runtime.json");
 const BACKGROUND_INSTALL_FLAG = "--background-install";
 const CONNECT_ENV_KEYS = [
   "T3CODE_CLERK_PUBLISHABLE_KEY",
@@ -667,6 +671,40 @@ function rollBack() {
   notify(`${PRODUCT_NAME} rolled back`, `Back on ${point.appVersion ?? point.name}.`);
 }
 
+/**
+ * `t3 connect status` runs pending database updates itself while no server owns the T3 home,
+ * holding the lock the relaunched app needs; the app then refuses to start. So nothing calls
+ * the CLI until the new build's server is up.
+ */
+function waitForInstalledServer() {
+  const version = installedAppVersion();
+  if (version === null) throw new Error(`Could not read the version of ${INSTALLED_APP}.`);
+  console.log(`[fork-install] Waiting for the ${version} server to start`);
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const deadline = Date.now() + SERVER_START_WAIT_MS;
+  while (Date.now() < deadline) {
+    const runtime = NodeFS.existsSync(SERVER_RUNTIME_FILE)
+      ? NodeFS.readFileSync(SERVER_RUNTIME_FILE, "utf8")
+      : null;
+    if (isInstalledServerRunning(runtime, version, isAlive)) {
+      console.log("[fork-install] The server is up");
+      return;
+    }
+    NodeChildProcess.spawnSync("sleep", ["2"]);
+  }
+  throw new Error(
+    `${PRODUCT_NAME} ${version} is installed, but its server did not start within ` +
+      `${SERVER_START_WAIT_MS / 60_000} minutes. Check the app, or roll back with --rollback.`,
+  );
+}
+
 function installBuiltApp(builtApp: string) {
   const identity = resolveSigningIdentity();
   if (identity) {
@@ -706,6 +744,7 @@ function installBuiltApp(builtApp: string) {
 
   if (launch) {
     run("open", ["-a", INSTALLED_APP], { env });
+    waitForInstalledServer();
     if (restart) reportResumes(restart);
     if (!allowNoConnect) assertConnectReachable(INSTALLED_APP);
   } else if (restart?.threads.some((thread) => !thread.waitingOnUser)) {
