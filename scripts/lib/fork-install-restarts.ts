@@ -89,6 +89,17 @@ export function classifyAppBinaryProcess(
   return command.includes(` ${toolsDir}/`) ? "tool" : "app";
 }
 
+/**
+ * The lines `pgrep` printed, or null when it could not tell. Exit 1 means nothing matched; any
+ * other failure (it could not read the process list, or never started) says nothing about whether
+ * the app is running.
+ */
+export function pgrepMatches(status: number | null, stdout: string): ReadonlyArray<string> | null {
+  if (status === 0) return stdout.trim().split("\n");
+  if (status === 1) return [];
+  return null;
+}
+
 export interface ResumeSettings {
   /** The global `continueThreadsAfterServerUpdate`, on unless the user turned it off. */
   readonly global: boolean;

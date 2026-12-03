@@ -6,6 +6,7 @@ import {
   DEFAULT_GRACE_MS,
   isInstalledServerRunning,
   parseGrace,
+  pgrepMatches,
   readRestartThreads,
   readResumeOutcome,
   readResumeSettings,
@@ -119,6 +120,20 @@ describe("classifyAppBinaryProcess", () => {
     );
     assert.strictEqual(classify(`/usr/bin/lldb ${binary}`), null);
     assert.strictEqual(classify("/usr/bin/node scripts/install-fork-desktop.ts"), null);
+  });
+});
+
+describe("pgrepMatches", () => {
+  // A Dec 2 install read one failed check as "the app quit", stopped waiting and cut six
+  // working turns.
+  it("treats a failed process check as unknown, not as the app having quit", () => {
+    assert.deepStrictEqual(pgrepMatches(0, "12 /Applications/a\n34 /Applications/b\n"), [
+      "12 /Applications/a",
+      "34 /Applications/b",
+    ]);
+    assert.deepStrictEqual(pgrepMatches(1, ""), []);
+    assert.isNull(pgrepMatches(3, ""));
+    assert.isNull(pgrepMatches(null, ""));
   });
 });
 

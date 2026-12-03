@@ -15,6 +15,7 @@ import {
   formatGrace,
   isInstalledServerRunning,
   parseGrace,
+  pgrepMatches,
   readRestartThreads,
   readResumeOutcome,
   readResumeSettings,
@@ -53,6 +54,7 @@ const BACKGROUND_ROLLBACK_FLAG = "--background-rollback";
 const RESUME_CHECK_MS = 180_000;
 // Database updates on a large T3 home can take minutes before the relaunched server starts.
 const SERVER_START_WAIT_MS = 600_000;
+const PGREP_ATTEMPTS = 5;
 const SERVER_RUNTIME_FILE = NodePath.join(USERDATA_DIR, "server-runtime.json");
 const BACKGROUND_INSTALL_FLAG = "--background-install";
 const CONNECT_ENV_KEYS = [
@@ -335,14 +337,26 @@ function appBinaryProcesses(): ReadonlyArray<{
   readonly kind: "app" | "tool";
 }> {
   const pattern = `${INSTALLED_APP}/Contents/MacOS/`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return capture("pgrep", ["-a", "-l", "-f", pattern])
-    .split("\n")
-    .flatMap((line) => {
-      const match = /^(\d+) (.*)$/.exec(line);
-      if (!match) return [];
-      const kind = classifyAppBinaryProcess(match[2]!, INSTALLED_APP, TOOLS_DIR);
-      return kind === null ? [] : [{ pid: Number(match[1]), command: match[2]!, kind }];
+  let lines: ReadonlyArray<string> | null = null;
+  let failure = "";
+  // A failed pgrep is usually a passing hiccup while agents start and stop many processes.
+  for (let attempt = 1; lines === null && attempt <= PGREP_ATTEMPTS; attempt++) {
+    if (attempt > 1) NodeChildProcess.spawnSync("sleep", ["1"]);
+    const result = NodeChildProcess.spawnSync("pgrep", ["-a", "-l", "-f", pattern], {
+      encoding: "utf8",
     });
+    lines = pgrepMatches(result.status, result.stdout ?? "");
+    failure = result.error?.message ?? `exit ${result.status}: ${(result.stderr ?? "").trim()}`;
+  }
+  if (lines === null) {
+    throw new Error(`Could not tell whether ${PRODUCT_NAME} is running (pgrep ${failure}).`);
+  }
+  return lines.flatMap((line) => {
+    const match = /^(\d+) (.*)$/.exec(line);
+    if (!match) return [];
+    const kind = classifyAppBinaryProcess(match[2]!, INSTALLED_APP, TOOLS_DIR);
+    return kind === null ? [] : [{ pid: Number(match[1]), command: match[2]!, kind }];
+  });
 }
 
 function appIsRunning(): boolean {
@@ -385,7 +399,11 @@ function waitUntilNoAgentIsWorking(limitMs: number | null) {
   const deadline = limitMs === null ? Number.POSITIVE_INFINITY : Date.now() + limitMs;
   let quietChecks = 0;
   let reported = "";
-  while (quietChecks < 2 && appIsRunning()) {
+  while (quietChecks < 2) {
+    if (!appIsRunning()) {
+      console.log(`[fork-install] ${PRODUCT_NAME} is not running`);
+      return;
+    }
     const working = workingAgentTurns();
     quietChecks = working.length === 0 ? quietChecks + 1 : 0;
     if (working.length > 0 && Date.now() >= deadline) {
