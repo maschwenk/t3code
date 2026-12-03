@@ -801,6 +801,9 @@ export const make = Effect.gen(function* () {
             "default",
             "--metrics",
             "127.0.0.1:0",
+            // Refuses a classical-only key exchange with the edge. Needs cloudflared
+            // 2026.10.3+ (CLOUDFLARED_MIN_VERSION) to keep working on the HTTP/2 fallback.
+            "--post-quantum",
             ...(http2 ? ["--protocol", "http2"] : []),
             "run",
           ],

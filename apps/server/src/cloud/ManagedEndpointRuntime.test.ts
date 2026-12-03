@@ -758,7 +758,12 @@ describe("CloudManagedEndpointRuntime", () => {
         const fixture = yield* makeTransportSpawner();
         const runtime = yield* start(fixture.spawner);
         yield* runtime.applyConfig(tunnelConfig);
-        expect(fixture.spawned[0]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
+        expect(fixture.spawned[0]!.args.slice(-4)).toEqual([
+          "--post-quantum",
+          "--protocol",
+          "http2",
+          "run",
+        ]);
       }).pipe(Effect.scoped);
     }),
   );
@@ -1132,6 +1137,7 @@ describe("CloudManagedEndpointRuntime", () => {
           "default",
           "--metrics",
           "127.0.0.1:0",
+          "--post-quantum",
           "run",
         ],
         [
@@ -1143,6 +1149,7 @@ describe("CloudManagedEndpointRuntime", () => {
           "default",
           "--metrics",
           "127.0.0.1:0",
+          "--post-quantum",
           "run",
         ],
       ]);
