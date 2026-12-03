@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   documentUri: "file:///documents",
   pickFile: vi.fn(),
   pickMedia: vi.fn(),
+  requestCameraPermission: vi.fn(),
+  takePhoto: vi.fn(),
   copy: vi.fn(),
   delete: vi.fn(),
   open: vi.fn(),
@@ -85,7 +87,11 @@ vi.mock("expo-file-system", () => {
   };
 });
 
-vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: mocks.pickMedia }));
+vi.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: mocks.pickMedia,
+  launchCameraAsync: mocks.takePhoto,
+  requestCameraPermissionsAsync: mocks.requestCameraPermission,
+}));
 vi.mock("expo-document-picker", () => ({ getDocumentAsync: mocks.pickFile }));
 vi.mock("expo-image-manipulator", () => ({
   SaveFormat: { JPEG: "jpeg", PNG: "png", WEBP: "webp" },
@@ -119,6 +125,8 @@ describe("composer file attachments", () => {
     mocks.documentUri = "file:///documents";
     mocks.pickFile.mockReset();
     mocks.pickMedia.mockReset();
+    mocks.requestCameraPermission.mockReset();
+    mocks.takePhoto.mockReset();
     mocks.copy.mockReset();
     mocks.delete.mockReset();
     mocks.open.mockReset();
@@ -508,6 +516,68 @@ describe("composer file attachments", () => {
       await expect(pickComposerMedia({ existingCount: 0, maxVideoBytes: 1024 })).resolves.toEqual({
         attachments: [],
         error: "Could not download video from iCloud.",
+      });
+      expect(isForegroundHandoffActive()).toBe(false);
+    });
+  });
+
+  describe("camera photos", () => {
+    const snapshot: ImagePickerAsset = {
+      uri: "file:///camera/snapshot.png",
+      type: "image",
+      fileName: null,
+      mimeType: "image/png",
+      fileSize: 3,
+      width: 1,
+      height: 1,
+    };
+
+    beforeEach(() => {
+      mocks.readBase64.mockResolvedValue("YWJj");
+    });
+
+    it("attaches the photo taken with the camera without opening the photo library", async () => {
+      mocks.requestCameraPermission.mockResolvedValue({ granted: true });
+      mocks.takePhoto.mockImplementation(async () => {
+        expect(isForegroundHandoffActive()).toBe(true);
+        return { canceled: false, assets: [snapshot] };
+      });
+
+      const result = await pickComposerMedia({
+        existingCount: 0,
+        source: "camera",
+        maxVideoBytes: 50 * 1024 * 1024,
+      });
+
+      expect(result).toEqual({
+        attachments: [expect.objectContaining({ type: "image", mimeType: "image/png" })],
+        error: null,
+      });
+      expect(mocks.takePhoto).toHaveBeenCalledWith(
+        expect.objectContaining({ mediaTypes: ["images"], base64: false }),
+      );
+      expect(mocks.pickMedia).not.toHaveBeenCalled();
+      expect(isForegroundHandoffActive()).toBe(false);
+    });
+
+    it("tells the user to turn camera access on in Settings when it was denied", async () => {
+      mocks.requestCameraPermission.mockResolvedValue({ granted: false });
+
+      await expect(pickComposerMedia({ existingCount: 0, source: "camera" })).resolves.toEqual({
+        attachments: [],
+        error: "Turn on camera access in Settings to take a photo.",
+      });
+      expect(mocks.takePhoto).not.toHaveBeenCalled();
+      expect(isForegroundHandoffActive()).toBe(false);
+    });
+
+    it("reports a camera that cannot open, such as on a simulator", async () => {
+      mocks.requestCameraPermission.mockResolvedValue({ granted: true });
+      mocks.takePhoto.mockRejectedValue(new Error("Camera not available on simulator"));
+
+      await expect(pickComposerMedia({ existingCount: 0, source: "camera" })).resolves.toEqual({
+        attachments: [],
+        error: "Camera not available on simulator",
       });
       expect(isForegroundHandoffActive()).toBe(false);
     });
