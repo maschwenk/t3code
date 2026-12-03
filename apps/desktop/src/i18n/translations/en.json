@@ -91,6 +91,7 @@
   "744985ab3a0d1e4e": "Cancel",
   "7fbe6d61df6b59b8": ["Open this ", ["protocol"], " link?"],
   "e2bde7802b0fb8b2": ["A page in the browser wants to open another application:\n\n", ["url"]],
+  "d56d0f74efe48a17": ["Always allow ", ["host"], " to open ", ["protocol"], " links"],
   "c4e4ae0b8fe1b147": "Trust and Remember",
   "1c99bdb4ea717497": [["host"], " has an untrusted certificate"],
   "cf80c5ce72c27154": ["Issued to: ", ["name"]],

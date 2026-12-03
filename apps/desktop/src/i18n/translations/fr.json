@@ -95,6 +95,7 @@
   "744985ab3a0d1e4e": "Annuler",
   "7fbe6d61df6b59b8": ["Ouvrir ce lien ", ["protocol"], " ?"],
   "e2bde7802b0fb8b2": ["Une page du navigateur veut ouvrir une autre application :\n\n", ["url"]],
+  "d56d0f74efe48a17": ["Toujours autoriser ", ["host"], " à ouvrir les liens ", ["protocol"]],
   "c4e4ae0b8fe1b147": "Faire confiance et mémoriser",
   "1c99bdb4ea717497": [["host"], " a un certificat non fiable"],
   "cf80c5ce72c27154": ["Délivré à : ", ["name"]],

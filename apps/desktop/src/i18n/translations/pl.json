@@ -91,6 +91,7 @@
   "744985ab3a0d1e4e": "Anuluj",
   "7fbe6d61df6b59b8": ["Otworzyć ten link ", ["protocol"], "?"],
   "e2bde7802b0fb8b2": ["Strona w przeglądarce chce otworzyć inną aplikację:\n\n", ["url"]],
+  "d56d0f74efe48a17": ["Zawsze zezwalaj ", ["host"], " na otwieranie linków ", ["protocol"]],
   "c4e4ae0b8fe1b147": "Zaufaj i zapamiętaj",
   "1c99bdb4ea717497": [["host"], " używa niezaufanego certyfikatu"],
   "cf80c5ce72c27154": ["Wydany dla: ", ["name"]],

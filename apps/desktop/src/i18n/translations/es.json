@@ -95,6 +95,7 @@
   "744985ab3a0d1e4e": "Cancelar",
   "7fbe6d61df6b59b8": ["¿Abrir este enlace ", ["protocol"], "?"],
   "e2bde7802b0fb8b2": ["Una página del navegador quiere abrir otra aplicación:\n\n", ["url"]],
+  "d56d0f74efe48a17": ["Permitir siempre que ", ["host"], " abra enlaces ", ["protocol"]],
   "c4e4ae0b8fe1b147": "Confiar y recordar",
   "1c99bdb4ea717497": [["host"], " tiene un certificado que no es de confianza"],
   "cf80c5ce72c27154": ["Emitido para: ", ["name"]],

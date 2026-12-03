@@ -81,11 +81,12 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 
 const { showMessageBox, showErrorBox } = vi.hoisted(() => ({
+  /** Returns the clicked button, or the whole result to report the checkbox too. */
   showMessageBox: vi.fn<
     (
       options: Electron.MessageBoxOptions,
       owner?: Electron.BrowserWindow,
-    ) => number | Promise<number>
+    ) => number | Electron.MessageBoxReturnValue | Promise<number | Electron.MessageBoxReturnValue>
   >(() => 1),
   showErrorBox: vi.fn<(title: string, content: string) => void>(),
 }));
@@ -93,10 +94,10 @@ const layerDialog = Layer.succeed(ElectronDialog.ElectronDialog, {
   pickFolder: () => Effect.die("unused"),
   pickFiles: () => Effect.die("unused"),
   showMessageBox: (options, owner) =>
-    Effect.promise(async () => ({
-      response: await showMessageBox(options, owner),
-      checkboxChecked: false,
-    })),
+    Effect.promise(async () => {
+      const answer = await showMessageBox(options, owner);
+      return typeof answer === "number" ? { response: answer, checkboxChecked: false } : answer;
+    }),
   showErrorBox: (title, content) => Effect.sync(() => showErrorBox(title, content)),
 });
 const layer = BrowserSession.layer.pipe(
@@ -503,6 +504,81 @@ describe("BrowserSession", () => {
       }
       assert.strictEqual(showMessageBox.mock.calls.length, 2);
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("opens an app's links without asking once the user always allows the site", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      storage.root = yield* fileSystem.makeTempDirectoryScoped();
+      const startApp = Effect.gen(function* () {
+        const browserSessions = yield* BrowserSession.BrowserSession;
+        const partition = yield* browserSessions.getPartition("scope-a");
+        yield* browserSessions.getSession("scope-a");
+        const requestHandler =
+          sessions.get(partition)?.setPermissionRequestHandler.mock.calls[0]?.[0];
+        assert.isFunction(requestHandler);
+        const open = (requestingUrl: string, externalURL: string) =>
+          Effect.callback<boolean>((resume) => {
+            requestHandler(
+              null,
+              "openExternal",
+              (granted: boolean) => resume(Effect.succeed(granted)),
+              { requestingUrl, externalURL, isMainFrame: true },
+            );
+          });
+        return { browserSessions, partition, open };
+      });
+      const forgeLink = "forge-desktop://open?path=%2Freview%2F1";
+
+      yield* Effect.gen(function* () {
+        const { open } = yield* startApp;
+        showMessageBox.mockReset();
+        showMessageBox.mockReturnValueOnce({ response: 0, checkboxChecked: true });
+        assert.isTrue(yield* open("https://forge.example/review/1", forgeLink));
+        assert.strictEqual(
+          showMessageBox.mock.calls[0]?.[0].checkboxLabel,
+          "Always allow forge.example to open forge-desktop links",
+        );
+        assert.isTrue(yield* open("https://forge.example/inbox", "forge-desktop://open"));
+        assert.strictEqual(showMessageBox.mock.calls.length, 1);
+
+        // The approval covers one app from one site.
+        showMessageBox.mockReturnValue(1);
+        assert.isFalse(yield* open("https://forge.example/", "slack://open"));
+        assert.isFalse(yield* open("https://other.example/", forgeLink));
+        assert.strictEqual(showMessageBox.mock.calls.length, 3);
+
+        // Ticking the box and then cancelling remembers nothing.
+        showMessageBox.mockReturnValueOnce({ response: 1, checkboxChecked: true });
+        assert.isFalse(yield* open("https://cancel.example/", forgeLink));
+        assert.isFalse(yield* open("https://cancel.example/", forgeLink));
+        assert.strictEqual(showMessageBox.mock.calls.length, 5);
+
+        // Like Chrome, an insecure page cannot be always allowed.
+        assert.isFalse(yield* open("http://insecure.example/", forgeLink));
+        assert.isUndefined(showMessageBox.mock.calls[5]?.[0].checkboxLabel);
+      }).pipe(Effect.provide(layer));
+
+      // A restarted app reads the approval back; clearing the profile's cookies forgets it.
+      sessions.clear();
+      appListeners.clear();
+      yield* Effect.gen(function* () {
+        const { browserSessions, partition, open } = yield* startApp;
+        showMessageBox.mockReset();
+        showMessageBox.mockReturnValue(1);
+        assert.isTrue(yield* open("https://forge.example/", forgeLink));
+        assert.strictEqual(showMessageBox.mock.calls.length, 0);
+
+        yield* browserSessions.clearCookies([partition]);
+        assert.isFalse(yield* open("https://forge.example/", forgeLink));
+        assert.strictEqual(showMessageBox.mock.calls.length, 1);
+        assert.isFalse(
+          yield* fileSystem.exists(
+            `${sessions.get(partition)!.storagePath}/t3code-app-link-approvals.json`,
+          ),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([
