@@ -95,6 +95,7 @@
   "744985ab3a0d1e4e": "Avbryt",
   "7fbe6d61df6b59b8": ["Öppna den här ", ["protocol"], "-länken?"],
   "e2bde7802b0fb8b2": ["En sida i webbläsaren vill öppna ett annat program:\n\n", ["url"]],
+  "d56d0f74efe48a17": ["Tillåt alltid ", ["host"], " att öppna ", ["protocol"], "-länkar"],
   "c4e4ae0b8fe1b147": "Lita på och kom ihåg",
   "1c99bdb4ea717497": [["host"], " har ett certifikat som inte är betrott"],
   "cf80c5ce72c27154": ["Utfärdat till: ", ["name"]],

@@ -172,6 +172,32 @@ const promptCertificateName = (name: string): string => {
 const promptCertificateDate = (seconds: number): string =>
   DateTime.formatIsoDateUtc(DateTime.makeUnsafe(seconds * 1000));
 
+/** A site the user lets open one kind of app link without asking, like Chrome's "Always allow". */
+const AppLinkApproval = Schema.Struct({
+  origin: Schema.String,
+  /** The scheme without its colon, e.g. `slack`. */
+  protocol: Schema.String,
+});
+type AppLinkApproval = typeof AppLinkApproval.Type;
+const AppLinkApprovalsJson = Schema.fromJsonString(Schema.Array(AppLinkApproval));
+const decodeAppLinkApprovals = Schema.decodeEffect(AppLinkApprovalsJson);
+const encodeAppLinkApprovals = Schema.encodeEffect(AppLinkApprovalsJson);
+
+const appLinkApprovalKey = ({ origin, protocol }: AppLinkApproval): string =>
+  JSON.stringify([origin, protocol]);
+
+/** Kept beside the profile's cookies, so clearing them forgets it, like certificate approvals. */
+const APP_LINK_APPROVALS_FILE = "t3code-app-link-approvals.json";
+
+/** The app links a user always allows in one preview Session. */
+interface AppLinkTrust {
+  /** `null` for an incognito Session, whose approvals end with the process. */
+  readonly file: string | null;
+  readonly approvals: Map<string, AppLinkApproval>;
+  /** Bumped by each revocation, so an answer to an older prompt cannot restore an approval. */
+  revocations: number;
+}
+
 /** The certificates a user accepted in one preview Session. */
 interface CertificateTrust {
   /** `null` for an incognito Session, whose approvals end with the process. */
@@ -363,29 +389,34 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   // One prompt at a time, so a page cannot stack dialogs by looping a deep link.
   let permissionPromptOpen = false;
   let mediaRecoveryOpen = false;
-  /** Settles with `undefined` when the user gave no answer: another prompt was open or the dialog failed. */
+  /**
+   * Settles with `undefined` when the user gave no answer: another prompt was open or the dialog failed.
+   * `checked` reports the prompt's `checkboxLabel` box, when it has one.
+   */
   const promptPermission = (
     requester: WebContents | null,
     prompt: {
       readonly buttons: readonly [allow: string, deny: string];
       readonly message: string;
       readonly detail?: string;
+      readonly checkboxLabel?: string;
     },
-    callback: (answer: boolean | undefined) => void,
+    callback: (answer: boolean | undefined, checked: boolean) => void,
   ): void => {
     if (permissionPromptOpen || requester?.isDestroyed()) {
-      callback(undefined);
+      callback(undefined, false);
       return;
     }
     permissionPromptOpen = true;
     const dismiss = new AbortController();
     const abandon = () => dismiss.abort();
     requester?.once("destroyed", abandon);
-    const settle = (answer: boolean | undefined) =>
+    const settle = (answer: boolean | undefined, checked = false) =>
       Effect.sync(() => {
         permissionPromptOpen = false;
         requester?.off("destroyed", abandon);
-        callback(dismiss.signal.aborted || requester?.isDestroyed() ? undefined : answer);
+        const answered = !dismiss.signal.aborted && requester?.isDestroyed() !== true;
+        callback(answered ? answer : undefined, answered && checked);
       });
     runFork(
       electronDialog
@@ -399,20 +430,103 @@ export const make = Effect.gen(function* BrowserSessionMake() {
             cancelId: 1,
             message: prompt.message,
             ...(prompt.detail === undefined ? {} : { detail: prompt.detail }),
+            ...(prompt.checkboxLabel === undefined
+              ? {}
+              : { checkboxLabel: prompt.checkboxLabel, checkboxChecked: false }),
           },
           platform === "win32" ? undefined : previewHostWindow(requester),
         )
         .pipe(
-          Effect.map(({ response }): boolean | undefined => response === 0),
-          Effect.orElseSucceed(() => undefined),
-          Effect.flatMap(settle),
+          Effect.flatMap(({ response, checkboxChecked }) =>
+            settle(response === 0, checkboxChecked),
+          ),
+          Effect.catch(() => settle(undefined)),
           Effect.onInterrupt(() => settle(undefined)),
         ),
     );
   };
+
+  const appLinkTrust = new WeakMap<Session, AppLinkTrust>();
+  const writeAppLinkApprovals = yield* Semaphore.make(1);
+  const loadAppLinkTrust = Effect.fn("BrowserSession.loadAppLinkTrust")(function* (
+    browserSession: Session,
+  ) {
+    const file =
+      browserSession.storagePath == null
+        ? null
+        : path.join(browserSession.storagePath, APP_LINK_APPROVALS_FILE);
+    const approvals: ReadonlyArray<AppLinkApproval> =
+      file === null
+        ? []
+        : yield* fileSystem.readFileString(file).pipe(
+            Effect.flatMap(decodeAppLinkApprovals),
+            Effect.catchTags({
+              PlatformError: (error) =>
+                error.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.fail(error),
+            }),
+            Effect.catch((cause) =>
+              Effect.logWarning("Ignored saved app link approvals.", { file, cause }).pipe(
+                Effect.as([]),
+              ),
+            ),
+          );
+    const trust: AppLinkTrust = {
+      file,
+      approvals: new Map(approvals.map((approval) => [appLinkApprovalKey(approval), approval])),
+      revocations: 0,
+    };
+    return trust;
+  });
+  const writeAppLinkApprovalsFile = Effect.fn("BrowserSession.writeAppLinkApprovalsFile")(
+    function* (file: string, approvals: ReadonlyMap<string, AppLinkApproval>) {
+      if (approvals.size === 0) return yield* fileSystem.remove(file, { force: true });
+      yield* fileSystem.makeDirectory(path.dirname(file), { recursive: true });
+      yield* fileSystem.writeFileString(
+        file,
+        yield* encodeAppLinkApprovals([...approvals.values()]),
+      );
+    },
+  );
+  /**
+   * Remembered only once saved, so an approval never silently ends at restart; the link opens
+   * either way. Writes share one lock, so a slower write cannot restore stale data.
+   */
+  const rememberAppLink = Effect.fn("BrowserSession.rememberAppLink")(function* (
+    trust: AppLinkTrust,
+    approval: AppLinkApproval,
+    revocations: number,
+  ) {
+    if (trust.revocations !== revocations) return;
+    const key = appLinkApprovalKey(approval);
+    if (trust.file !== null) {
+      yield* writeAppLinkApprovalsFile(trust.file, new Map(trust.approvals).set(key, approval));
+      // A revocation during the write queues its own rewrite behind this one.
+      if (trust.revocations !== revocations) return;
+    }
+    trust.approvals.set(key, approval);
+  }, writeAppLinkApprovals.withPermits(1));
+  /** Rewrites the file from memory, even when memory is already empty, so a retried clear still deletes it. */
+  const saveAppLinkApprovals = Effect.fn("BrowserSession.saveAppLinkApprovals")(function* (
+    trust: AppLinkTrust,
+  ) {
+    if (trust.file !== null) yield* writeAppLinkApprovalsFile(trust.file, trust.approvals);
+  }, writeAppLinkApprovals.withPermits(1));
+  /** Clearing a profile's cookies also forgets the app links its user always allowed. */
+  const revokeAppLinks = Effect.fn("BrowserSession.revokeAppLinks")(function* (
+    browserSession: Session,
+  ) {
+    const trust = appLinkTrust.get(browserSession);
+    if (trust === undefined) return;
+    trust.revocations += 1;
+    trust.approvals.clear();
+    yield* saveAppLinkApprovals(trust);
+  });
+
   /** Electron launches external protocols after granting openExternal; untrusted pages require confirmation. */
   const confirmOpenExternal = (
     requester: WebContents | null,
+    trust: AppLinkTrust | undefined,
+    requestingUrl: string | undefined,
     rawUrl: string | undefined,
     callback: (granted: boolean) => void,
   ): void => {
@@ -421,6 +535,18 @@ export const make = Effect.gen(function* BrowserSessionMake() {
       callback(false);
       return;
     }
+    const protocol = new URL(url).protocol.slice(0, -1);
+    // Like Chrome, only a secure page may be always allowed: anyone on the network can speak for an http: one.
+    const origin =
+      requestingUrl !== undefined && isPotentiallyTrustworthy(requestingUrl)
+        ? permissionOrigin(requestingUrl)
+        : null;
+    const approval = trust === undefined || origin === null ? null : { origin, protocol };
+    if (approval !== null && trust?.approvals.has(appLinkApprovalKey(approval))) {
+      callback(true);
+      return;
+    }
+    const revocations = trust?.revocations ?? 0;
     promptPermission(
       requester,
       {
@@ -428,12 +554,33 @@ export const make = Effect.gen(function* BrowserSessionMake() {
           m(msg({ context: "button, opens a link in another app" })`Open`),
           m(msg("Cancel")),
         ],
-        message: m(msg`Open this ${{ protocol: new URL(url).protocol.slice(0, -1) }} link?`),
+        message: m(msg`Open this ${{ protocol }} link?`),
         detail: m(msg`A page in the browser wants to open another application:
 
 ${{ url: truncateForPrompt(url) }}`),
+        ...(approval === null
+          ? {}
+          : {
+              checkboxLabel: m(
+                msg`Always allow ${{ host: new URL(approval.origin).host }} to open ${{ protocol }} links`,
+              ),
+            }),
       },
-      (answer) => callback(answer === true),
+      (answer, alwaysAllow) => {
+        if (answer !== true || !alwaysAllow || approval === null || trust === undefined) {
+          callback(answer === true);
+          return;
+        }
+        // Saved before the link opens, so links the page opens next see the approval.
+        runFork(
+          rememberAppLink(trust, approval, revocations).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to save an app link approval.", { cause }),
+            ),
+            Effect.ensuring(Effect.sync(() => callback(true))),
+          ),
+        );
+      },
     );
   };
 
@@ -668,6 +815,17 @@ ${{ url: truncateForPrompt(url) }}`),
       return yield* new BrowserSessionStorageClearError({ partition, cause: saved.failure });
     }
   });
+  /** Forgets certificates and app links together; a failure to forget one still forgets the other. */
+  const revokeApprovals = Effect.fn("BrowserSession.revokeApprovals")(function* (
+    partition: string,
+    browserSession: Session,
+  ) {
+    const appLinks = yield* revokeAppLinks(browserSession).pipe(Effect.result);
+    yield* revokeCertificates(partition, browserSession);
+    if (Result.isFailure(appLinks)) {
+      return yield* new BrowserSessionStorageClearError({ partition, cause: appLinks.failure });
+    }
+  });
 
   /** Camera and microphone answers by Session; clearing a profile's cookies forgets them too. */
   const mediaConsentBySession = new WeakMap<Session, MediaConsent>();
@@ -877,6 +1035,8 @@ ${{ url: truncateForPrompt(url) }}`),
               if (permission === "openExternal") {
                 confirmOpenExternal(
                   webContents,
+                  appLinkTrust.get(browserSession),
+                  details.requestingUrl,
                   "externalURL" in details ? details.externalURL : undefined,
                   callback,
                 );
@@ -950,9 +1110,10 @@ ${{ url: truncateForPrompt(url) }}`),
           }),
       }).pipe(
         Effect.flatMap((browserSession) =>
-          loadCertificateTrust(browserSession).pipe(
-            Effect.map((trust) => {
+          Effect.all([loadCertificateTrust(browserSession), loadAppLinkTrust(browserSession)]).pipe(
+            Effect.map(([trust, appLinks]) => {
               certificateTrust.set(browserSession, trust);
+              appLinkTrust.set(browserSession, appLinks);
               const next = new Map(sessions);
               next.set(partition, browserSession);
               return [browserSession, next] as const;
@@ -995,7 +1156,7 @@ ${{ url: truncateForPrompt(url) }}`),
                 }),
             }).pipe(Effect.result);
             // Approvals go even when the storage clear fails, since the user asked to forget them.
-            yield* revokeCertificates(partition, browserSession);
+            yield* revokeApprovals(partition, browserSession);
             if (Result.isFailure(cleared)) return yield* cleared.failure;
           }),
         { concurrency: "unbounded", discard: true },
@@ -1006,7 +1167,7 @@ ${{ url: truncateForPrompt(url) }}`),
       for (const [partition, candidate] of sessions) {
         if (candidate !== browserSession) continue;
         forgetMediaDecisions(browserSession);
-        yield* revokeCertificates(partition, browserSession);
+        yield* revokeApprovals(partition, browserSession);
       }
     }),
     clearCache: Effect.fn("BrowserSession.clearCache")(function* (partitions?) {
