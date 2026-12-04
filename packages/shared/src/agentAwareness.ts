@@ -96,6 +96,8 @@ export interface ProjectThreadAwarenessV2Input {
     | "pendingBackgroundTasks"
     | "pendingRuntimeRequest"
     | "settledOverride"
+    | "settledAt"
+    | "latestRunRequestedAt"
     | "status"
     | "title"
     | "updatedAt"
@@ -121,8 +123,14 @@ export function projectThreadAwarenessV2(
   }
   // Resolve the phase first so live or waiting work stays visible after settlement.
   const runStatus = thread.activityRunStatus ?? thread.status;
+  // A scheduled check runs without reopening its settled thread, so its result still alerts.
+  const ranAfterSettling =
+    thread.settledAt != null &&
+    thread.latestRunRequestedAt != null &&
+    DateTime.toEpochMillis(thread.latestRunRequestedAt) > DateTime.toEpochMillis(thread.settledAt);
   if (
     thread.settledOverride === "settled" &&
+    !ranAfterSettling &&
     (phase === "completed" ||
       phase === "failed" ||
       (phase === "running" && runStatus === "completed")) &&

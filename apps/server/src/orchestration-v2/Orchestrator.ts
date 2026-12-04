@@ -6313,8 +6313,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (request?.scheduledTaskId === undefined) return;
     // Settled after the check was sent: someone, or the run itself, chose to settle it.
     if (
-      thread.settledAt !== null &&
-      DateTime.toEpochMillis(thread.settledAt) > DateTime.toEpochMillis(run.requestedAt)
+      thread.settledAt === null ||
+      DateTime.toEpochMillis(thread.settledAt) >= DateTime.toEpochMillis(run.requestedAt)
     ) {
       return;
     }

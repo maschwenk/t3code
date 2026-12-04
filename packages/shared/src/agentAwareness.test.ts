@@ -31,6 +31,8 @@ describe("projectThreadAwarenessV2", () => {
         | "pendingRuntimeRequest"
         | "lineage"
         | "settledOverride"
+        | "settledAt"
+        | "latestRunRequestedAt"
       >
     > = {},
   ) => ({
@@ -45,6 +47,8 @@ describe("projectThreadAwarenessV2", () => {
     status: "running" as const,
     pendingRuntimeRequest: null,
     settledOverride: null,
+    settledAt: null,
+    latestRunRequestedAt: null,
     updatedAt,
     ...overrides,
   });
@@ -182,6 +186,30 @@ describe("projectThreadAwarenessV2", () => {
       }),
     ).toBeNull();
   });
+
+  it.each(["completed", "failed"] as const)(
+    "alerts on a scheduled check that finished %s on a thread settled before it started",
+    (status) => {
+      const settledAt = DateTime.makeUnsafe("2026-12-04T04:00:00.000Z");
+      const thread = (latestRunRequestedAt: DateTime.Utc) =>
+        v2Thread({ status, settledOverride: "settled", settledAt, latestRunRequestedAt });
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: thread(DateTime.add(settledAt, { minutes: 15 })),
+        }),
+      ).toMatchObject({ phase: status });
+      // Work that was already done when the thread settled stays dismissed.
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: thread(DateTime.subtract(settledAt, { minutes: 15 })),
+        }),
+      ).toBeNull();
+    },
+  );
 
   it.each(["starting", "running", "waiting"] as const)(
     "keeps settled %s work visible",
