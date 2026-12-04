@@ -28,7 +28,10 @@ import {
   createRestorePoint,
   listRestorePoints,
   pruneRestorePoints,
+  removeTree,
   restoreFromPoint,
+  returnAppFromPoint,
+  type RestorePoint,
   type RestoreTargets,
 } from "./lib/fork-install-backup.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
@@ -42,6 +45,7 @@ const TOOLS_DIR = NodePath.join(NodeOS.homedir(), ".t3", "tools");
 const STATE_DB = NodePath.join(USERDATA_DIR, "statev2.sqlite");
 const SETTINGS_FILE = NodePath.join(USERDATA_DIR, "settings.json");
 const BACKUPS_DIR = NodePath.join(NodeOS.homedir(), ".t3", "backups");
+const INSTALL_LOCK = NodePath.join(BACKUPS_DIR, "install.lock");
 const RESTORE_TARGETS: RestoreTargets = {
   userdata: USERDATA_DIR,
   tools: TOOLS_DIR,
@@ -723,6 +727,77 @@ function waitForInstalledServer() {
   );
 }
 
+/**
+ * A failed install would otherwise leave the Mac with no T3 at all, and no agent running to
+ * notice, until someone opens it by hand.
+ */
+function putBackOldApp(point: RestorePoint | null, reopen: boolean) {
+  // Each step runs even when the one before it fails, so a stuck backup never blocks the reopen.
+  const attempt = (what: string, step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      console.error(`[fork-install] Could not ${what}:`, error);
+    }
+  };
+  let appBack = false;
+  if (point) {
+    attempt("put the old app back", () => {
+      returnAppFromPoint({ point, appPath: INSTALLED_APP, platform: "darwin" });
+      appBack = true;
+    });
+  }
+  if (reopen) {
+    attempt("reopen the old app", () => {
+      run("open", ["-a", INSTALLED_APP], { env });
+      console.log(`[fork-install] Reopened the old ${PRODUCT_NAME}`);
+    });
+  }
+  // Until the old app is back in place, the point holds its only copy.
+  if (point && appBack) attempt("delete the unused restore point", () => removeTree(point.path));
+}
+
+/**
+ * One installer at a time replaces the app, whichever checkout started it: two at once could
+ * each move the other's app aside.
+ */
+function holdInstallLock(): () => void {
+  NodeFS.mkdirSync(BACKUPS_DIR, { recursive: true });
+  let reported = false;
+  for (;;) {
+    try {
+      NodeFS.writeFileSync(INSTALL_LOCK, String(process.pid), { flag: "wx" });
+      return () => NodeFS.rmSync(INSTALL_LOCK, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const holder = NodeFS.existsSync(INSTALL_LOCK)
+      ? NodeFS.readFileSync(INSTALL_LOCK, "utf8").trim()
+      : "";
+    const holderIsInstalling =
+      /^\d+$/.test(holder) &&
+      capture("ps", ["-p", holder, "-o", "command="]).includes("install-fork-desktop.ts");
+    if (!holderIsInstalling) {
+      NodeFS.rmSync(INSTALL_LOCK, { force: true });
+      continue;
+    }
+    if (!reported) console.log(`[fork-install] Waiting for the install in pid ${holder} to end`);
+    reported = true;
+    NodeChildProcess.spawnSync("sleep", ["5"]);
+  }
+}
+
+/** Runs once the new app is up: an old backup that won't delete is no reason to fail. */
+function pruneOlderRestorePoints() {
+  try {
+    for (const removed of pruneRestorePoints(BACKUPS_DIR, RESTORE_POINTS_KEPT)) {
+      console.log(`[fork-install] Removed an older restore point: ${removed}`);
+    }
+  } catch (error) {
+    console.error("[fork-install] Could not remove an older restore point:", error);
+  }
+}
+
 function installBuiltApp(builtApp: string) {
   const identity = resolveSigningIdentity();
   if (identity) {
@@ -731,46 +806,73 @@ function installBuiltApp(builtApp: string) {
   } else {
     console.log("[fork-install] No signing identity; keeping the ad-hoc signature.");
   }
-
-  let restart: RestartRecord | null = null;
-  if (NodeFS.existsSync(INSTALLED_APP)) {
-    if (appIsRunning()) restart = recordRestart();
-    quitRunningApp();
-    stopToolDaemons();
-    if (saveRestorePoint) {
-      const point = createRestorePoint({
-        backupsDir: BACKUPS_DIR,
-        targets: RESTORE_TARGETS,
-        appPath: INSTALLED_APP,
-        appVersion: installedAppVersion(),
-        now: new Date(),
-        platform: "darwin",
-      });
-      console.log(
-        `[fork-install] Saved the old app and your data in ${point.path}. ` +
-          `Undo this install with: vp run fork:install --rollback ${point.name}`,
-      );
-      for (const removed of pruneRestorePoints(BACKUPS_DIR, RESTORE_POINTS_KEPT)) {
-        console.log(`[fork-install] Removed an older restore point: ${removed}`);
-      }
-    } else {
-      NodeFS.rmSync(INSTALLED_APP, { recursive: true, force: true });
-    }
+  const releaseInstallLock = holdInstallLock();
+  try {
+    replaceInstalledApp(builtApp);
+  } finally {
+    releaseInstallLock();
   }
-  run("ditto", [builtApp, INSTALLED_APP]);
-  console.log(`[fork-install] Installed ${INSTALLED_APP}`);
+}
+
+function replaceInstalledApp(builtApp: string) {
+  let restart: RestartRecord | null = null;
+  let point: RestorePoint | null = null;
+  const replacing = NodeFS.existsSync(INSTALLED_APP);
+  const wasRunning = replacing && appIsRunning();
+  if (wasRunning) restart = recordRestart();
+  try {
+    if (replacing) {
+      quitRunningApp();
+      stopToolDaemons();
+      if (saveRestorePoint) {
+        point = createRestorePoint({
+          backupsDir: BACKUPS_DIR,
+          targets: RESTORE_TARGETS,
+          appPath: INSTALLED_APP,
+          appVersion: installedAppVersion(),
+          now: new Date(),
+          platform: "darwin",
+        });
+        console.log(
+          `[fork-install] Saved the old app and your data in ${point.path}. ` +
+            `Undo this install with: vp run fork:install --rollback ${point.name}`,
+        );
+      } else {
+        NodeFS.rmSync(INSTALLED_APP, { recursive: true, force: true });
+      }
+    }
+    run("ditto", [builtApp, INSTALLED_APP]);
+    console.log(`[fork-install] Installed ${INSTALLED_APP}`);
+    if (launch) run("open", ["-a", INSTALLED_APP], { env });
+  } catch (error) {
+    if (replacing) putBackOldApp(point, wasRunning);
+    throw error;
+  }
 
   if (launch) {
-    run("open", ["-a", INSTALLED_APP], { env });
     waitForInstalledServer();
     if (restart) reportResumes(restart);
     if (!allowNoConnect) assertConnectReachable(INSTALLED_APP);
   } else if (restart?.threads.some((thread) => !thread.waitingOnUser)) {
     console.log("[fork-install] The app continues the cut turns when it next launches.");
   }
+  if (point) pruneOlderRestorePoints();
 }
 
 if (backgroundInstall && graceMs !== 0) waitUntilNoAgentIsWorking(graceMs);
+// A later run stops a waiting installer with SIGTERM; once installing, stopping it could leave
+// the old app moved out and the new one not yet in.
+if (backgroundInstall) {
+  process.on("SIGTERM", () => {
+    console.log("[fork-install] Ignored a stop request: the install has started");
+  });
+  if (
+    NodeFS.existsSync(installerPidFile) &&
+    NodeFS.readFileSync(installerPidFile, "utf8").trim() === String(process.pid)
+  ) {
+    NodeFS.rmSync(installerPidFile, { force: true });
+  }
+}
 
 const extractDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-fork-install-"));
 try {

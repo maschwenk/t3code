@@ -12,6 +12,7 @@ import {
   listRestorePoints,
   pruneRestorePoints,
   restoreFromPoint,
+  returnAppFromPoint,
   type RestoreTargets,
 } from "./fork-install-backup.ts";
 
@@ -190,4 +191,59 @@ describe("fork install restore points", () => {
       ["v10", "v09"],
     );
   });
+
+  it("deletes an old restore point that holds an agent runtime's read-only version folder", () => {
+    const home = makeHome();
+    addReadOnlyRuntime(home);
+    const save = (hour: string) => {
+      home.write(NodePath.join(home.appPath, "Contents/Info.plist"), `app ${hour}`);
+      return createRestorePoint({
+        backupsDir: home.backupsDir,
+        targets: home.targets,
+        appPath: home.appPath,
+        appVersion: `v${hour}`,
+        now: at(`2026-12-02T${hour}:00:00.000Z`),
+        platform: HOST_PLATFORM,
+      });
+    };
+    const older = save("08");
+    save("09");
+
+    pruneRestorePoints(home.backupsDir, 1);
+
+    assert.isFalse(NodeFS.existsSync(older.path));
+    assert.deepStrictEqual(
+      listRestorePoints(home.backupsDir).map((point) => point.appVersion),
+      ["v09"],
+    );
+  });
+
+  it("an install that fails before the new app is in place puts the old app back", () => {
+    const home = makeHome();
+    addReadOnlyRuntime(home);
+    const point = createRestorePoint({
+      backupsDir: home.backupsDir,
+      targets: home.targets,
+      appPath: home.appPath,
+      appVersion: "0.1.10-fork.20261201.cb2fc3dd2174",
+      now: at("2026-12-02T10:00:00.000Z"),
+      platform: HOST_PLATFORM,
+    });
+    // The copy of the new app died halfway.
+    home.write(NodePath.join(home.appPath, "Contents/Info.plist"), "app 0.1.11, half copied");
+
+    returnAppFromPoint({ point, appPath: home.appPath, platform: HOST_PLATFORM });
+
+    assert.strictEqual(home.read(NodePath.join(home.appPath, "Contents/Info.plist")), "app 0.1.10");
+    assert.strictEqual(home.read(NodePath.join(home.targets.userdata, "statev2.sqlite")), "db v1");
+    assert.isFalse(NodeFS.existsSync(NodePath.join(point.path, "app")));
+  });
 });
+
+/** Agent runtimes install each version into a folder they then make read-only. */
+function addReadOnlyRuntime(home: ReturnType<typeof makeHome>) {
+  const version = NodePath.join(home.targets.tools, "antigravity-acp/darwin-arm64/versions/f0d9");
+  home.write(NodePath.join(version, "antigravity"), "agy binary");
+  NodeFS.chmodSync(NodePath.join(version, "antigravity"), 0o500);
+  NodeFS.chmodSync(version, 0o500);
+}
