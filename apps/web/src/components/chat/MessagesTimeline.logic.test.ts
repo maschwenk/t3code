@@ -5460,7 +5460,16 @@ describe("quiet check-ins", () => {
         id: `${id}:work`,
         kind: "work",
         createdAt: at(5),
-        entry: { id: `${id}:work`, createdAt: at(5), runId, label: "Searched mail", tone: "tool" },
+        entry: {
+          id: `${id}:work`,
+          createdAt: at(5),
+          runId,
+          label: "Searched mail",
+          tone: "tool",
+          projectedItem: {
+            item: { id: `${id}:work`, type: "command_execution", status: "completed", runId },
+          } as OrchestrationV2ProjectedTurnItem,
+        },
       },
       {
         id: `${id}:reply`,
@@ -5567,6 +5576,79 @@ describe("quiet check-ins", () => {
     expect(rows.map((row) => row.id)).toEqual(
       expect.arrayContaining(["q2:prompt", "q2:steer", "q2:reply"]),
     );
+  });
+
+  const rowsFor = (timelineEntries: TimelineEntry[]) =>
+    deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      quietRunIds: quiet,
+    });
+
+  it.each([
+    ["pending", "pending"],
+    ["completed", "sent"],
+  ] as const)("keeps a quiet check with a %s feedback approval card in view", (status, answer) => {
+    const [prompt, work, reply] = check("q2", 15, "Filed a bug report for your approval.");
+    const card: TimelineEntry = {
+      id: "q2:feedback",
+      kind: "event",
+      createdAt: "2026-12-04T05:15:20Z",
+      projectedItem: {
+        item: {
+          id: "q2:feedback",
+          type: "feedback_request",
+          runId: RunId.make("q2"),
+          status,
+          feedbackStatus: answer,
+        },
+      } as OrchestrationV2ProjectedTurnItem,
+    };
+    const rows = rowsFor([...check("q1", 0, "No survey link yet."), prompt!, work!, card, reply!]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:feedback", "q2:reply"]));
+  });
+
+  it("keeps a quiet check whose question the user answered in view", () => {
+    const [prompt, work, reply] = check("q2", 15, "Thanks, I'll use that address.");
+    const question: TimelineEntry = {
+      id: "q2:question",
+      kind: "work",
+      createdAt: "2026-12-04T05:15:20Z",
+      entry: {
+        id: "q2:question",
+        createdAt: "2026-12-04T05:15:20Z",
+        runId: RunId.make("q2"),
+        label: "Asked a question",
+        tone: "info",
+        itemType: "user_input_request",
+        projectedItem: {
+          item: { id: "q2:question", type: "user_input_request", status: "completed" },
+        } as OrchestrationV2ProjectedTurnItem,
+      },
+    };
+    const rows = rowsFor([
+      ...check("q1", 0, "No survey link yet."),
+      prompt!,
+      work!,
+      question,
+      reply!,
+    ]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:prompt", "q2:reply"]));
+  });
+
+  it("keeps the tail of a quiet check in view when its prompt is not loaded", () => {
+    // The first history page starts inside q1, after its prompt.
+    const [, work, reply] = check("q1", 0, "No survey link yet.");
+    const rows = rowsFor([work!, reply!, ...check("q2", 15, "No survey link yet.")]);
+    expect(rows.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["q1:reply", "quiet-fold:quiet:q2"]),
+    );
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
   });
 
   it("keeps a quiet check with a subagent card in view, so the child's result shows", () => {

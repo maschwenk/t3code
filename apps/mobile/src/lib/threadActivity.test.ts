@@ -2547,6 +2547,77 @@ describe("quiet check-ins", () => {
     ).toBe(true);
   });
 
+  const keptInView = (card: ReturnType<typeof projected>) => {
+    const presented = present(
+      buildThreadFeed([
+        ...check("q1", 0, "No survey link yet.", 0),
+        q2Prompt!,
+        q2Work!,
+        card,
+        q2Reply!,
+      ]),
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(presented.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["q2:prompt", "q2:reply"]),
+    );
+  };
+
+  it.each([
+    ["pending", "pending"],
+    ["completed", "sent"],
+  ] as const)("keeps a quiet check with a %s feedback approval card in view", (status, answer) => {
+    keptInView(
+      checkInRun(
+        "q2",
+        {
+          ...base("q2:feedback", "2026-12-04T05:15:20.000Z", 2),
+          status,
+          type: "feedback_request",
+          preview: {
+            kind: "bug",
+            subject: "Gmail search drops the survey sender",
+            expected: "The search finds Marina's mail",
+            actual: "It finds nothing",
+            workaround: "Search by subject",
+            trace: null,
+          },
+          feedbackStatus: answer,
+        },
+        4.5,
+      ),
+    );
+  });
+
+  it("keeps a quiet check whose question the user answered in view", () => {
+    const requestId = RuntimeRequestId.make("q2-question");
+    keptInView(
+      checkInRun(
+        "q2",
+        {
+          ...base("q2:question", "2026-12-04T05:15:20.000Z", 2),
+          type: "user_input_request",
+          requestId,
+          questions: [],
+          questionAnswer: { requestId, answers: { email: "work" }, attachmentsByQuestionId: {} },
+        },
+        4.5,
+      ),
+    );
+  });
+
+  it("keeps the tail of a quiet check in view when its prompt is not loaded", () => {
+    // The first history page starts inside q1, after its prompt.
+    const [, q1Work, q1Reply] = check("q1", 0, "No survey link yet.", 0);
+    const presented = present(
+      buildThreadFeed([q1Work!, q1Reply!, ...check("q2", 15, "No survey link yet.", 3)]),
+    );
+    expect(presented.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["q1:reply", "quiet-fold:quiet:q2"]),
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
+  });
+
   it("opens the fold a hidden row between two checks merged them into", () => {
     // Another run's tool call sits between the checks; hiding tools joins them into one fold.
     const between = projected(

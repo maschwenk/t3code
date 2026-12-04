@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   completedQuietRunIds,
   foldableQuietRunIds,
+  quietFoldableTurnItem,
   quietRunStreaks,
   quietRunsFoldLabel,
   type QuietRunItem,
@@ -69,30 +70,69 @@ describe("completedQuietRunIds", () => {
 describe("foldableQuietRunIds", () => {
   const scheduled = { role: "user", text: "Check Gmail.", scheduledTaskId: TASK_ID } as const;
   const typed = { role: "user", text: "Marina sent the link, summarize it." } as const;
-  const quiet = new Set(["quiet", "steered", "typed", "delegating"].map((id) => RunId.make(id)));
   const item = (runId: string, fields: Omit<QuietRunItem, "runId"> = {}): QuietRunItem => ({
     runId: RunId.make(runId),
     ...fields,
   });
+  const foldable = (...items: QuietRunItem[]) =>
+    ids(
+      foldableQuietRunIds(
+        items,
+        (entry) => entry,
+        new Set(items.flatMap((entry) => (entry.runId === null ? [] : [entry.runId]))),
+      ),
+    );
 
-  it("keeps a run in view when a person steered it or started it, or it holds a subagent", () => {
-    const items = [
-      item("quiet", { prompt: scheduled }),
-      item("quiet"),
-      item("steered", { prompt: scheduled }),
-      item("steered", { prompt: typed }),
-      item("typed", { prompt: typed }),
-      item("delegating", { prompt: scheduled }),
-      item("delegating", { live: true }),
-    ];
-    expect(ids(foldableQuietRunIds(items, (entry) => entry, quiet))).toEqual(["quiet"]);
+  it("folds a run one automated prompt started, followed only by finished replies and work", () => {
+    expect(
+      foldable(item("quiet", { prompt: scheduled }), item("quiet", { foldable: true })),
+    ).toEqual(["quiet"]);
+  });
+
+  it("keeps a run in view when a person steered it or started it", () => {
+    expect(
+      foldable(
+        item("steered", { prompt: scheduled }),
+        item("steered", { prompt: typed }),
+        item("typed", { prompt: typed }),
+      ),
+    ).toEqual([]);
   });
 
   it("keeps a run in view when the automation sent it a second message", () => {
-    const items = [item("quiet", { prompt: scheduled }), item("quiet", { prompt: scheduled })];
-    expect(foldableQuietRunIds(items, (entry) => entry, quiet).has(RunId.make("quiet"))).toBe(
-      false,
+    expect(
+      foldable(item("quiet", { prompt: scheduled }), item("quiet", { prompt: scheduled })),
+    ).toEqual([]);
+  });
+
+  it("keeps a run in view when anything but a finished reply or work follows its prompt", () => {
+    expect(foldable(item("card", { prompt: scheduled }), item("card"))).toEqual([]);
+  });
+
+  it("keeps a run in view when its prompt is not loaded", () => {
+    // A history page that starts inside the run holds only its tail.
+    expect(foldable(item("tail", { foldable: true }), item("tail", { foldable: true }))).toEqual(
+      [],
     );
+    expect(foldable(item("late", { foldable: true }), item("late", { prompt: scheduled }))).toEqual(
+      [],
+    );
+  });
+});
+
+describe("quietFoldableTurnItem", () => {
+  it("accepts finished tool work and thinking, and nothing else", () => {
+    expect(quietFoldableTurnItem({ type: "command_execution", status: "completed" })).toBe(true);
+    expect(quietFoldableTurnItem({ type: "dynamic_tool", status: "failed" })).toBe(true);
+    expect(quietFoldableTurnItem({ type: "reasoning", status: "completed" })).toBe(true);
+    expect(quietFoldableTurnItem({ type: "reasoning", status: "running" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "command_execution", status: "waiting" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "approval_request", status: "pending" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "approval_request", status: "completed" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "user_input_request", status: "completed" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "subagent", status: "completed" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "proposed_plan", status: "completed" })).toBe(false);
+    expect(quietFoldableTurnItem({ type: "error", status: "completed" })).toBe(false);
   });
 });
 

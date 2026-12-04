@@ -90,6 +90,7 @@ import { msg, plural, part, type Msg } from "gt-react-native";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import {
   foldableQuietRunIds,
+  quietFoldableTurnItem,
   quietRunsScheduledTaskId,
   quietRunStreaks,
   type QuietRunItem,
@@ -1840,16 +1841,13 @@ function feedEntryQuietItem(entry: ThreadFeedEntry): QuietRunItem {
   if (entry.type === "message") {
     return entry.message.role === "user"
       ? { runId: entry.message.runId, prompt: entry.message }
-      : { runId: entry.message.runId, live: entry.message.streaming };
+      : { runId: entry.message.runId, foldable: !entry.message.streaming };
   }
   if (entry.type === "activity-group") {
     return {
       runId: entry.runId,
-      live: entry.activities.some(
-        (activity) =>
-          activity.projectedItem.item.type === "subagent" ||
-          (activity.projectedItem.item.type !== "reasoning" &&
-            activity.lifecycleStatus === "inProgress"),
+      foldable: entry.activities.every((activity) =>
+        quietFoldableTurnItem(activity.projectedItem.item),
       ),
     };
   }

@@ -2301,7 +2301,16 @@ describe("MessagesTimeline quiet check-ins", () => {
         createdAt: at,
       },
       {
-        ...work(`${id}-search`, { runId, label: "Searched Gmail", tone: "tool" }),
+        ...work(`${id}-search`, {
+          runId,
+          label: "Searched Gmail",
+          tone: "tool",
+          projectedItem: v2Item("command_execution", {
+            id: `${id}-search`,
+            runId,
+            input: "gmail search",
+          }),
+        }),
         createdAt: at,
       },
       {

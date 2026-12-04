@@ -2,6 +2,7 @@ import {
   RunId,
   type OrchestrationV2QuietRun,
   type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
   type ScheduledTaskId,
 } from "@t3tools/contracts";
 import { mFallback, msg, part, plural } from "gt-i18n";
@@ -52,14 +53,42 @@ export interface QuietRunItem {
   readonly runId: RunId | null;
   /** A message sent into the run: its starting prompt, or a steer or follow-up. */
   readonly prompt?: PromptMessage;
-  /** Still working, or a subagent card, whose later result can be news. */
-  readonly live?: boolean;
+  /** Not a prompt: a finished reply, or work that `quietFoldableTurnItem` accepts. */
+  readonly foldable?: boolean;
+}
+
+const QUIET_WORK_ITEM_TYPES: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+  "reasoning",
+]);
+const FINISHED_ITEM_STATUSES: ReadonlySet<OrchestrationV2TurnItem["status"]> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+
+/**
+ * Whether a turn item may sit inside a folded run: finished tool work or thinking. The phone
+ * never shows a todo list, so it counts as foldable on both clients alike.
+ */
+export function quietFoldableTurnItem(
+  item: Pick<OrchestrationV2TurnItem, "type" | "status">,
+): boolean {
+  return (
+    item.type === "todo_list" ||
+    (QUIET_WORK_ITEM_TYPES.has(item.type) && FINISHED_ITEM_STATUSES.has(item.status))
+  );
 }
 
 /**
- * The quiet runs that may fold. A run stays in view while anything in it is live or holds a
- * subagent card, and when a person wrote any of its messages, since a steer into a run its agent
- * already marked quiet is news. Only a run started by one automated prompt folds.
+ * The quiet runs that may fold: a loaded automated prompt starts the run and every later item is
+ * a finished reply or foldable work. Anything else, such as a steer, an approval, question,
+ * subagent or plan card, an error, or live work, keeps the run in view.
  */
 export function foldableQuietRunIds<Item>(
   items: ReadonlyArray<Item>,
@@ -67,23 +96,25 @@ export function foldableQuietRunIds<Item>(
   quietRunIds: ReadonlySet<RunId>,
 ): ReadonlySet<RunId> {
   if (quietRunIds.size === 0) return quietRunIds;
-  const prompted = new Set<RunId>();
+  const seen = new Set<RunId>();
   const blocked = new Set<RunId>();
   for (const item of items) {
-    const { runId, prompt, live } = describe(item);
+    const { runId, prompt, foldable } = describe(item);
     if (runId === null || !quietRunIds.has(runId) || blocked.has(runId)) continue;
-    if (prompt !== undefined) {
-      const { attribution } = resolveUserMessagePresentation(prompt);
-      if (prompted.has(runId) || attribution === null || attribution === "guest") {
-        blocked.add(runId);
-      }
-      prompted.add(runId);
-    }
-    if (live === true) blocked.add(runId);
+    const first = !seen.has(runId);
+    seen.add(runId);
+    const allowed =
+      prompt === undefined ? !first && foldable === true : first && !personWrote(prompt);
+    if (!allowed) blocked.add(runId);
   }
   return blocked.size === 0
     ? quietRunIds
     : new Set([...quietRunIds].filter((runId) => !blocked.has(runId)));
+}
+
+function personWrote(prompt: PromptMessage): boolean {
+  const { attribution } = resolveUserMessagePresentation(prompt);
+  return attribution === null || attribution === "guest";
 }
 
 export interface QuietRunStreak {

@@ -16,6 +16,7 @@ import {
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 import {
   foldableQuietRunIds,
+  quietFoldableTurnItem,
   quietRunsScheduledTaskId,
   quietRunStreaks,
   type QuietRunItem,
@@ -1630,20 +1631,19 @@ function timelineEntryQuietItem(entry: TimelineEntry): QuietRunItem {
     case "message":
       return entry.message.role === "user"
         ? { runId: entry.message.runId ?? null, prompt: entry.message }
-        : { runId: entry.message.runId ?? null, live: entry.message.streaming };
-    case "event":
-      return {
-        runId: entry.projectedItem.item.runId,
-        live: entry.projectedItem.item.type === "subagent",
-      };
-    case "work":
+        : {
+            runId: entry.message.runId ?? null,
+            foldable: entry.message.role === "assistant" && !entry.message.streaming,
+          };
+    case "work": {
+      const item = entry.entry.projectedItem?.item;
       return {
         runId: entry.entry.runId ?? null,
-        live:
-          entry.entry.projectedItem?.item.type === "subagent" ||
-          (entry.entry.itemType !== "reasoning" &&
-            entry.entry.toolLifecycleStatus === "inProgress"),
+        foldable: item !== undefined && quietFoldableTurnItem(item),
       };
+    }
+    case "event":
+      return { runId: entry.projectedItem.item.runId };
     default:
       return { runId: timelineEntryRunId(entry) };
   }
