@@ -422,6 +422,16 @@
   "b54f5b24c2e54e66": [["names"], " a réagi avec l’emoji yeux"],
   "282ea8ade30077e7": "Vous",
   "fdd298e5952bda51": "Répondez à la question pour modifier les messages en file d’attente",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " vérification, rien de nouveau · ", ["time"]],
+        "other": [["count"], " vérifications, rien de nouveau · dernière : ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Contexte, sans code",
   "79ffc779b271fe0b": [
     [

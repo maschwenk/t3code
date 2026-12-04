@@ -391,6 +391,16 @@
   "b54f5b24c2e54e66": [["names"], " reacted with eyes emoji"],
   "282ea8ade30077e7": "You",
   "fdd298e5952bda51": "Answer the question to edit queued messages",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " check, nothing new · ", ["time"]],
+        "other": [["count"], " checks, nothing new · last ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Context, no code",
   "79ffc779b271fe0b": [
     [

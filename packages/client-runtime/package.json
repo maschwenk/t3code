@@ -83,6 +83,10 @@
       "types": "./src/handoff.ts",
       "default": "./src/handoff.ts"
     },
+    "./quiet-runs": {
+      "types": "./src/quietRuns.ts",
+      "default": "./src/quietRuns.ts"
+    },
     "./device/stream": {
       "types": "./src/device/stream.ts",
       "default": "./src/device/stream.ts"

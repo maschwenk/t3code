@@ -1,4 +1,5 @@
-import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
+import { ScheduledTaskId, ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
+import { completedQuietRunIds } from "@t3tools/client-runtime/quiet-runs";
 import {
   CheckpointRef,
   NodeId,
@@ -5430,4 +5431,108 @@ it("updates cached rows whose spacing or setup handoff changed without new conte
     cached,
   );
   expect(next.result).toEqual([{ ...setup, embedded: true }, settledWorking]);
+});
+
+describe("quiet check-ins", () => {
+  const taskId = ScheduledTaskId.make("survey-check");
+  // One scheduled check: its prompt, a tool call, and the reply.
+  const check = (id: string, minute: number, reply: string): TimelineEntry[] => {
+    const at = (second: number) =>
+      `2026-12-04T05:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}Z`;
+    const runId = RunId.make(id);
+    return [
+      {
+        id: `${id}:prompt`,
+        kind: "message",
+        createdAt: at(0),
+        message: {
+          id: MessageId.make(`${id}:prompt`),
+          role: "user",
+          text: "Check Gmail for the survey link.",
+          runId,
+          scheduledTaskId: taskId,
+          streaming: false,
+          createdAt: at(0),
+          updatedAt: at(0),
+        },
+      },
+      {
+        id: `${id}:work`,
+        kind: "work",
+        createdAt: at(5),
+        entry: { id: `${id}:work`, createdAt: at(5), runId, label: "Searched mail", tone: "tool" },
+      },
+      {
+        id: `${id}:reply`,
+        kind: "message",
+        createdAt: at(26),
+        message: {
+          id: MessageId.make(`${id}:reply`),
+          role: "assistant",
+          text: reply,
+          runId,
+          streaming: false,
+          createdAt: at(26),
+          updatedAt: at(26),
+        },
+      },
+    ];
+  };
+  const timelineEntries = [
+    ...check("q1", 0, "No survey link yet."),
+    ...check("q2", 15, "No survey link yet."),
+    ...check("news", 30, "The survey link arrived."),
+    ...check("q3", 45, "No survey link yet."),
+  ];
+  const rowsWith = (quietRunIds: ReadonlySet<RunId>, expandedRunIds?: ReadonlySet<RunId>) =>
+    deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      quietRunIds,
+      ...(expandedRunIds ? { expandedRunIds } : {}),
+    });
+  const quiet = new Set(["q1", "q2", "q3"].map((id) => RunId.make(id)));
+
+  it("folds back-to-back quiet runs into one row, with the run that had news between", () => {
+    const rows = rowsWith(quiet);
+    expect(rows.map((row) => row.id)).toEqual([
+      "quiet-fold:quiet:q1",
+      "news:prompt",
+      "turn-fold:news",
+      "news:reply",
+      "quiet-fold:quiet:q3",
+    ]);
+    expect(rows[0]).toMatchObject({
+      kind: "quiet-fold",
+      count: 2,
+      lastCheckAt: "2026-12-04T05:15:00Z",
+      scheduledTaskId: taskId,
+      expanded: false,
+    });
+    expect(rows[4]).toMatchObject({ kind: "quiet-fold", count: 1, expanded: false });
+  });
+
+  it("opens to the runs exactly as they render without folding", () => {
+    const unfolded = rowsWith(new Set());
+    const rows = rowsWith(quiet, new Set([RunId.make("quiet:q1")]));
+    expect(rows[0]).toMatchObject({ kind: "quiet-fold", count: 2, expanded: true });
+    // The open fold shows its two runs as they always render; the later quiet run stays folded.
+    expect(rows.slice(1, -1)).toEqual(unfolded.slice(0, -3));
+    expect(rows.at(-1)).toMatchObject({ id: "quiet-fold:quiet:q3", expanded: false });
+  });
+
+  it("leaves a run that is still working in view until it is recorded quiet", () => {
+    const runs = [
+      { id: RunId.make("q1"), ordinal: 1, status: "completed" as const, quiet: true as const },
+      { id: RunId.make("q2"), ordinal: 2, status: "completed" as const, quiet: true as const },
+      { id: RunId.make("news"), ordinal: 3, status: "completed" as const },
+      { id: RunId.make("q3"), ordinal: 4, status: "running" as const, quiet: true as const },
+    ];
+    const rows = rowsWith(completedQuietRunIds(runs, null));
+    expect(rows.map((row) => row.id).slice(-3)).toEqual(["q3:prompt", "turn-fold:q3", "q3:reply"]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toHaveLength(1);
+  });
 });

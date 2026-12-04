@@ -2284,6 +2284,68 @@ describe("MessagesTimeline citations", () => {
   });
 });
 
+describe("MessagesTimeline quiet check-ins", () => {
+  const CHECK_PROMPT = "Check Gmail for the survey link from Marina.";
+  // A scheduled check every 15 minutes: the prompt, a search, and the reply.
+  const check = (id: string, minute: number, reply: string): Entry[] => {
+    const at = `2026-03-17T19:${String(minute).padStart(2, "0")}:00.000Z`;
+    const repliedAt = `2026-03-17T19:${String(minute).padStart(2, "0")}:26.000Z`;
+    const runId = RunId.make(id);
+    return [
+      {
+        ...message(
+          CHECK_PROMPT,
+          { runId, scheduledTaskId: TASK_ID, createdAt: at, updatedAt: at },
+          `${id}-prompt`,
+        ),
+        createdAt: at,
+      },
+      {
+        ...work(`${id}-search`, { runId, label: "Searched Gmail", tone: "tool" }),
+        createdAt: at,
+      },
+      {
+        ...message(
+          reply,
+          { role: "assistant", runId, createdAt: repliedAt, updatedAt: repliedAt },
+          `${id}-reply`,
+        ),
+        createdAt: repliedAt,
+      },
+    ];
+  };
+  const entries = [
+    ...check("check-1", 0, "No survey link from Marina yet."),
+    ...check("check-2", 15, "No survey link from Marina yet."),
+    ...check("check-3", 30, "No survey link from Marina yet."),
+    ...check("check-4", 45, "Marina sent the survey link: https://example.com/survey"),
+    ...check("check-5", 59, "No new messages from Marina since the link."),
+  ];
+  const quietRunIds = new Set(
+    ["check-1", "check-2", "check-3", "check-5"].map((id) => RunId.make(id)),
+  );
+
+  it("folds back-to-back quiet checks into one row that opens to them", async () => {
+    setup({ scheduledTasks: [{ id: TASK_ID, title: "Survey link watch" }] });
+    await using screen = await renderTimeline(entries, { quietRunIds });
+    const [streak, last] = screen.buttons(/nothing new/);
+    expect(streak?.textContent).toMatch(/^Survey link watch · 3 checks, nothing new · last /);
+    expect(last?.textContent).toMatch(/^Survey link watch · 1 check, nothing new · /);
+    expect(streak?.getAttribute("aria-expanded")).toBe("false");
+    // The check with news shows as it always does; the quiet ones are out of view.
+    expect(screen.text()).toContain("Marina sent the survey link");
+    expect(screen.text()).not.toContain("No survey link from Marina yet.");
+
+    await click(streak!);
+    expect(screen.button(/3 checks, nothing new/).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.text().split("No survey link from Marina yet.")).toHaveLength(4);
+    expect(screen.text()).not.toContain("No new messages from Marina since the link.");
+
+    await click(screen.button(/3 checks, nothing new/));
+    expect(screen.text()).not.toContain("No survey link from Marina yet.");
+  });
+});
+
 describe("MessagesTimeline automation prompts", () => {
   it("folds an automation prompt into a bubble titled by its task", async () => {
     setup({ scheduledTasks: [{ id: TASK_ID, title: "Nightly triage" }] });

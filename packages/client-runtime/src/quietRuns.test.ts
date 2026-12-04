@@ -1,0 +1,97 @@
+import { RunId, type OrchestrationV2RunStatus } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { completedQuietRunIds, quietRunStreaks, quietRunsFoldLabel } from "./quietRuns.ts";
+
+const run = (
+  id: string,
+  ordinal: number,
+  status: OrchestrationV2RunStatus = "completed",
+  quiet?: true,
+) => ({
+  id: RunId.make(id),
+  ordinal,
+  status,
+  ...(quiet ? { quiet } : {}),
+});
+
+const shown = (id: string) => ({
+  runId: RunId.make(id),
+  status: "completed" as const,
+  requestedAt: "2026-12-04T00:00:00.000Z",
+  completedAt: "2026-12-04T00:00:30.000Z",
+});
+
+const ids = (set: ReadonlySet<RunId>) => [...set].toSorted();
+
+describe("completedQuietRunIds", () => {
+  it("counts runs marked quiet once they complete, not while they still work", () => {
+    const runs = [
+      run("news", 1),
+      run("quiet-1", 2, "completed", true),
+      run("quiet-2", 3, "completed", true),
+      run("marked-mid-turn", 4, "running", true),
+    ];
+    expect(ids(completedQuietRunIds(runs, null))).toEqual(["quiet-1", "quiet-2"]);
+  });
+
+  it("reads runs recorded before runs kept their own mark from the thread's quiet streak", () => {
+    const runs = [run("old-quiet", 1), run("news", 2), run("quiet-1", 3), run("quiet-2", 4)];
+    expect(
+      ids(completedQuietRunIds(runs, { runId: RunId.make("quiet-2"), shownRun: shown("news") })),
+    ).toEqual(["quiet-1", "quiet-2"]);
+    // A first run that was quiet has no shown run: everything up to the record is the streak.
+    expect(
+      ids(
+        completedQuietRunIds([run("quiet-1", 1), run("quiet-2", 2), run("news", 3)], {
+          runId: RunId.make("quiet-2"),
+          shownRun: null,
+        }),
+      ),
+    ).toEqual(["quiet-1", "quiet-2"]);
+  });
+
+  it("keeps the legacy streak to the recorded run when the shown run is not loaded", () => {
+    const runs = [run("quiet-1", 7), run("quiet-2", 8)];
+    expect(
+      ids(completedQuietRunIds(runs, { runId: RunId.make("quiet-2"), shownRun: shown("gone") })),
+    ).toEqual(["quiet-2"]);
+  });
+});
+
+describe("quietRunStreaks", () => {
+  // Each item is one timeline row of a run: its prompt, work and reply.
+  const items = (...runIds: Array<string | null>) => runIds;
+  const runIdOf = (item: string | null) => (item === null ? null : RunId.make(item));
+  const quiet = new Set(["q1", "q2", "q3", "q4"].map((id) => RunId.make(id)));
+
+  it("folds back-to-back quiet runs together and lets a run with news split them", () => {
+    const timeline = items("q1", "q1", "q2", "q2", "q2", "news", "news", "q3", "q3", "q4");
+    expect(quietRunStreaks(timeline, runIdOf, quiet)).toEqual([
+      { key: RunId.make("quiet:q1"), start: 0, end: 5, lastRunStart: 2, runCount: 2 },
+      { key: RunId.make("quiet:q3"), start: 7, end: 10, lastRunStart: 9, runCount: 2 },
+    ]);
+  });
+
+  it("leaves a running or unmarked run, and rows of no run, between the folds", () => {
+    expect(quietRunStreaks(items("q1", "running", "q2", null, "q3"), runIdOf, quiet)).toEqual([
+      { key: RunId.make("quiet:q1"), start: 0, end: 1, lastRunStart: 0, runCount: 1 },
+      { key: RunId.make("quiet:q2"), start: 2, end: 3, lastRunStart: 2, runCount: 1 },
+      { key: RunId.make("quiet:q3"), start: 4, end: 5, lastRunStart: 4, runCount: 1 },
+    ]);
+  });
+
+  it("keeps a streak's key as later quiet runs join it, so an open fold stays open", () => {
+    const before = quietRunStreaks(items("news", "q1", "q2"), runIdOf, quiet);
+    const after = quietRunStreaks(items("news", "q1", "q2", "q3"), runIdOf, quiet);
+    expect(after[0]?.key).toBe(before[0]?.key);
+    expect(after[0]?.runCount).toBe(3);
+  });
+});
+
+describe("quietRunsFoldLabel", () => {
+  it("counts the checks and names the last one's time", () => {
+    expect(quietRunsFoldLabel(1, "12:02 AM")).toBe("1 check, nothing new · 12:02 AM");
+    expect(quietRunsFoldLabel(12, "12:02 AM")).toBe("12 checks, nothing new · last 12:02 AM");
+  });
+});

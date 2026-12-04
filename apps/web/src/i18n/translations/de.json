@@ -422,6 +422,16 @@
   "b54f5b24c2e54e66": [["names"], " hat mit „Augen“ reagiert"],
   "282ea8ade30077e7": "Du",
   "fdd298e5952bda51": "Beantworte die Frage, um Nachrichten in der Warteschlange zu bearbeiten",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Prüfung, nichts Neues · ", ["time"]],
+        "other": [["count"], " Prüfungen, nichts Neues · zuletzt ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Kontext, kein Code",
   "79ffc779b271fe0b": [
     [

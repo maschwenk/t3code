@@ -12,6 +12,7 @@ import {
   threadSteersDuringCompaction,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
+import { completedQuietRunIds } from "@t3tools/client-runtime/quiet-runs";
 import {
   announcedRun,
   isDetailBehindShell,
@@ -373,6 +374,12 @@ export function useThreadComposerState(input: {
   const selectedThreadActivityRun = selectedThreadProjection
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
     : (selectedThreadShell?.latestRun ?? null);
+  const selectedThreadQuietRunIds = selectedThreadProjection
+    ? completedQuietRunIds(
+        selectedThreadProjection.projection.runs,
+        selectedThreadProjection.projection.thread.quietRun,
+      )
+    : undefined;
   const selectedThreadAnnouncedRun = announcedRun(
     selectedThreadActivityRun,
     selectedThreadProjection?.projection.runs ?? [],
@@ -1039,6 +1046,7 @@ export function useThreadComposerState(input: {
     dismissFeedback,
     selectedThreadFeed,
     selectedThreadActivityRun,
+    selectedThreadQuietRunIds,
     selectedThreadAnnouncedRun,
     selectedThreadDetailBehindShell,
     selectedThreadQueueCount,

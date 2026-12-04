@@ -417,6 +417,16 @@
   "b54f5b24c2e54e66": [["names"], " reagiu com o emoji de olhos"],
   "282ea8ade30077e7": "Você",
   "fdd298e5952bda51": "Responda à pergunta para editar as mensagens na fila",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verificação, nada novo · ", ["time"]],
+        "other": [["count"], " verificações, nada novo · última: ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Contexto, sem código",
   "79ffc779b271fe0b": [
     [

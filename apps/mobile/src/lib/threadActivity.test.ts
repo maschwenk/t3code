@@ -8,6 +8,7 @@ import {
   ProviderTurnId,
   RunId,
   RunAttemptId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2RunAttempt,
@@ -2382,4 +2383,97 @@ it("caps live thought previews while preserving reasoning detail", () => {
   expect(activity.detail).toBe(text);
   expect(JSON.parse(activity.getFullDetail()!).item).toMatchObject({ text });
   expect(activity.getCopyText()).toContain(text);
+});
+
+describe("quiet check-ins", () => {
+  const taskId = ScheduledTaskId.make("survey-check");
+  // One scheduled check: its prompt, a tool call, and the reply.
+  const check = (id: string, minute: number, reply: string, position: number) => {
+    const at = (second: number) =>
+      `2026-12-04T05:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`;
+    const inRun = (item: OrchestrationV2TurnItem, offset: number) =>
+      projected({ ...item, runId: RunId.make(id) }, position + offset);
+    return [
+      inRun(
+        {
+          ...userMessage(at(0)),
+          id: TurnItemId.make(`${id}:prompt`),
+          messageId: MessageId.make(`${id}:prompt`),
+          createdBy: "system",
+          scheduledTaskId: taskId,
+          text: "Check Gmail for the survey link.",
+        },
+        0,
+      ),
+      inRun({ ...command(at(5)), id: TurnItemId.make(`${id}:work`) }, 1),
+      inRun(
+        {
+          ...assistantMessage(at(26)),
+          id: TurnItemId.make(`${id}:reply`),
+          messageId: MessageId.make(`${id}:reply`),
+          text: reply,
+        },
+        2,
+      ),
+    ];
+  };
+  const rows = [
+    ...check("q1", 0, "No survey link yet.", 0),
+    ...check("q2", 15, "No survey link yet.", 3),
+    ...check("news", 30, "The survey link arrived.", 6),
+    ...check("q3", 45, "No survey link yet.", 9),
+  ];
+  const quietRunIds = new Set(["q1", "q2", "q3"].map((id) => RunId.make(id)));
+  const present = (
+    feed: ReadonlyArray<ThreadFeedEntry>,
+    expanded: ReadonlySet<RunId> = new Set(),
+    cache?: ThreadFeedCache,
+  ) =>
+    deriveThreadFeedPresentation(feed, null, expanded, new Set(), null, false, cache, {
+      toolCallVisibility: "showAll",
+      revealedMessageId: null,
+      quietRunIds,
+    });
+
+  it("folds back-to-back quiet runs into one row, with the run that had news between", () => {
+    const presented = present(buildThreadFeed(rows));
+    expect(presented.map((row) => row.id)).toEqual([
+      "quiet-fold:quiet:q1",
+      "news:prompt",
+      "run-fold:news",
+      "news:reply",
+      "quiet-fold:quiet:q3",
+    ]);
+    expect(presented[0]).toMatchObject({
+      type: "quiet-fold",
+      count: 2,
+      lastCheckAt: "2026-12-04T05:15:00.000Z",
+      scheduledTaskId: taskId,
+      expanded: false,
+    });
+  });
+
+  it("opens to the runs exactly as they render without folding", () => {
+    const feed = buildThreadFeed(rows);
+    const unfolded = deriveThreadFeedPresentation(feed, null, new Set());
+    const presented = present(feed, new Set([RunId.make("quiet:q1")]));
+    expect(presented[0]).toMatchObject({ type: "quiet-fold", count: 2, expanded: true });
+    expect(presented.slice(1, -1)).toEqual(unfolded.slice(0, -3));
+  });
+
+  it("keeps one fold per streak when a later build reuses rows from an earlier one", () => {
+    const cache = createThreadFeedCache();
+    present(buildThreadFeed(rows), new Set(), cache);
+    // The last quiet reply changes; a rebuild must not restart inside the streak.
+    const edited = rows.map((row) =>
+      row.item.id === TurnItemId.make("q2:reply") && row.item.type === "assistant_message"
+        ? { ...row, item: { ...row.item, text: "Still no survey link." } }
+        : row,
+    );
+    const feed = buildThreadFeed(edited);
+    expect(present(feed, new Set(), cache)).toEqual(present(feed));
+    expect(present(feed, new Set(), cache).filter((row) => row.type === "quiet-fold")).toHaveLength(
+      2,
+    );
+  });
 });

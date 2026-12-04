@@ -437,6 +437,18 @@
   "b54f5b24c2e54e66": [["names"], " zareagował emoji oczu"],
   "282ea8ade30077e7": "Ty",
   "fdd298e5952bda51": "Odpowiedz na pytanie, aby edytować wiadomości w kolejce",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " sprawdzenia, nic nowego · ostatnie: ", ["time"]],
+        "many": [["count"], " sprawdzeń, nic nowego · ostatnie: ", ["time"]],
+        "one": [["count"], " sprawdzenie, nic nowego · ", ["time"]],
+        "other": [["count"], " sprawdzenia, nic nowego · ostatnie: ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Kontekst, bez kodu",
   "79ffc779b271fe0b": [
     [
