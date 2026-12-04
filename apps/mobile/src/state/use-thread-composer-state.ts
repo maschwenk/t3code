@@ -12,6 +12,7 @@ import {
   threadSteersDuringCompaction,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
+import { completedQuietRunIds } from "@t3tools/client-runtime/quiet-runs";
 import {
   announcedRun,
   isDetailBehindShell,
@@ -71,7 +72,11 @@ import {
 } from "../lib/composerImages";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { buildThreadFeed, createThreadFeedCache } from "../lib/threadActivity";
+import {
+  buildThreadFeed,
+  createThreadFeedCache,
+  threadFeedQuietRunIds,
+} from "../lib/threadActivity";
 import {
   acknowledgedThreadMessagesAtom,
   pruneCaughtUpAcknowledgedThreadMessages,
@@ -373,6 +378,15 @@ export function useThreadComposerState(input: {
   const selectedThreadActivityRun = selectedThreadProjection
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
     : (selectedThreadShell?.latestRun ?? null);
+  const selectedThreadQuietRunIds = selectedThreadProjection
+    ? threadFeedQuietRunIds(
+        completedQuietRunIds(
+          selectedThreadProjection.projection.runs,
+          selectedThreadProjection.projection.thread.quietRun,
+        ),
+        selectedThreadVisibleTurnItems,
+      )
+    : undefined;
   const selectedThreadAnnouncedRun = announcedRun(
     selectedThreadActivityRun,
     selectedThreadProjection?.projection.runs ?? [],
@@ -1039,6 +1053,7 @@ export function useThreadComposerState(input: {
     dismissFeedback,
     selectedThreadFeed,
     selectedThreadActivityRun,
+    selectedThreadQuietRunIds,
     selectedThreadAnnouncedRun,
     selectedThreadDetailBehindShell,
     selectedThreadQueueCount,

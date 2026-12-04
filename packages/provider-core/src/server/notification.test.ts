@@ -60,11 +60,19 @@ describe("backgroundWorkNotification", () => {
       { kind: "subagent", label: "Agent B", outcome: "cancelled", childThreadId },
       { kind: "command", label: "Sleep 60 seconds", outcome: "cancelled" },
     ]);
+    // The batch still says a subagent reported, so clients keep its wake in view.
     assert.deepEqual(notification, {
-      source: { kind: "background_task" },
+      source: { kind: "background_task", includesSubagent: true },
       outcome: "cancelled",
       summary: 'Subagent "Agent B" and command "Sleep 60 seconds" were stopped',
     });
+    assert.deepEqual(
+      backgroundWorkNotification([
+        { kind: "monitor", label: "CI", outcome: "updated" },
+        { kind: "command", label: "npm test", outcome: "completed" },
+      ]).source,
+      { kind: "background_task" },
+    );
     assert.deepInclude(
       backgroundWorkNotification([
         { kind: "command", label: "npm test", outcome: "completed", exitCode: 0 },

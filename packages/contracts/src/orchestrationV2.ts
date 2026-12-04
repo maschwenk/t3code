@@ -1002,6 +1002,12 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  /**
+   * Notification triage or the run's own agent found it had nothing new. Projections set it from
+   * `thread.quiet-run-recorded`, so it stays after the thread's record moves to a later run, and
+   * a lifecycle update holding an older copy of the run keeps it.
+   */
+  quiet: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1010,6 +1016,16 @@ export const OrchestrationV2RunOutputSubmitted = Schema.Struct({
   output: OrchestrationV2RunOutput,
 });
 export type OrchestrationV2RunOutputSubmitted = typeof OrchestrationV2RunOutputSubmitted.Type;
+
+/** `runs` with `runId` marked quiet, as a `thread.quiet-run-recorded` event leaves them. */
+export function markOrchestrationV2QuietRun<Run extends Pick<OrchestrationV2Run, "id" | "quiet">>(
+  runs: ReadonlyArray<Run>,
+  runId: RunId | undefined,
+): Array<Run> {
+  return runs.map((run) =>
+    run.id === runId && run.quiet !== true ? { ...run, quiet: true } : run,
+  );
+}
 
 export function orchestrationV2RunWorkStartedAt(
   run: Pick<OrchestrationV2Run, "workStartedAt" | "startedAt" | "requestedAt">,
@@ -1647,7 +1663,11 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
-    Schema.Struct({ kind: Schema.Literal("background_task") }),
+    Schema.Struct({
+      kind: Schema.Literal("background_task"),
+      /** A subagent's result came in this batch too, so the wake is worth reading. */
+      includesSubagent: Schema.optional(Schema.Literal(true)),
+    }),
     Schema.Struct({ kind: Schema.Literal("system") }),
   ],
   (kind) => Schema.Struct({ kind }),

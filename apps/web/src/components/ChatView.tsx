@@ -116,6 +116,7 @@ import {
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
+import { completedQuietRunIds } from "@t3tools/client-runtime/quiet-runs";
 import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
   codexFeedbackMessage,
@@ -3767,6 +3768,10 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  quietRunIds={completedQuietRunIds(
+                    serverProjection?.runs ?? EMPTY_RUNS,
+                    serverProjection?.thread.quietRun,
+                  )}
                   latestRun={activeActivityRun}
                   usageLimitRunId={usageLimitRunId}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}

@@ -14,6 +14,14 @@ import {
   IDLE_COMPACTION_TITLES,
 } from "@t3tools/client-runtime/user-message";
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
+import {
+  foldableQuietRunIds,
+  quietFoldableTurnItem,
+  quietRunsScheduledTaskId,
+  quietRunStreaks,
+  type QuietRunItem,
+  type QuietRunStreak,
+} from "@t3tools/client-runtime/quiet-runs";
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
 import {
   commandDisplayText,
@@ -59,6 +67,7 @@ import {
   type RunAttemptId,
   type RuntimeRequestId,
   RunId,
+  type ScheduledTaskId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -621,6 +630,19 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       label: string;
+      expanded: boolean;
+    }
+  | {
+      /** Back-to-back runs that found nothing new, folded into one row. */
+      kind: "quiet-fold";
+      id: string;
+      createdAt: string;
+      /** Keys the open state alongside turn folds' runs. */
+      runId: RunId;
+      count: number;
+      lastCheckAt: string;
+      /** Set when every folded prompt came from this scheduled task. */
+      scheduledTaskId?: ScheduledTaskId;
       expanded: boolean;
     }
   | {
@@ -1603,6 +1625,72 @@ function timelineRowEntries(
   return withoutSubagentDelegationRows(settleSupersededReasoning(shown));
 }
 
+/** An entry as quiet folding sees it: a prompt counts as its own run's. */
+function timelineEntryQuietItem(entry: TimelineEntry): QuietRunItem {
+  switch (entry.kind) {
+    case "message":
+      return entry.message.role === "user"
+        ? { runId: entry.message.runId ?? null, prompt: entry.message }
+        : {
+            runId: entry.message.runId ?? null,
+            foldable: entry.message.role === "assistant" && !entry.message.streaming,
+          };
+    case "work": {
+      const item = entry.entry.projectedItem?.item;
+      return item?.type === "notification"
+        ? { runId: entry.entry.runId ?? null, notification: item }
+        : {
+            runId: entry.entry.runId ?? null,
+            foldable: item !== undefined && quietFoldableTurnItem(item),
+          };
+    }
+    case "event":
+      return { runId: entry.projectedItem.item.runId };
+    default:
+      return { runId: timelineEntryRunId(entry) };
+  }
+}
+
+const timelineEntryQuietRunId = (entry: TimelineEntry) => timelineEntryQuietItem(entry).runId;
+
+/** Streaks over the shown entries; `allEntries` decides which runs may fold. */
+function timelineQuietRunStreaks(
+  allEntries: ReadonlyArray<TimelineEntry>,
+  shownEntries: ReadonlyArray<TimelineEntry>,
+  quietRunIds: ReadonlySet<RunId> | undefined,
+): ReadonlyArray<QuietRunStreak> {
+  return quietRunIds === undefined
+    ? []
+    : quietRunStreaks(
+        shownEntries,
+        timelineEntryQuietRunId,
+        foldableQuietRunIds(allEntries, timelineEntryQuietItem, quietRunIds),
+      );
+}
+
+/** The quiet fold that holds each entry, so a citation can open it. */
+export function timelineQuietFoldRunIdsByEntryId(
+  input: Pick<
+    MessagesTimelineRowsInput,
+    | "timelineEntries"
+    | "latestRun"
+    | "isWorking"
+    | "runningRunId"
+    | "toolCallVisibility"
+    | "revealedMessageId"
+    | "pendingApprovalRequestIds"
+    | "quietRunIds"
+  >,
+): ReadonlyMap<string, RunId> {
+  const entries = timelineRowEntries(input);
+  const byEntryId = new Map<string, RunId>();
+  for (const streak of timelineQuietRunStreaks(input.timelineEntries, entries, input.quietRunIds)) {
+    for (const entry of entries.slice(streak.start, streak.end))
+      byEntryId.set(entry.id, streak.key);
+  }
+  return byEntryId;
+}
+
 function deriveTimelineTurnFolds(
   input: Pick<
     MessagesTimelineRowsInput,
@@ -1659,10 +1747,25 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    /** Completed runs that found nothing new; back-to-back ones fold into one row. */
+    quietRunIds?: ReadonlySet<RunId>;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
+  const quietStreakByStart = new Map<number, QuietRunStreak>();
+  const collapsedQuietEntryIds = new Set<string>();
+  for (const streak of timelineQuietRunStreaks(
+    input.timelineEntries,
+    timelineEntries,
+    input.quietRunIds,
+  )) {
+    quietStreakByStart.set(streak.start, streak);
+    if (input.expandedRunIds?.has(streak.key)) continue;
+    for (const entry of timelineEntries.slice(streak.start, streak.end)) {
+      collapsedQuietEntryIds.add(entry.id);
+    }
+  }
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
     if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
@@ -1970,6 +2073,34 @@ export function deriveMessagesTimelineRows(
 
     if (timelineEntry.id === activeWorkPlacementEntryId) {
       appendActiveWorkRows();
+    }
+
+    const quietStreak = quietStreakByStart.get(index);
+    if (quietStreak) {
+      const streakEntries = timelineEntries.slice(quietStreak.start, quietStreak.end);
+      const expanded = !collapsedQuietEntryIds.has(timelineEntry.id);
+      const scheduledTaskId = quietRunsScheduledTaskId(
+        streakEntries.flatMap((entry) =>
+          entry.kind === "message" && entry.message.role === "user" ? [entry.message] : [],
+        ),
+        quietStreak.runCount,
+      );
+      nextRows.push({
+        kind: "quiet-fold",
+        id: `quiet-fold:${quietStreak.key}`,
+        createdAt: timelineEntry.createdAt,
+        historyEndOrdinal: expanded
+          ? timelineEntryHistoryOrdinal(timelineEntry)
+          : streakEntries.map(timelineEntryHistoryOrdinal).findLast((ordinal) => ordinal != null),
+        runId: quietStreak.key,
+        count: quietStreak.runCount,
+        lastCheckAt: timelineEntries[quietStreak.lastRunStart]!.createdAt,
+        ...(scheduledTaskId === undefined ? {} : { scheduledTaskId }),
+        expanded,
+      });
+    }
+    if (collapsedQuietEntryIds.has(timelineEntry.id)) {
+      continue;
     }
 
     const turnFold = foldsByAnchorEntryId.get(timelineEntry.id);
@@ -2620,6 +2751,7 @@ function replaceStreamingMessageRows(
     expandedWorkGroupIds: previousExpandedGroups,
     pendingApprovalRequestIds: previousPendingApprovalRequestIds,
     availableRevertTurnCounts: previousAvailableRevertTurnCounts,
+    quietRunIds: previousQuietRunIds,
     ...previousContext
   } = previous.input;
   const {
@@ -2631,6 +2763,7 @@ function replaceStreamingMessageRows(
     expandedWorkGroupIds,
     pendingApprovalRequestIds,
     availableRevertTurnCounts,
+    quietRunIds,
     ...context
   } = input;
   // Shell/checkpoint selectors rebuild summaries per event; compare contents.
@@ -2643,6 +2776,7 @@ function replaceStreamingMessageRows(
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
     !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
     !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
+    !shallow(previousQuietRunIds, quietRunIds) ||
     !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
   ) {
     return null;
@@ -2861,6 +2995,17 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
+      );
+    }
+
+    case "quiet-fold": {
+      const bq = b as typeof a;
+      return (
+        a.createdAt === bq.createdAt &&
+        a.count === bq.count &&
+        a.lastCheckAt === bq.lastCheckAt &&
+        a.scheduledTaskId === bq.scheduledTaskId &&
+        a.expanded === bq.expanded
       );
     }
 

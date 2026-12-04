@@ -417,6 +417,16 @@
   "b54f5b24c2e54e66": [["names"], " reaccionó con el emoji de ojos"],
   "282ea8ade30077e7": "Tú",
   "fdd298e5952bda51": "Responde a la pregunta para editar los mensajes en cola",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " comprobación, nada nuevo · ", ["time"]],
+        "other": [["count"], " comprobaciones, nada nuevo · última: ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Contexto, sin código",
   "79ffc779b271fe0b": [
     [

@@ -207,6 +207,34 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     expect(next?.updatedAt).toEqual(archivedAt);
   });
 
+  it("marks the recorded quiet run and keeps the mark through a later update without it", () => {
+    const quietRunId = RunId.make("run-quiet");
+    const projection = {
+      ...emptyProjection,
+      runs: [run, { ...run, id: quietRunId, ordinal: 2, status: "running" as const }],
+    };
+    const recorded = applyOrchestrationV2ProjectionEvent(projection, {
+      id: "event-quiet",
+      type: "thread.quiet-run-recorded",
+      threadId,
+      occurredAt: now,
+      payload: { ...emptyProjection.thread, quietRun: { runId: quietRunId, shownRun: null } },
+    } as OrchestrationV2DomainEvent);
+    // The run's completion carries its copy from before the mark.
+    const completed = applyOrchestrationV2ProjectionEvent(recorded!, {
+      id: "event-quiet-completed",
+      type: "run.updated",
+      threadId,
+      runId: quietRunId,
+      occurredAt: now,
+      payload: { ...run, id: quietRunId, ordinal: 2 },
+    } as OrchestrationV2DomainEvent);
+    expect(completed?.runs.map((candidate) => [candidate.id, candidate.quiet])).toEqual([
+      [runId, undefined],
+      [quietRunId, true],
+    ]);
+  });
+
   it("preserves visible row identity when run updates do not change membership", () => {
     const item = commandItem("item-stable");
     const visibleTurnItems = [

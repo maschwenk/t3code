@@ -1,5 +1,9 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
-import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
+import {
+  applyOrchestrationV2ThreadVisit,
+  markOrchestrationV2QuietRun,
+  pendingGuestMessageCount,
+} from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
@@ -1057,6 +1061,7 @@ function preserveRunRecordedFields(
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
+    ...(next.quiet === undefined && current.quiet !== undefined ? { quiet: current.quiet } : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
   };
@@ -1139,10 +1144,16 @@ export function applyToProjection(
         ...base,
         thread: event.payload,
       };
+    case "thread.quiet-run-recorded":
+      return {
+        ...base,
+        thread: event.payload,
+        updatedAt: event.payload.updatedAt,
+        runs: markOrchestrationV2QuietRun(base.runs, event.payload.quietRun?.runId),
+      };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
     case "thread.tags-updated":
-    case "thread.quiet-run-recorded":
     case "thread.tool-overrides-updated":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
@@ -2713,6 +2724,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 deleted_at = excluded.deleted_at,
                 payload_json = excluded.payload_json
             `;
+              // The thread names only its latest quiet run, so each run keeps its own mark.
+              const quietRunId =
+                event.type === "thread.quiet-run-recorded" ? event.payload.quietRun?.runId : null;
+              if (quietRunId != null) {
+                yield* sql`
+                  UPDATE orchestration_v2_projection_runs
+                  SET payload_json = json_set(payload_json, '$.quiet', json('true'))
+                  WHERE run_id = ${quietRunId} AND thread_id = ${event.threadId}
+                `;
+              }
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
                 const fork = event.payload.forkedFrom;
@@ -2775,10 +2796,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
+                    "$.quiet",
                   ),
                 )}
             `;

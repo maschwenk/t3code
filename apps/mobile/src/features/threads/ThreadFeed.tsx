@@ -268,6 +268,7 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
   messageFoldRunId,
+  closedQuietFoldRunId,
   threadFeedEntryMatchesSource,
 } from "../../lib/threadActivity";
 import {
@@ -324,6 +325,7 @@ import { useThreadSelection } from "../../state/use-thread-selection";
 import { useEnvironmentQuery } from "../../state/query";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { serverEnvironment } from "../../state/server";
+import { quietRunsFoldLabel } from "@t3tools/client-runtime/quiet-runs";
 import { useModelMentions } from "../../state/model-mentions";
 import { composerDocumentAttachmentRecord } from "../../lib/composerContext";
 import * as Option from "effect/Option";
@@ -420,6 +422,8 @@ export interface ThreadFeedProps {
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly contentPresentation: ThreadContentPresentation;
   readonly latestRun: ThreadFeedLatestRun | null;
+  /** Completed runs that found nothing new; back-to-back ones fold into one row. */
+  readonly quietRunIds?: ReadonlySet<RunId> | undefined;
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
   readonly listRef: RefObject<LegendListRef | null>;
@@ -2016,6 +2020,53 @@ function RunFoldButton({
   );
 }
 
+function QuietFoldButton(props: {
+  entry: Extract<ThreadFeedEntry, { type: "quiet-fold" }>;
+  environmentId: EnvironmentId;
+  formatMessageTime: (input: string) => string;
+  onToggle: (runId: RunId, anchorKey: string) => void;
+  rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
+  iconColor: ColorValue;
+}) {
+  const { entry } = props;
+  const messages = useMessages();
+  const tasks = useEnvironmentQuery(
+    entry.scheduledTaskId
+      ? serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} })
+      : null,
+  );
+  const taskTitle = tasks.data?.tasks.find((task) => task.id === entry.scheduledTaskId)?.title;
+  const label = quietRunsFoldLabel(
+    entry.count,
+    props.formatMessageTime(entry.lastCheckAt),
+    messages,
+  );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: entry.expanded }}
+      onPress={() => props.onToggle(entry.runId, entry.id)}
+      hitSlop={4}
+      className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2"
+      style={{ minHeight: Math.max(TURN_FOLD_HEIGHT - 3.5, props.rowSizing.estimatedRowHeight) }}
+    >
+      <Text
+        key={props.rowSizing.textSizeKey}
+        numberOfLines={1}
+        className="shrink font-t3-medium text-sm tabular-nums text-foreground-muted"
+      >
+        {taskTitle ? `${taskTitle} · ${label}` : label}
+      </Text>
+      <ThreadDisclosureChevron
+        expanded={entry.expanded}
+        collapsedDirection="right"
+        size={15}
+        tintColor={props.iconColor}
+      />
+    </Pressable>
+  );
+}
+
 function renderFeedEntry(
   info: { item: ThreadFeedRow; index: number },
   props: Pick<
@@ -2049,7 +2100,7 @@ function renderFeedEntry(
     readonly onToggleWorkRow: (rowId: string, anchorKey: string) => void;
     readonly onToggleToolRow: (rowId: string, anchorKey: string, groupId?: string) => void;
     readonly onToggleUserMessage: (rowId: string, anchorKey: string) => void;
-    readonly onToggleTurnFold: (runId: RunId) => void;
+    readonly onToggleTurnFold: (runId: RunId, anchorKey?: string) => void;
     readonly onPressPreview: (source: FilePreviewSource) => void;
     readonly onPlaybackStart: () => void;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
@@ -2144,6 +2195,21 @@ function renderFeedEntry(
             onOpenDetails={props.onOpenSetupDetails}
           />
         ) : null}
+      </View>
+    );
+  }
+
+  if (entry.type === "quiet-fold") {
+    return (
+      <View className="mb-1 flex-row items-center border-b border-border-subtle px-2">
+        <QuietFoldButton
+          entry={entry}
+          environmentId={props.environmentId}
+          formatMessageTime={props.formatMessageTime}
+          onToggle={props.onToggleTurnFold}
+          rowSizing={props.workRowSizing}
+          iconColor={iconSubtleColor}
+        />
       </View>
     );
   }
@@ -3098,7 +3164,11 @@ function useThreadFeedPresentation(
       props.activeWorkStartedAt,
       props.runlessWorkActive ?? false,
       feedCache,
-      { toolCallVisibility: props.toolCallVisibility ?? "showAll", revealedMessageId },
+      {
+        toolCallVisibility: props.toolCallVisibility ?? "showAll",
+        revealedMessageId,
+        ...(props.quietRunIds === undefined ? {} : { quietRunIds: props.quietRunIds }),
+      },
       messages,
       locale,
     ),
@@ -3964,11 +4034,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
+  const jumpQuietFoldId = jumpReady ? closedQuietFoldRunId(presentedFeed, jumpToMessageId) : null;
+  // A message inside a closed quiet fold opens that fold first, then its run's fold.
   const jumpRunId =
-    jumpReady &&
-    !presentedFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
-      ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed)
-      : null;
+    jumpQuietFoldId !== null
+      ? jumpQuietFoldId
+      : jumpReady &&
+          !presentedFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
+        ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed)
+        : null;
   if (jumpRunId && !expandedTurnIds.has(jumpRunId)) {
     setInteractionState((current) => ({
       ...current,
@@ -4244,8 +4318,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onToggleWorkRow(rowId, anchorKey);
   };
 
-  const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`run-fold:${runId}`);
+  const onToggleTurnFold = (runId: RunId, anchorKey?: string) => {
+    preserveDisclosurePosition(anchorKey ?? `run-fold:${runId}`);
     setInteractionState((current) => {
       const next = new Set(current.expandedTurnIds);
       if (next.has(runId)) {
@@ -4281,6 +4355,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     switch (entry.type) {
       case "run-fold":
+      case "quiet-fold":
         return resolveThreadFeedFixedItemSize(entry.type);
       case "work-toggle":
         return entry.thought ? undefined : WORK_GROUP_TOGGLE_HEIGHT;

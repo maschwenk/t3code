@@ -20,6 +20,7 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
+  OrchestrationV2RunJson,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
@@ -46,6 +47,11 @@ const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(Orchestrati
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
+const decodeOrchestrationV2RunJson = Schema.decodeUnknownSync(OrchestrationV2RunJson);
+const encodeOrchestrationV2RunJson = Schema.encodeSync(OrchestrationV2RunJson);
+// A run as builds from before runs kept their own quiet mark read it.
+const { quiet: _quiet, ...preQuietRunFields } = OrchestrationV2RunJson.fields;
+const decodePreQuiet = Schema.decodeUnknownSync(Schema.Struct(preQuietRunFields));
 
 describe("orchestration V2 contracts", () => {
   it("preserves trailing spaces in file search result paths on the wire", () => {
@@ -517,6 +523,32 @@ describe("thread open stats", () => {
   });
 });
 
+describe("a run's quiet mark", () => {
+  it("is sent in a form that builds from before the mark still decode", () => {
+    const run = {
+      id: "run-quiet",
+      threadId: "thread-quiet",
+      ordinal: 2,
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      providerThreadId: null,
+      userMessageId: "message-quiet",
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: "2026-12-04T00:00:00.000Z",
+      startedAt: "2026-12-04T00:00:00.000Z",
+      completedAt: "2026-12-04T00:00:30.000Z",
+      checkpointId: null,
+      contextHandoffId: null,
+      quiet: true,
+    };
+    const sent = encodeOrchestrationV2RunJson(decodeOrchestrationV2RunJson(run));
+    expect(sent).toMatchObject({ quiet: true });
+    expect(decodePreQuiet(sent)).toMatchObject({ id: "run-quiet", status: "completed" });
+  });
+});
+
 describe("background work kinds from older or newer servers", () => {
   const storedNotification = (source: unknown) => ({
     id: "notification",
@@ -573,6 +605,7 @@ describe("background work kinds from older or newer servers", () => {
       [{ kind: "command" }, { kind: "background_command" }],
       [{ kind: "monitor" }, { kind: "monitor" }],
       [{ kind: "background_task" }, { kind: "background_task" }],
+      [{ kind: "background_task", includesSubagent: true }, { kind: "background_task" }],
       [
         { kind: "delegated_task", taskIds: ["task-1"], childThreadId: "child" },
         { kind: "delegated_task", taskIds: ["task-1"] },

@@ -94,6 +94,7 @@ import {
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
+  timelineQuietFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
   type MessagesTimelineRow,
@@ -134,7 +135,9 @@ import {
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
-import { UserMessageRow } from "./TimelineUserMessageRow";
+import { UserMessageRow, useScheduledTaskTitle } from "./TimelineUserMessageRow";
+import { quietRunsFoldLabel } from "@t3tools/client-runtime/quiet-runs";
+import { formatDayAwareTimestamp } from "../../timestampFormat";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
@@ -342,6 +345,8 @@ interface MessagesTimelineProps {
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun>;
+  /** Completed runs that found nothing new; back-to-back ones fold into one row. */
+  quietRunIds?: ReadonlySet<RunId>;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -446,6 +451,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  quietRunIds = EMPTY_RUN_IDS,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -532,8 +538,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   // Turn and attempt folds reveal later rows rather than growing their own row.
-  const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`turn-fold:${runId}`);
+  const onToggleTurnFold = (runId: RunId, anchorKey?: string) => {
+    preserveDisclosurePosition(anchorKey ?? `turn-fold:${runId}`);
     setExpandedRunIds((existing) => {
       const next = new Set(existing);
       if (next.has(runId)) {
@@ -613,6 +619,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
   const revealedMessageId = citationRequest?.citation.messageId ?? null;
+  // Find searches every run, so quiet runs stay unfolded while it is open.
+  const foldedQuietRunIds = findActive ? EMPTY_RUN_IDS : quietRunIds;
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId({
@@ -670,10 +678,20 @@ const ConversationTimeline = memo(function ConversationTimeline({
         revealedMessageId,
       })
     ).get(citedEntry.id);
+    const citedQuietFoldId = timelineQuietFoldRunIdsByEntryId({
+      timelineEntries,
+      latestRun,
+      runningRunId,
+      isWorking,
+      toolCallVisibility,
+      revealedMessageId,
+      quietRunIds: foldedQuietRunIds,
+    }).get(citedEntry.id);
     setCitationExpandedFor(citationRequest.key);
-    if (citedRunId) {
+    for (const foldId of [citedQuietFoldId, citedRunId]) {
+      if (foldId === undefined) continue;
       setExpandedRunIds((previous) =>
-        previous.has(citedRunId) ? previous : new Set(previous).add(citedRunId),
+        previous.has(foldId) ? previous : new Set(previous).add(foldId),
       );
     }
     const citedAttempt = citedEntry.attempt;
@@ -730,6 +748,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,
+    quietRunIds: foldedQuietRunIds,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();
@@ -1687,7 +1706,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       className={cn(
         isWorkLogRow || isSubagentGroup
           ? undefined
-          : row.kind === "turn-fold" || row.kind === "working"
+          : row.kind === "turn-fold" || row.kind === "quiet-fold" || row.kind === "working"
             ? "pb-1.5"
             : row.kind === "message" && row.groupedWithNext
               ? "pb-1"
@@ -1740,6 +1759,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         </WorkLogBlock>
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
+      {row.kind === "quiet-fold" ? <QuietFoldTimelineRow row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
@@ -1942,6 +1962,36 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
         />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
+    </div>
+  );
+}
+
+function QuietFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "quiet-fold" }> }) {
+  const ctx = use(TimelineRowCtx);
+  const messages = useMessages();
+  const taskTitle = useScheduledTaskTitle(ctx.activeThreadEnvironmentId, row.scheduledTaskId);
+  const label = quietRunsFoldLabel(
+    row.count,
+    formatDayAwareTimestamp(row.lastCheckAt, ctx.timestampFormat, undefined, undefined, messages),
+    messages,
+  );
+
+  return (
+    <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
+      <button
+        type="button"
+        aria-expanded={row.expanded}
+        data-scroll-anchor-ignore
+        onClick={() => ctx.onToggleTurnFold(row.runId, row.id)}
+        className="flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <span className="truncate">{taskTitle ? `${taskTitle} · ${label}` : label}</span>
+        {row.expanded ? (
+          <ChevronDownIcon className="size-3.5 shrink-0" />
+        ) : (
+          <ChevronRightIcon className="size-3.5 shrink-0" />
+        )}
+      </button>
     </div>
   );
 }

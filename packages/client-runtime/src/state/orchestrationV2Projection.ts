@@ -2,6 +2,7 @@ import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  markOrchestrationV2QuietRun,
 } from "@t3tools/contracts";
 import type {
   OrchestrationV2DomainEvent,
@@ -345,10 +346,15 @@ export function applyOrchestrationV2ProjectionEvent(
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
-    case "thread.quiet-run-recorded":
     case "thread.tool-overrides-updated":
     case "thread.marked-unread":
       return { ...projection, thread: event.payload };
+    case "thread.quiet-run-recorded":
+      return {
+        ...projection,
+        thread: event.payload,
+        runs: markOrchestrationV2QuietRun(projection.runs, event.payload.quietRun?.runId),
+      };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -357,12 +363,17 @@ export function applyOrchestrationV2ProjectionEvent(
     case "run.created":
     case "run.updated": {
       // Lifecycle updates carry the run as it was when the turn started. What the run returned
-      // is written by its own event, and an update without it must not take it away.
+      // and its quiet mark are written by their own events; an update must not take them away.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const run = {
+        ...event.payload,
+        ...(event.payload.output === undefined && known?.output !== undefined
+          ? { output: known.output }
+          : {}),
+        ...(event.payload.quiet === undefined && known?.quiet !== undefined
+          ? { quiet: known.quiet }
+          : {}),
+      };
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";

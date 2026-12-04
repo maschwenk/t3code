@@ -88,6 +88,14 @@ import {
 import * as DateTime from "effect/DateTime";
 import { msg, plural, part, type Msg } from "gt-react-native";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
+import {
+  foldableQuietRunIds,
+  quietFoldableTurnItem,
+  quietRunsScheduledTaskId,
+  quietRunStreaks,
+  type QuietRunItem,
+  type QuietRunStreak,
+} from "@t3tools/client-runtime/quiet-runs";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   IDLE_COMPACTION_TITLES,
@@ -219,6 +227,9 @@ export type ThreadFeedEntry = ThreadFeedEntryContent & {
   readonly historyEndOrdinal?: number | undefined;
 };
 
+/** Rows presentation adds; the raw feed never holds them. */
+type PresentationRowType = "run-fold" | "quiet-fold" | "work-toggle" | "thinking" | "viewed-images";
+
 export function feedEntryHistoryEndOrdinal(entry: ThreadFeedEntry): number | undefined {
   if (entry.type === "message") return entry.message.projectedItem?.item.ordinal;
   if (entry.type === "activity-group") {
@@ -272,6 +283,21 @@ type ThreadFeedEntryContent =
       readonly runId: RunId;
       readonly label: string;
       readonly expanded: boolean;
+    }
+  | {
+      /** Back-to-back runs that found nothing new, folded into one row. */
+      readonly type: "quiet-fold";
+      readonly id: string;
+      readonly createdAt: string;
+      /** Keys the open state alongside run folds' runs. */
+      readonly runId: RunId;
+      readonly count: number;
+      readonly lastCheckAt: string;
+      /** Set when every folded prompt came from this scheduled task. */
+      readonly scheduledTaskId?: ScheduledTaskId;
+      readonly expanded: boolean;
+      /** The folded messages and plans a jump can target; see `threadFeedEntryMatchesSource`. */
+      readonly sourceIds: ReadonlyArray<string>;
     }
   | {
       readonly type: "thinking";
@@ -1496,10 +1522,7 @@ const supersededReasoningGroups = new WeakMap<ThreadFeedActivityGroup, ThreadFee
 const trailingReasoningGroups = new WeakMap<ThreadFeedActivityGroup, ThreadFeedActivityGroup>();
 
 function settleSupersededReasoning(
-  entry: Exclude<
-    ThreadFeedEntry,
-    { readonly type: "run-fold" | "work-toggle" | "thinking" | "viewed-images" }
-  >,
+  entry: Exclude<ThreadFeedEntry, { readonly type: PresentationRowType }>,
   tail: boolean,
 ) {
   if (entry.type !== "activity-group") return entry;
@@ -1539,6 +1562,8 @@ interface ThreadFeedPresentationBuild {
   readonly restarts: ReadonlyArray<{ readonly entry: number; readonly rowsLength: number }>;
   /** Where each run's entries begin, so a reused prefix never shares a run with the rest. */
   readonly firstEntryByRun: ReadonlyMap<RunId, number>;
+  /** A later item can stop an earlier run folding, so reused rows need the same set. */
+  readonly foldableQuietRunIds: ReadonlySet<RunId>;
 }
 
 function latestRunsEqual(left: ThreadFeedLatestRun | null, right: ThreadFeedLatestRun | null) {
@@ -1601,6 +1626,7 @@ function presentationRestart(
   runlessWorkActive: boolean,
   display: ThreadFeedDisplay,
   locale: string | undefined,
+  foldableQuiet: ReadonlySet<RunId>,
 ): { readonly entry: number; readonly rowsLength: number; readonly index: number } | null {
   if (
     previous === null ||
@@ -1610,6 +1636,7 @@ function presentationRestart(
     previous.runlessWorkActive !== runlessWorkActive ||
     previous.display.toolCallVisibility !== display.toolCallVisibility ||
     previous.display.revealedMessageId !== display.revealedMessageId ||
+    !setsEqual(previous.foldableQuietRunIds, foldableQuiet) ||
     !setsEqual(previous.expandedRunIds, expandedRunIds) ||
     !setsEqual(previous.expandedWorkGroupIds, expandedWorkGroupIds)
   ) {
@@ -1759,9 +1786,98 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): string | null 
   return null;
 }
 
+const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
+
+function quietFoldRow(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  streak: QuietRunStreak,
+  expanded: boolean,
+): Extract<ThreadFeedEntry, { readonly type: "quiet-fold" }> {
+  const entries = feed.slice(streak.start, streak.end);
+  const scheduledTaskId = quietRunsScheduledTaskId(
+    entries.flatMap((entry) =>
+      entry.type === "message" && entry.message.role === "user" ? [entry.message] : [],
+    ),
+    streak.runCount,
+  );
+  return {
+    type: "quiet-fold",
+    id: `quiet-fold:${streak.key}`,
+    createdAt: entries[0]!.createdAt,
+    historyEndOrdinal: expanded
+      ? feedEntryHistoryEndOrdinal(entries[0]!)
+      : entries.map(feedEntryHistoryEndOrdinal).findLast((ordinal) => ordinal !== undefined),
+    runId: streak.key,
+    count: streak.runCount,
+    lastCheckAt: feed[streak.lastRunStart]!.createdAt,
+    ...(scheduledTaskId === undefined ? {} : { scheduledTaskId }),
+    expanded,
+    sourceIds: entries.flatMap((entry) => {
+      if (entry.type === "message") return [entry.id];
+      const item = entry.type === "activity-group" ? entry.activities[0]?.projectedItem.item : null;
+      return item?.type === "proposed_plan" ? [item.id] : [];
+    }),
+  };
+}
+
+function isQuietFoldRow(row: {
+  readonly type: string;
+}): row is Extract<ThreadFeedEntry, { readonly type: "quiet-fold" }> {
+  return row.type === "quiet-fold";
+}
+
+/** The closed quiet fold among the shown `rows` that holds `entryId`, for a jump to open. */
+export function closedQuietFoldRunId(
+  rows: ReadonlyArray<{ readonly type: string }>,
+  entryId: string,
+): RunId | null {
+  for (const row of rows) {
+    if (isQuietFoldRow(row) && !row.expanded && row.sourceIds.includes(entryId)) return row.runId;
+  }
+  return null;
+}
+
+/** An entry as quiet folding sees it: a prompt counts as its own run's. */
+function feedEntryQuietItem(entry: ThreadFeedEntry): QuietRunItem | ReadonlyArray<QuietRunItem> {
+  if (entry.type === "message") {
+    return entry.message.role === "user"
+      ? { runId: entry.message.runId, prompt: entry.message }
+      : { runId: entry.message.runId, foldable: !entry.message.streaming };
+  }
+  if (entry.type === "activity-group") {
+    return entry.activities.map(({ projectedItem: { item } }) =>
+      item.type === "notification"
+        ? { runId: item.runId, notification: item }
+        : { runId: item.runId, foldable: quietFoldableTurnItem(item) },
+    );
+  }
+  return { runId: feedEntryRunId(entry) };
+}
+
+/**
+ * The quiet runs the feed may fold. The feed never shows a to-do list, so one with steps left
+ * keeps its run in view here instead.
+ */
+export function threadFeedQuietRunIds(
+  quietRunIds: ReadonlySet<RunId>,
+  visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): ReadonlySet<RunId> {
+  if (quietRunIds.size === 0) return quietRunIds;
+  const unfinished = new Set<RunId>();
+  for (const { item } of visibleTurnItems) {
+    if (item.type !== "todo_list" || item.runId === null || !quietRunIds.has(item.runId)) continue;
+    if (!quietFoldableTurnItem(item)) unfinished.add(item.runId);
+  }
+  return unfinished.size === 0
+    ? quietRunIds
+    : new Set([...quietRunIds].filter((runId) => !unfinished.has(runId)));
+}
+
 export interface ThreadFeedDisplay {
   readonly toolCallVisibility: ToolCallVisibility;
   readonly revealedMessageId: MessageId | null;
+  /** Completed runs that found nothing new; back-to-back ones fold into one row. */
+  readonly quietRunIds?: ReadonlySet<RunId>;
 }
 
 const DEFAULT_THREAD_FEED_DISPLAY: ThreadFeedDisplay = {
@@ -1782,6 +1898,11 @@ export function deriveThreadFeedPresentation(
   locale?: string,
 ): ThreadFeedEntry[] {
   const previous = cache?.presentation ?? null;
+  const foldableQuiet = foldableQuietRunIds(
+    feed,
+    feedEntryQuietItem,
+    display.quietRunIds ?? EMPTY_RUN_IDS,
+  );
   const restart = presentationRestart(
     previous,
     feed,
@@ -1792,6 +1913,7 @@ export function deriveThreadFeedPresentation(
     runlessWorkActive,
     display,
     locale,
+    foldableQuiet,
   );
   const start = restart?.entry ?? 0;
   const result: ThreadFeedEntry[] =
@@ -1806,12 +1928,7 @@ export function deriveThreadFeedPresentation(
   const tailStart = result.length;
   const lastEntryByRun = new Map<RunId, number>();
 
-  const retainedFeed: Array<
-    Exclude<
-      ThreadFeedEntry,
-      { readonly type: "run-fold" | "work-toggle" | "thinking" | "viewed-images" }
-    >
-  > = [];
+  const retainedFeed: Array<Exclude<ThreadFeedEntry, { readonly type: PresentationRowType }>> = [];
   const retainedFeedIndices: number[] = [];
   const { toolCallVisibility, revealedMessageId } = display;
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
@@ -1825,6 +1942,7 @@ export function deriveThreadFeedPresentation(
     let entry = feed[index]!;
     if (
       entry.type === "run-fold" ||
+      entry.type === "quiet-fold" ||
       entry.type === "work-toggle" ||
       entry.type === "thinking" ||
       entry.type === "viewed-images"
@@ -1891,6 +2009,17 @@ export function deriveThreadFeedPresentation(
       for (const entryId of fold.hiddenEntryIds) collapsedEntryIds.add(entryId);
     }
   }
+  const quietStreakByStart = new Map<number, QuietRunStreak>();
+  const quietStreakTail = new Set<number>();
+  const collapsedQuietIndices = new Set<number>();
+  for (const streak of quietRunStreaks(sourceFeed, feedEntryRunId, foldableQuiet)) {
+    quietStreakByStart.set(streak.start, streak);
+    const expanded = expandedRunIds.has(streak.key);
+    for (let index = streak.start; index < streak.end; index += 1) {
+      if (index > streak.start) quietStreakTail.add(index);
+      if (!expanded) collapsedQuietIndices.add(index);
+    }
+  }
   // The working run's fold row shows its live timer where "Worked for" lands once it settles.
   // Zen never folds, so it keeps only the Thinking row.
   // Runless work folds under its prompt's key once it settles, so the live row takes that key.
@@ -1929,9 +2058,15 @@ export function deriveThreadFeedPresentation(
         liveFoldPlaced = true;
       }
     }
-    if (isUserMessageEntry(entry)) {
+    // A rebuild from inside a quiet streak would start a second fold for its rest.
+    if (isUserMessageEntry(entry) && !quietStreakTail.has(sourceIndex)) {
       restarts.push({ entry: feedIndex, rowsLength: result.length });
     }
+    const quietStreak = quietStreakByStart.get(sourceIndex);
+    if (quietStreak) {
+      result.push(quietFoldRow(sourceFeed, quietStreak, !collapsedQuietIndices.has(sourceIndex)));
+    }
+    if (collapsedQuietIndices.has(sourceIndex)) continue;
     const isActiveTailGroup =
       isWorking &&
       (activeRunId !== null || runlessWorkActive) &&
@@ -2098,6 +2233,7 @@ export function deriveThreadFeedPresentation(
       rows: result,
       restarts: cleanRestarts,
       firstEntryByRun,
+      foldableQuietRunIds: foldableQuiet,
     };
   }
   return result;
@@ -2199,10 +2335,7 @@ function thinkingRow(
 
 function appendPresentedFeedEntry(
   result: ThreadFeedEntry[],
-  entry: Exclude<
-    ThreadFeedEntry,
-    { readonly type: "run-fold" | "work-toggle" | "thinking" | "viewed-images" }
-  >,
+  entry: Exclude<ThreadFeedEntry, { readonly type: PresentationRowType }>,
   expandedWorkGroupIds: ReadonlySet<string>,
   activeRunId: RunId | null,
   isWorking: boolean,

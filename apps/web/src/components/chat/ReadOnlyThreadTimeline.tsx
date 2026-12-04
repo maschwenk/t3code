@@ -5,6 +5,7 @@ import {
   deriveThreadStructureRuntime,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { createQuestionHistoryProjector } from "@t3tools/client-runtime/state/thread-requests";
+import { completedQuietRunIds } from "@t3tools/client-runtime/quiet-runs";
 import {
   EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
@@ -104,6 +105,7 @@ export function ReadOnlyThreadTimeline(props: {
             runningRunId={runningRunId}
             turnDiffSummaries={NO_TURN_DIFFS}
             runs={projection.runs}
+            quietRunIds={completedQuietRunIds(projection.runs, projection.thread.quietRun)}
             routeThreadKey={threadKey}
             onOpenThread={ignore}
             supportsConversationRollback={false}

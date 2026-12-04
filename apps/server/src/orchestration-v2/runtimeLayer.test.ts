@@ -15836,6 +15836,35 @@ it.layer(layerTest)("quiet runs", (it) => {
         runId: marked.id,
         shownRun: shownNews,
       });
+
+      // Its completion carries the copy of the run from before the mark, which must not clear it.
+      const completedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        commandId: CommandId.make("runtime-layer-quiet-run-4-ended"),
+        events: [
+          {
+            id: EventId.make("runtime-layer-quiet-run-4-ended"),
+            type: "run.updated",
+            threadId,
+            runId: marked.id,
+            occurredAt: completedAt,
+            payload: { ...marked, status: "completed", completedAt },
+          },
+        ],
+      });
+      // A sweep with news moves the thread's record on; each quiet run keeps its own mark.
+      const laterNews = yield* finish(
+        "runtime-layer-quiet-run-5",
+        first.ordinal + 4,
+        "run.created",
+      );
+      const quietByRun = new Map(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => [run.id, run.quiet]),
+      );
+      assert.deepEqual(
+        [news.id, quiet.id, nextQuiet.id, marked.id, laterNews.id].map((id) => quietByRun.get(id)),
+        [undefined, true, true, true, undefined],
+      );
     }),
   );
 });

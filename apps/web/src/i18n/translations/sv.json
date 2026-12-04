@@ -412,6 +412,16 @@
   "b54f5b24c2e54e66": [["names"], " reagerade med ögon-emoji"],
   "282ea8ade30077e7": "Du",
   "fdd298e5952bda51": "Svara på frågan för att redigera köade meddelanden",
+  "87139baf44ee6d1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " kontroll, inget nytt · ", ["time"]],
+        "other": [["count"], " kontroller, inget nytt · senast ", ["time"]]
+      }
+    ]
+  ],
   "84207cfdd492fd97": "Kontext, ingen kod",
   "79ffc779b271fe0b": [
     [
