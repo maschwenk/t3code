@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   pickMedia: vi.fn(),
   requestCameraPermission: vi.fn(),
   takePhoto: vi.fn(),
+  device: { isDevice: true, osName: "iOS" },
   copy: vi.fn(),
   delete: vi.fn(),
   open: vi.fn(),
@@ -92,6 +93,14 @@ vi.mock("expo-image-picker", () => ({
   launchCameraAsync: mocks.takePhoto,
   requestCameraPermissionsAsync: mocks.requestCameraPermission,
 }));
+vi.mock("expo-device", () => ({
+  get isDevice() {
+    return mocks.device.isDevice;
+  },
+  get osName() {
+    return mocks.device.osName;
+  },
+}));
 vi.mock("expo-document-picker", () => ({ getDocumentAsync: mocks.pickFile }));
 vi.mock("expo-image-manipulator", () => ({
   SaveFormat: { JPEG: "jpeg", PNG: "png", WEBP: "webp" },
@@ -127,6 +136,7 @@ describe("composer file attachments", () => {
     mocks.pickMedia.mockReset();
     mocks.requestCameraPermission.mockReset();
     mocks.takePhoto.mockReset();
+    mocks.device = { isDevice: true, osName: "iOS" };
     mocks.copy.mockReset();
     mocks.delete.mockReset();
     mocks.open.mockReset();
@@ -571,13 +581,37 @@ describe("composer file attachments", () => {
       expect(isForegroundHandoffActive()).toBe(false);
     });
 
-    it("reports a camera that cannot open, such as on a simulator", async () => {
-      mocks.requestCameraPermission.mockResolvedValue({ granted: true });
-      mocks.takePhoto.mockRejectedValue(new Error("Camera not available on simulator"));
+    it("explains that an iOS simulator has no camera instead of opening one", async () => {
+      mocks.device = { isDevice: false, osName: "iOS" };
 
       await expect(pickComposerMedia({ existingCount: 0, source: "camera" })).resolves.toEqual({
         attachments: [],
-        error: "Camera not available on simulator",
+        error: "This device has no camera.",
+      });
+      expect(mocks.requestCameraPermission).not.toHaveBeenCalled();
+      expect(mocks.takePhoto).not.toHaveBeenCalled();
+      expect(isForegroundHandoffActive()).toBe(false);
+    });
+
+    it("opens the virtual camera on an Android emulator", async () => {
+      mocks.device = { isDevice: false, osName: "Android" };
+      mocks.requestCameraPermission.mockResolvedValue({ granted: true });
+      mocks.takePhoto.mockResolvedValue({ canceled: true, assets: null });
+
+      await expect(pickComposerMedia({ existingCount: 0, source: "camera" })).resolves.toEqual({
+        attachments: [],
+        error: null,
+      });
+      expect(mocks.takePhoto).toHaveBeenCalled();
+    });
+
+    it("reports a camera that fails to open", async () => {
+      mocks.requestCameraPermission.mockResolvedValue({ granted: true });
+      mocks.takePhoto.mockRejectedValue(new Error("Camera is busy"));
+
+      await expect(pickComposerMedia({ existingCount: 0, source: "camera" })).resolves.toEqual({
+        attachments: [],
+        error: "Camera is busy",
       });
       expect(isForegroundHandoffActive()).toBe(false);
     });
