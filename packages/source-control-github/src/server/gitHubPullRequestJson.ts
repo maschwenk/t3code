@@ -46,14 +46,17 @@ import type { ProviderChangeRequestSummary } from "@t3tools/source-control-core/
 
 import type * as GitHubSchema from "../../schema/github.graphql.ts";
 import type {
-  PullRequestSummaryRepositoryPullRequestPullRequest as SummarizedPullRequest,
+  PullRequestSummaryFields,
+  PullRequestSummaryWithStacksRepositoryPullRequestPullRequest as SummarizedPullRequestWithStacks,
   PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
 } from "./pullRequestBatches.graphql.ts";
 import {
   PageInfo as ListingPageInfo,
   PullRequestList,
   PullRequestRow,
+  PullRequestRowStack,
   PullRequestSearch,
+  PullRequestSearchWithStacks,
 } from "./pullRequestListings.graphql.ts";
 import type { PullRequestActionSummary } from "./pullRequestMutations.graphql.ts";
 import type {
@@ -851,7 +854,12 @@ function toDetail(raw: DetailFields): GitHubPullRequestDetail {
 const decodeUnknownList = decodeJsonResult(Schema.Array(Schema.Unknown));
 const decodeWorkflowRuns = decodeJsonResult(RawWorkflowRunsSchema);
 const decodeFileEntry = Schema.decodeUnknownExit(RawPullRequestFileSchema);
-const decodeRow = Schema.decodeUnknownExit(PullRequestRow);
+const PullRequestListingRow = Schema.Struct({
+  ...PullRequestRow.fields,
+  stack: Schema.optionalKey(PullRequestRowStack.fields.stack),
+  stackEntry: Schema.optionalKey(PullRequestRowStack.fields.stackEntry),
+});
+const decodeRow = Schema.decodeUnknownExit(PullRequestListingRow);
 
 /** Decode rows individually so one invalid node cannot blank the entire listing. */
 const LenientRows = Schema.Struct({
@@ -862,6 +870,12 @@ const LenientRows = Schema.Struct({
 export const LenientPullRequestSearch = GraphQL.query(PullRequestSearch.name, {
   document: PullRequestSearch.document,
   variables: PullRequestSearch.variables,
+  result: Schema.Struct({ search: LenientRows }),
+});
+
+export const LenientPullRequestSearchWithStacks = GraphQL.query(PullRequestSearchWithStacks.name, {
+  document: PullRequestSearchWithStacks.document,
+  variables: PullRequestSearchWithStacks.variables,
   result: Schema.Struct({ search: LenientRows }),
 });
 
@@ -1002,7 +1016,10 @@ export interface GitHubPullRequestSummary {
   readonly stack?: PullRequestStackMembership | null;
 }
 
+type SummarizedPullRequest = PullRequestSummaryFields | SummarizedPullRequestWithStacks;
+
 export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullRequestSummary {
+  const stack = "stack" in pr ? (toStackMembership(pr) ?? null) : undefined;
   return {
     number: pr.number,
     title: pr.title,
@@ -1021,7 +1038,7 @@ export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullReque
     reviewDecision: toReviewDecisionWithReviews(pr.reviewDecision, nodesOf(pr.latestReviews)),
     checksState: rollupChecksState(rollupStates(pr.commits)),
     mergeability: toMergeability(pr.mergeable),
-    ...(pr.stack === undefined ? {} : { stack: toStackMembership(pr) ?? null }),
+    ...(stack === undefined ? {} : { stack }),
   };
 }
 
