@@ -4,6 +4,7 @@
  * the threads with a turn in flight; after the relaunch it checks that the server's own restart
  * continuation (`continueThreadsAfterServerUpdate`) picked each cut turn back up.
  */
+import * as NodeChildProcess from "node:child_process";
 import type * as NodeSqlite from "node:sqlite";
 
 /** Run statuses where an agent turn is doing work, so a restart cuts it short. */
@@ -98,6 +99,27 @@ export function pgrepMatches(status: number | null, stdout: string): ReadonlyArr
   if (status === 0) return stdout.trim().split("\n");
   if (status === 1) return [];
   return null;
+}
+
+/**
+ * `pgrep -a -l -f pattern`, run in the C locale. Under a UTF-8 locale macOS pgrep exits 3
+ * ("illegal byte sequence") whenever any process on the machine has a command line that is not
+ * valid UTF-8, which stopped a waiting install on Dec 4.
+ */
+export function runPgrep(pattern: string): {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly failure: string;
+} {
+  const result = NodeChildProcess.spawnSync("pgrep", ["-a", "-l", "-f", pattern], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    failure: result.error?.message ?? `exit ${result.status}: ${(result.stderr ?? "").trim()}`,
+  };
 }
 
 export interface ResumeSettings {

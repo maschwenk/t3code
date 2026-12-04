@@ -20,6 +20,7 @@ import {
   readResumeOutcome,
   readResumeSettings,
   readWorkingTurns,
+  runPgrep,
   type RestartThread,
   type ResumeOutcome,
   summarizeOutcomes,
@@ -346,11 +347,9 @@ function appBinaryProcesses(): ReadonlyArray<{
   // A failed pgrep is usually a passing hiccup while agents start and stop many processes.
   for (let attempt = 1; lines === null && attempt <= PGREP_ATTEMPTS; attempt++) {
     if (attempt > 1) NodeChildProcess.spawnSync("sleep", ["1"]);
-    const result = NodeChildProcess.spawnSync("pgrep", ["-a", "-l", "-f", pattern], {
-      encoding: "utf8",
-    });
-    lines = pgrepMatches(result.status, result.stdout ?? "");
-    failure = result.error?.message ?? `exit ${result.status}: ${(result.stderr ?? "").trim()}`;
+    const result = runPgrep(pattern);
+    lines = pgrepMatches(result.status, result.stdout);
+    failure = result.failure;
   }
   if (lines === null) {
     throw new Error(`Could not tell whether ${PRODUCT_NAME} is running (pgrep ${failure}).`);
