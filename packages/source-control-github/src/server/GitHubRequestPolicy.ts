@@ -16,6 +16,7 @@ import * as Result from "effect/Result";
 
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 
 const DEFAULT_TIMEOUT = Duration.seconds(30);
@@ -26,6 +27,8 @@ const REQUEST_HEADERS = { "x-github-api-version": "2022-11-28", "user-agent": "t
 /** Pin requests to this host's credential across account switches. Keep it out of RPCs/cache keys. */
 export const PinnedGitHubCredential = Context.Reference<{
   readonly host: string;
+  readonly apiHost?: string;
+  readonly account?: string | undefined;
   readonly token: Redacted.Redacted<string>;
   readonly credentialFingerprint: string;
   readonly source?: GitHubCredentials.GitHubCredentialSource;
@@ -222,6 +225,7 @@ export class GitHubRequestPolicy extends Context.Service<
       send: (
         headers: Readonly<Record<string, string>>,
         source: GitHubCredentials.GitHubCredentialSource | undefined,
+        apiHost: string,
       ) => Effect.Effect<GitHubAnswer<A>, E, R>,
     ) => Effect.Effect<A, E | GitHubApiError, R>;
     /**
@@ -243,9 +247,14 @@ export interface GitHubHeldCredential {
   readonly source?: GitHubCredentials.GitHubCredentialSource;
   readonly token: Redacted.Redacted<string>;
   readonly fingerprint: string;
+  readonly apiHost?: string;
+  readonly account?: string | undefined;
 }
 
 interface ChosenCredential extends GitHubHeldCredential {
+  readonly apiHost: string;
+  readonly accountKnown: boolean;
+  readonly account: string | undefined;
   readonly fromApp: boolean;
 }
 
@@ -272,6 +281,7 @@ function refusedToApp<A>(answer: GitHubAnswer<A>): boolean {
 /** @public */
 export const make = Effect.gen(function* () {
   const credentials = yield* GitHubCredentials.GitHubCredentials;
+  const hostRouting = yield* GitHubHostRouting.GitHubHostRouting;
   const appSignIn = yield* GitHubAppSignIn.GitHubAppSignIn;
   const quota = yield* GitHubQuota.GitHubQuota;
   const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
@@ -283,32 +293,41 @@ export const make = Effect.gen(function* () {
         token: held.token,
         fingerprint: held.fingerprint,
         source: held.source,
+        apiHost: held.apiHost ?? host,
+        accountKnown: true,
+        account: held.account,
         fromApp: false,
       })),
     );
 
   const appCredential: GitHubRequestPolicy["Service"]["appCredential"] = Effect.fn(
     "GitHubRest.appCredential",
-  )(function* (host) {
-    const token = yield* appSignIn.token(normalizeHost(host));
+  )(function* (rawHost) {
+    const host = normalizeHost(rawHost);
+    const token = yield* appSignIn.token(host);
     if (Option.isNone(token)) return Option.none();
     return Option.some({
       source: "app" as const,
       token: Redacted.make(token.value),
-      fingerprint: yield* credentials.fingerprint(normalizeHost(host), token.value),
+      fingerprint: yield* credentials.fingerprint(host, token.value),
+      apiHost: host,
     });
   });
 
   const choose = Effect.fn("GitHubRest.credential")(function* (host: string, personal: boolean) {
     const pinned = yield* PinnedGitHubCredential;
     if (pinned !== null) {
-      if (pinned.host !== host) {
+      const apiHost = yield* hostRouting.apiHost(host);
+      if (pinned.host !== host || (pinned.apiHost ?? host) !== apiHost) {
         return yield* new GitHubApiAuthenticationError({ host, operation: "credential" });
       }
       return {
         token: pinned.token,
         fingerprint: pinned.credentialFingerprint,
         ...(pinned.source === undefined ? {} : { source: pinned.source }),
+        apiHost,
+        accountKnown: "account" in pinned,
+        account: pinned.account,
         fromApp: false,
       } satisfies ChosenCredential;
     }
@@ -318,6 +337,9 @@ export const make = Effect.gen(function* () {
         token: saved.value.token,
         fingerprint: saved.value.fingerprint,
         source: saved.value.source,
+        apiHost: saved.value.apiHost ?? host,
+        accountKnown: true,
+        account: saved.value.account,
         fromApp: false,
       };
     }
@@ -328,17 +350,31 @@ export const make = Effect.gen(function* () {
       return yield* personalCredential(host).pipe(Effect.mapError(() => app.failure));
     }
     if (Option.isNone(app.success)) return yield* personalCredential(host);
-    return { ...app.success.value, fromApp: true } satisfies ChosenCredential;
+    return {
+      ...app.success.value,
+      apiHost: app.success.value.apiHost ?? host,
+      accountKnown: false,
+      account: undefined,
+      fromApp: true,
+    } satisfies ChosenCredential;
   });
 
-  const credential: GitHubRequestPolicy["Service"]["credential"] = (host, options) =>
-    choose(normalizeHost(host), options?.personal === true).pipe(
-      Effect.map(({ token, fingerprint, source }) => ({
-        token,
-        fingerprint,
-        ...(source === undefined ? {} : { source }),
-      })),
+  const credential: GitHubRequestPolicy["Service"]["credential"] = Effect.fn(
+    "GitHubRequestPolicy.credential",
+  )(function* (rawHost, options) {
+    const host = normalizeHost(rawHost);
+    const { token, fingerprint, source, apiHost, accountKnown, account } = yield* choose(
+      host,
+      options?.personal === true,
     );
+    return {
+      token,
+      fingerprint,
+      apiHost,
+      ...(accountKnown ? { account } : {}),
+      ...(source === undefined ? {} : { source }),
+    };
+  });
 
   // The REST/GraphQL transport span owns request and quota metadata.
   const request: GitHubRequestPolicy["Service"]["request"] = Effect.fnUntraced(function* <A, E, R>(
@@ -346,6 +382,7 @@ export const make = Effect.gen(function* () {
     send: (
       headers: Readonly<Record<string, string>>,
       source: GitHubCredentials.GitHubCredentialSource | undefined,
+      apiHost: string,
     ) => Effect.Effect<GitHubAnswer<A>, E, R>,
   ) {
     const host = normalizeHost(input.host);
@@ -355,9 +392,6 @@ export const make = Effect.gen(function* () {
       "github.operation": input.operation,
     });
     const scope = yield* SourceControlRateLimit.CredentialScope;
-    // A refusal pauses the whole host, whichever quota it spent: the key PullRequestService
-    // records its own backoff under.
-    const key = { provider: SourceControlProviderKind.make("github"), host };
 
     // Settlement annotates the request span with status and rate-limit attributes.
     const settle = Effect.fnUntraced(function* (
@@ -365,7 +399,9 @@ export const make = Effect.gen(function* () {
       answer: GitHubAnswer<A>,
       held: ChosenCredential,
     ) {
-      yield* quota.observe(host, answer.headers);
+      const apiHost = held.apiHost;
+      const key = { provider: SourceControlProviderKind.make("github"), host: apiHost };
+      yield* quota.observe(apiHost, answer.headers);
       yield* Effect.annotateCurrentSpan({
         ...(answer.status === undefined ? {} : { "http.response.status_code": answer.status }),
         ...rateLimitAttributes(answer.headers),
@@ -389,7 +425,10 @@ export const make = Effect.gen(function* () {
         case "Unauthorized":
           // The source may hold a newer token than the one that was refused.
           yield* appSignIn.invalidate(host, Redacted.value(held.token));
-          yield* credentials.invalidate(host);
+          yield* credentials.invalidate(
+            host,
+            held.accountKnown ? { apiHost, account: held.account } : { apiHost },
+          );
           return yield* new GitHubApiAuthenticationError(context);
         case "NotFound":
           return yield* new GitHubApiNotFoundError({
@@ -406,53 +445,63 @@ export const make = Effect.gen(function* () {
     });
 
     /** One send under `held`; `Retry` hands an app-refused request to the user's credential. */
-    const attempt = (held: ChosenCredential) =>
-      slots
-        .withPermit(
-          Effect.gen(function* () {
-            const lease = yield* quota
-              .admit(host, input.resource, { allowReserve: input.allowReserve })
-              .pipe(
-                Effect.andThen(
-                  limits.check(key, input.allowReserve ? { allowPaused: true } : undefined),
-                ),
-                Effect.tapError((paused) =>
-                  Effect.annotateCurrentSpan({
-                    "github.paused": true,
-                    "github.retry_at": paused.retryAt,
-                  }),
-                ),
-              );
-            // One deadline covers the headers and the body: a host that answers headers and then
-            // stalls must not hold a shared slot for undici's own five-minute body timeout.
-            const answer = yield* send(
-              { ...REQUEST_HEADERS, authorization: `Bearer ${Redacted.value(held.token)}` },
-              held.source,
-            ).pipe(
-              Effect.timeoutOrElse({
-                duration: input.timeout ?? DEFAULT_TIMEOUT,
-                orElse: () =>
-                  Effect.fail(
-                    new GitHubApiRequestError({ ...context, cause: new Cause.TimeoutError() }),
+    const attempt = (held: ChosenCredential) => {
+      const apiHost = held.apiHost;
+      // Key quota and pause state by the API endpoint so web and proxy aliases share one budget.
+      const key = { provider: SourceControlProviderKind.make("github"), host: apiHost };
+      return (
+        slots
+          .withPermit(
+            Effect.gen(function* () {
+              const lease = yield* quota
+                .admit(apiHost, input.resource, { allowReserve: input.allowReserve })
+                .pipe(
+                  Effect.andThen(
+                    limits.check(key, input.allowReserve ? { allowPaused: true } : undefined),
                   ),
-              }),
-            );
-            if (held.fromApp && refusedToApp(answer)) {
-              const personal = yield* Effect.option(personalCredential(host));
-              if (Option.isSome(personal)) {
-                yield* quota.observe(host, answer.headers);
-                yield* limits.recordSuccess({ ...key, lease });
-                yield* Effect.annotateCurrentSpan({ "github.app_refused": true });
-                return { _tag: "Retry", with: personal.value } as const;
+                  Effect.tapError((paused) =>
+                    Effect.annotateCurrentSpan({
+                      "github.paused": true,
+                      "github.retry_at": paused.retryAt,
+                    }),
+                  ),
+                );
+              // One deadline covers the headers and the body: a host that answers headers and then
+              // stalls must not hold a shared slot for undici's own five-minute body timeout.
+              const answer = yield* send(
+                { ...REQUEST_HEADERS, authorization: `Bearer ${Redacted.value(held.token)}` },
+                held.source,
+                apiHost,
+              ).pipe(
+                Effect.timeoutOrElse({
+                  duration: input.timeout ?? DEFAULT_TIMEOUT,
+                  orElse: () =>
+                    Effect.fail(
+                      new GitHubApiRequestError({ ...context, cause: new Cause.TimeoutError() }),
+                    ),
+                }),
+              );
+              if (held.fromApp && refusedToApp(answer)) {
+                const personal = yield* Effect.option(personalCredential(host));
+                if (Option.isSome(personal)) {
+                  yield* quota.observe(apiHost, answer.headers);
+                  yield* limits.recordSuccess({ ...key, lease });
+                  yield* Effect.annotateCurrentSpan({ "github.app_refused": true });
+                  return { _tag: "Retry", with: personal.value } as const;
+                }
               }
-            }
-            return { _tag: "Done", value: yield* settle(lease, answer, held) } as const;
-          }),
-        )
-        // The rate-limit scope follows the credential, so a pause on one account never blocks another.
-        .pipe(
-          Effect.provideService(SourceControlRateLimit.CredentialScope, scope || held.fingerprint),
-        );
+              return { _tag: "Done", value: yield* settle(lease, answer, held) } as const;
+            }),
+          )
+          // The rate-limit scope follows the credential, so a pause on one account never blocks another.
+          .pipe(
+            Effect.provideService(
+              SourceControlRateLimit.CredentialScope,
+              scope || held.fingerprint,
+            ),
+          )
+      );
+    };
 
     // Only an app credential is handed on, so this runs at most twice.
     let held = yield* choose(host, false);

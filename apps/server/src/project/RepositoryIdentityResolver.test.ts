@@ -183,6 +183,27 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
             `${keepConfigured ? prefix : target}T3Tools/t3code.git`,
           );
         }
+
+        const enterpriseCwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-instead-of-enterprise-test-",
+        });
+        yield* git(enterpriseCwd, ["init"]);
+        yield* git(enterpriseCwd, [
+          "remote",
+          "add",
+          remoteName,
+          "https://ghes-a.example.com/acme/web.git",
+        ]);
+        yield* git(enterpriseCwd, [
+          "config",
+          "url.https://shared-proxy.example.com/.insteadOf",
+          "https://ghes-a.example.com/",
+        ]);
+        const enterpriseIdentity = yield* resolver.resolve(enterpriseCwd, { refresh: true });
+        expect(enterpriseIdentity?.canonicalKey).toBe("ghes-a.example.com/acme/web");
+        expect(enterpriseIdentity?.locator.remoteUrl).toBe(
+          "https://ghes-a.example.com/acme/web.git",
+        );
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 

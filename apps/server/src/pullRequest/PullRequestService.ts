@@ -829,7 +829,8 @@ export const make = Effect.gen(function* () {
         host !== "unknown" &&
         host !== filter.host.toLowerCase() &&
         httpRemoteHost(identity.locator.remoteUrl) !== filter.host.toLowerCase() &&
-        !isSshRemoteUrl(identity.locator.remoteUrl)
+        !isSshRemoteUrl(identity.locator.remoteUrl) &&
+        sourceControlDefinitions.findByPublicHost(host) !== undefined
       ) {
         continue;
       }

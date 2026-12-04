@@ -1,4 +1,5 @@
 import { makeProviderSettingsSchema, SourceControlProviderKind } from "@t3tools/contracts";
+import { canonicalRepositoryPath } from "@t3tools/shared/git";
 import {
   buildCommitUrl,
   changeRequestUrlBelow,
@@ -12,8 +13,15 @@ import {
   repositoryUrlFromPagePath,
   projectChangeRequestHost,
   remoteWebOrigin,
+  SourceControlHostName,
+  type ChangeRequestHostIdentity,
+  type ChangeRequestLink,
+  type ChangeRequestProjectIdentity,
+  type CommitLink,
   type SourceControlAppSignIn,
 } from "@t3tools/source-control-core/shared/definition";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import { gitHubMediaUrl, gitHubRawFileUrl } from "./gitHubMedia.ts";
 import { icon } from "./icon.ts";
@@ -37,6 +45,39 @@ function isGitHubHost(hostname: string): boolean {
   return host === "github.com" || host.endsWith(".ghe.com") || host.split(".").includes("github");
 }
 
+function resolvedWebUrl(identity: ChangeRequestHostIdentity): URL | null {
+  if (!identity?.webUrl) return null;
+  const parsed = URL.parse(identity.webUrl);
+  return parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:")
+    ? parsed
+    : null;
+}
+
+function resolvedWebHost(identity: ChangeRequestHostIdentity): string {
+  return resolvedWebUrl(identity)?.host.toLowerCase() ?? projectChangeRequestHost(identity, KIND);
+}
+
+function linkAuthorityHost(link: ChangeRequestLink | CommitLink): string {
+  if (link.authority !== undefined) return link.authority.toLowerCase();
+  if ("repositoryUrl" in link && typeof link.repositoryUrl === "string") {
+    const parsed = URL.parse(link.repositoryUrl);
+    if (parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+      return parsed.host.toLowerCase();
+    }
+  }
+  return link.host.toLowerCase();
+}
+
+function matchesWebHost(
+  identity: ChangeRequestProjectIdentity,
+  link: ChangeRequestLink | CommitLink,
+): boolean {
+  const web = resolvedWebUrl(identity);
+  if (web === null)
+    return isChangeRequestOnProjectHost(projectChangeRequestHost(identity, KIND), identity, link);
+  return web.host.toLowerCase() === linkAuthorityHost(link);
+}
+
 function isRepositoryPath(repository: string): boolean {
   const segments = repository.split("/");
   return (
@@ -55,7 +96,14 @@ export const APP_SIGN_IN: SourceControlAppSignIn = {
   revokeUrl: "https://github.com/settings/apps/authorizations",
 };
 
-export const settings = makeProviderSettingsSchema(hostCredentialSettingsFields);
+export const settings = makeProviderSettingsSchema({
+  ...hostCredentialSettingsFields,
+  /** Maps a GitHub web host (e.g. `ghes.example.com`) to the HTTPS proxy host serving its API. */
+  apiHosts: Schema.Record(SourceControlHostName, SourceControlHostName).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+    Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+  ),
+});
 export type GitHubSettings = typeof settings.Type;
 
 export const definition = defineSourceControl({
@@ -147,7 +195,8 @@ export const definition = defineSourceControl({
   reviewSummaryRequired: () => false,
   checkoutCommandArgument: (input) => CHECKOUT_COMMAND.exec(input)?.[1]?.trim() ?? null,
   isChangeRequestReference: (url) => CHANGE_REQUEST_REFERENCE.test(url),
-  checkoutChangeRequestHost: (identity) => projectChangeRequestHost(identity, KIND),
+  checkoutChangeRequestHost: resolvedWebHost,
+  changeRequestHost: resolvedWebHost,
   changeRequestHeadRef: (number) => `refs/pull/${number}/head`,
   // `*.ghe.com` is GitHub Enterprise Cloud with data residency, one subdomain per enterprise.
   recognizeRemote: ({ host, hostname }) =>
@@ -158,10 +207,25 @@ export const definition = defineSourceControl({
           baseUrl: `https://${host}`,
         }
       : null,
-  isChangeRequestInRepository: (identity, link) =>
-    isChangeRequestInProjectRepository(projectChangeRequestHost(identity, KIND), identity, link),
-  canReadChangeRequestOnHost: (identity, link) =>
-    isChangeRequestOnProjectHost(projectChangeRequestHost(identity, KIND), identity, link),
+  isChangeRequestInRepository: (identity, link) => {
+    const web = resolvedWebUrl(identity);
+    if (web === null) {
+      return isChangeRequestInProjectRepository(
+        projectChangeRequestHost(identity, KIND),
+        identity,
+        link,
+      );
+    }
+    const repository =
+      identity.displayName ??
+      (identity.owner && identity.name ? `${identity.owner}/${identity.name}` : null);
+    return (
+      repository !== null &&
+      canonicalRepositoryPath(repository) === canonicalRepositoryPath(link.repository) &&
+      matchesWebHost(identity, link)
+    );
+  },
+  canReadChangeRequestOnHost: matchesWebHost,
   mediaUrl: gitHubMediaUrl,
   rawFileUrl: gitHubRawFileUrl,
   settings,

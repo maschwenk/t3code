@@ -26,15 +26,24 @@ export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
   readonly resolved: string;
   readonly host: string;
+  readonly canonicalHost?: (host: string) => string;
 }): { readonly owner: string; readonly name: string } | null {
-  const host = input.host.toLowerCase();
+  const canonicalize = input.canonicalHost ?? ((value: string) => value);
+  const host = canonicalize(input.host.toLowerCase());
   const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
   for (const remote of parseFetchRemotes(input.remotes)) {
     const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
+    const parsedHost = parseGitRemoteHost(remote.url)?.host;
     const remoteHost =
       normalizedHost && isSshRemoteUrl(remote.url)
-        ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
-        : normalizedHost;
+        ? canonicalize(apiHostForSshAlias(normalizedHost) ?? normalizedHost)
+        : parsedHost !== undefined && parsedHost !== normalizedHost
+          ? canonicalize(parsedHost) !== parsedHost
+            ? canonicalize(parsedHost)
+            : normalizedHost
+          : normalizedHost === undefined
+            ? undefined
+            : canonicalize(normalizedHost);
     if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
   }
@@ -67,30 +76,44 @@ export function resolveGitHubRepository(input: {
   readonly resolved: string;
   readonly hostHint: string | undefined;
   readonly defaultHost: string;
+  readonly canonicalHost?: (host: string) => string;
 }): { readonly host: string; readonly locator: GitHubRepositoryLocator | null } {
-  const fetchRemotes = parseFetchRemotes(input.remotes).map((remote) => ({
-    ...remote,
-    host: gitHubApiHostForRemote(remote.url),
-  }));
-  const host =
+  const canonicalize = input.canonicalHost ?? ((value: string) => value);
+  const fetchRemotes = parseFetchRemotes(input.remotes).map((remote) => {
+    const rawHost = gitHubApiHostForRemote(remote.url);
+    return {
+      ...remote,
+      host: rawHost === null ? null : canonicalize(rawHost),
+    };
+  });
+  const host = canonicalize(
     (input.hostHint === undefined ? undefined : apiHostForHint(input.hostHint, fetchRemotes)) ??
-    fetchRemotes.find((remote) => remote.name === "origin" && remote.host !== null)?.host ??
-    fetchRemotes.find((remote) => remote.host !== null)?.host ??
-    input.defaultHost;
+      fetchRemotes.find((remote) => remote.name === "origin" && remote.host !== null)?.host ??
+      fetchRemotes.find((remote) => remote.host !== null)?.host ??
+      input.defaultHost,
+  );
   const selected = selectGitHubBaseRepository({
     remotes: input.remotes,
     resolved: input.resolved,
     host,
+    canonicalHost: canonicalize,
   });
   if (selected !== null) return { host, locator: { host, ...selected } };
   // Match gh's host-filtered priority: upstream, github, origin, then the first remote.
   const rank = (name: string) => ["upstream", "github", "origin"].indexOf(name.toLowerCase());
   const candidates = fetchRemotes
-    .filter(
-      (remote) =>
-        remote.host === host ||
-        (remote.host === null && normalizeGitRemoteUrl(remote.url).split("/")[0] === host),
-    )
+    .filter((remote) => {
+      if (remote.host === host) return true;
+      if (remote.host !== null) return false;
+      const parsed = parseGitRemoteHost(remote.url)?.host;
+      if (parsed !== undefined && canonicalize(parsed) !== parsed) {
+        return canonicalize(parsed) === host;
+      }
+      const normalized = normalizeGitRemoteUrl(remote.url).split("/")[0] ?? "";
+      return parsed !== undefined
+        ? parsed === host || normalized === host
+        : canonicalize(normalized) === host;
+    })
     .toSorted((left, right) => {
       const l = rank(left.name);
       const r = rank(right.name);

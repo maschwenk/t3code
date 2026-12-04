@@ -5,6 +5,7 @@ import {
 } from "@t3tools/source-control-core/server/diffFileRevisions";
 import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
+import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -1083,6 +1084,7 @@ export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
   const appAccess = yield* GitHubAppAccess.GitHubAppAccess;
   const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
+  const hostRouting = yield* GitHubHostRouting.GitHubHostRouting;
   const httpClient = yield* HttpClient.HttpClient;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -1113,11 +1115,18 @@ export const make = Effect.gen(function* () {
       const unavailable = () => new GitHubViewerLoginUnavailableError({ cwd: input.cwd });
       const host = input.host.toLowerCase();
       // A pinned credential is never handed on to another, so pick one that reaches the repository.
-      const { token, fingerprint: key } =
+      const held =
         input.repository === undefined
           ? yield* api.credential(host)
           : yield* appAccess.credentialFor(host, input.repository);
-      const credential = { host, token, credentialFingerprint: key };
+      const { token, fingerprint: key, apiHost } = held;
+      const credential = {
+        host,
+        ...(apiHost === undefined ? {} : { apiHost }),
+        ...("account" in held ? { account: held.account } : {}),
+        token,
+        credentialFingerprint: key,
+      };
       return yield* Effect.acquireUseRelease(
         Effect.sync(() => {
           const lock = identityLocks.get(key) ?? { gate: Semaphore.makeUnsafe(1), users: 0 };
@@ -1182,13 +1191,22 @@ export const make = Effect.gen(function* () {
     use,
   ) =>
     captureVerifiedCredential(input).pipe(
-      Effect.flatMap(({ host, token, accountId, viewer, credentialFingerprint }) =>
-        use({ accountId, viewer, credentialFingerprint }).pipe(
-          Effect.provideService(SourceControlRateLimit.CredentialScope, credentialFingerprint),
+      Effect.flatMap((captured) =>
+        use({
+          accountId: captured.accountId,
+          viewer: captured.viewer,
+          credentialFingerprint: captured.credentialFingerprint,
+        }).pipe(
+          Effect.provideService(
+            SourceControlRateLimit.CredentialScope,
+            captured.credentialFingerprint,
+          ),
           Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-            host,
-            token,
-            credentialFingerprint,
+            host: captured.host,
+            ...(captured.apiHost === undefined ? {} : { apiHost: captured.apiHost }),
+            ...("account" in captured ? { account: captured.account } : {}),
+            token: captured.token,
+            credentialFingerprint: captured.credentialFingerprint,
           }),
         ),
       ),
@@ -1387,7 +1405,8 @@ export const make = Effect.gen(function* () {
     input: RestReadInput<A>,
   ) {
     const host = normalizeHost(input.host);
-    const { token, fingerprint } = yield* api.credential(host);
+    const held = yield* api.credential(host);
+    const { token, fingerprint, apiHost } = held;
     const key = `${fingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
@@ -1400,6 +1419,8 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
           host,
+          ...(apiHost === undefined ? {} : { apiHost }),
+          ...("account" in held ? { account: held.account } : {}),
           token,
           credentialFingerprint: fingerprint,
         }),
@@ -2124,18 +2145,21 @@ export const make = Effect.gen(function* () {
       // read, so a token changed mid-read does not split it; the app keeps the policy's fallback.
       const host = normalizeHost(input.host);
       return api.credential(host).pipe(
-        Effect.flatMap(({ token, fingerprint, source }) =>
-          source === undefined || source === "app"
+        Effect.flatMap((held) => {
+          const { token, fingerprint, source, apiHost } = held;
+          return source === undefined || source === "app"
             ? listed
             : listed.pipe(
                 Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
                   host,
+                  ...(apiHost === undefined ? {} : { apiHost }),
+                  ...("account" in held ? { account: held.account } : {}),
                   token,
                   credentialFingerprint: fingerprint,
                   source,
                 }),
-              ),
-        ),
+              );
+        }),
       );
     }),
 
@@ -2802,6 +2826,7 @@ export const make = Effect.gen(function* () {
             Effect.provideService(GitHubRest.GitHubRest, api),
             Effect.provideService(GitHubAppAccess.GitHubAppAccess, appAccess),
             Effect.provideService(GitHubRequestPolicy.GitHubRequestPolicy, policy),
+            Effect.provideService(GitHubHostRouting.GitHubHostRouting, hostRouting),
             Effect.provideService(HttpClient.HttpClient, httpClient),
             Effect.provideService(SourceControlHost.SourceControlHost, sourceControlHost),
             Effect.provideService(FileSystem.FileSystem, fileSystem),

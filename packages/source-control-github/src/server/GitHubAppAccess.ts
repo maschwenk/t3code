@@ -98,6 +98,7 @@ export const make = Effect.gen(function* () {
     const response = yield* api.rest({ host, operation, path, allowReserve: true }).pipe(
       Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
         host,
+        ...(app.value.apiHost === undefined ? {} : { apiHost: app.value.apiHost }),
         token: app.value.token,
         credentialFingerprint: app.value.fingerprint,
       }),

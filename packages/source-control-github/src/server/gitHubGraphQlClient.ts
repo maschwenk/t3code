@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Headers from "effect/http/Headers";
 import { GraphQLClientError, GraphQLMiddleware, GraphQLProtocol } from "effect/graphql";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -16,12 +16,19 @@ import {
 } from "@t3tools/provider-core/server/collectStreamText";
 
 import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** Added to the answer, never sent: names the credential an errored answer was given to. */
 const CREDENTIAL_SOURCE_HEADER = "x-t3code-credential-source";
 const isCredentialSource = Schema.is(GitHubCredentials.GitHubCredentialSource);
+
+/** Carries the endpoint resolved atomically alongside the request's credential. */
+const ResolvedGitHubApiHost = Context.Reference<string | null>(
+  "@t3tools/source-control-github/server/gitHubGraphQlClient/ResolvedGitHubApiHost",
+  { defaultValue: () => null },
+);
 
 /** One client serves all hosts; each call must supply its target. */
 export class GitHubGraphQlTarget extends Context.Service<
@@ -96,8 +103,9 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
               resource: "graphql",
               allowReserve: target.allowReserve ?? (yield* SourceControlRateLimit.Interactive),
             },
-            (headers, source) =>
+            (headers, source, apiHost) =>
               next({ ...request, headers: Headers.setAll(request.headers, headers) }).pipe(
+                Effect.provideService(ResolvedGitHubApiHost, apiHost),
                 Effect.map((answer) => {
                   const status = answer.status;
                   const responseHeaders = answer.headers ?? Headers.empty;
@@ -215,18 +223,43 @@ const capResponse = Effect.fn("gitHubGraphQlClient.capResponse")(function* (
 });
 
 // Endpoint URLs isolate hosts. Disable client tracing to protect SHAs and branches in url.full.
-const layerProtocol = GraphQLProtocol.layerHttp({
-  url: ({ context }) =>
-    GitHubRequestPolicy.gitHubApiUrls(Context.getUnsafe(context, GitHubGraphQlTarget).host).graphql,
-}).pipe(
+const layerProtocol = Layer.unwrap(
+  Effect.gen(function* () {
+    const hostRouting = yield* GitHubHostRouting.GitHubHostRouting;
+    return GraphQLProtocol.layerHttp({
+      url: Effect.contextWith((context: Context.Context<never>) => {
+        const resolved = Context.get(context, ResolvedGitHubApiHost);
+        if (resolved !== null) {
+          return Effect.succeed(GitHubRequestPolicy.gitHubApiUrls(resolved).graphql);
+        }
+        return hostRouting
+          .apiHost(Context.getUnsafe(context, GitHubGraphQlTarget).host)
+          .pipe(Effect.map((apiHost) => GitHubRequestPolicy.gitHubApiUrls(apiHost).graphql));
+      }),
+    });
+  }),
+).pipe(
   Layer.provide(
     Layer.effect(
       HttpClient.HttpClient,
       Effect.gen(function* () {
         const client = yield* HttpClient.HttpClient;
-        return HttpClient.transformResponse(client, (effect) =>
-          capResponse(effect).pipe(
-            Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+        return client.pipe(
+          // Pin transport destination to the apiHost chosen atomically with the credential.
+          HttpClient.mapRequestEffect((request) =>
+            Effect.map(ResolvedGitHubApiHost, (resolvedApiHost) =>
+              resolvedApiHost === null
+                ? request
+                : HttpClientRequest.setUrl(
+                    request,
+                    GitHubRequestPolicy.gitHubApiUrls(resolvedApiHost).graphql,
+                  ),
+            ),
+          ),
+          HttpClient.transformResponse((effect) =>
+            capResponse(effect).pipe(
+              Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+            ),
           ),
         );
       }),
@@ -236,9 +269,10 @@ const layerProtocol = GraphQLProtocol.layerHttp({
 
 export const layer = Layer.merge(GitHubGraphQlAuth.layer, layerProtocol);
 
-/** Isolate credentials/rate-limit scopes; transport URLs already separate hosts. */
+/** Isolate canonical hosts, credentials, and rate-limit scopes even when hosts share a proxy. */
 export const batchKey = (context: Context.Context<GitHubGraphQlTarget>) =>
   JSON.stringify([
+    normalizeHost(Context.getUnsafe(context, GitHubGraphQlTarget).host),
     Context.getOrElse(context, GitHubRequestPolicy.PinnedGitHubCredential, () => null)
       ?.credentialFingerprint ?? null,
     Context.getOrElse(context, SourceControlRateLimit.CredentialScope, () => ""),

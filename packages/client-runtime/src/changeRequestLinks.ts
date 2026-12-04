@@ -157,8 +157,25 @@ export function projectChangeRequestUrl(
   number: number,
 ): string | null {
   if (identity?.provider === undefined) return null;
-  const [host, ...path] = identity.canonicalKey.split("/");
-  if (!host) return null;
+  const [canonicalHost, ...path] = identity.canonicalKey.split("/");
+  if (!canonicalHost) return null;
+  const resolvedHost = sourceControlClients.changeRequestHost(identity, identity.provider);
+  const remoteHttpHost = (() => {
+    const parsed = URL.parse(identity.locator.remoteUrl.trim());
+    return parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:")
+      ? parsed.host.toLowerCase()
+      : null;
+  })();
+  const unmountedHttpsWebUrl =
+    identity.webUrl !== undefined &&
+    URL.parse(identity.webUrl)?.protocol === "https:" &&
+    webUrlRepositoryPath(identity.webUrl) === trimmedRepositoryPath(path.join("/"));
+  const host =
+    resolvedHost.split(":")[0] !== canonicalHost.split(":")[0] ||
+    (remoteHttpHost !== null && resolvedHost !== remoteHttpHost) ||
+    unmountedHttpsWebUrl
+      ? resolvedHost
+      : canonicalHost;
   // The RPC selector can be shorter than the browser path (Azure's `web` for
   // `org/project/_git/web`), so the project's own repository uses its full key. A host
   // mounted under a path prefix names it with that prefix, which only its webUrl carries.

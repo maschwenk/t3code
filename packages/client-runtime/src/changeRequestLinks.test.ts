@@ -258,6 +258,123 @@ describe("projectChangeRequestUrl", () => {
     );
   });
 
+  it("matches canonical PR links and builds canonical URLs for a proxied GitHub Enterprise project", () => {
+    const proxied: RepositoryIdentity = {
+      canonicalKey: "ghes-proxy.example.com/acme/web",
+      provider: SourceControlProviderKind.make("github"),
+      displayName: "acme/web",
+      owner: "acme",
+      name: "web",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://ghes-proxy.example.com/acme/web.git",
+      },
+      webUrl: "https://ghes.example.com/acme/web",
+    };
+    expect(projectChangeRequestUrl(proxied, "acme/web", 4)).toBe(
+      "https://ghes.example.com/acme/web/pull/4",
+    );
+    expect(projectChangeRequestUrl(proxied, "acme/other", 9)).toBe(
+      "https://ghes.example.com/acme/other/pull/9",
+    );
+    const project = {
+      id: "proxied" as ProjectId,
+      environmentId: "env-1" as EnvironmentId,
+      repositoryIdentity: proxied,
+    };
+    const ownTarget = resolveChangeRequestLinkTarget({
+      url: "https://ghes.example.com/acme/web/pull/4",
+      projects: [project],
+      configLoaded: () => true,
+      environmentId: "env-1" as EnvironmentId,
+      lendHostProject: false,
+    });
+    expect(ownTarget?.project.id).toBe("proxied");
+    expect(ownTarget?.host).toBe("ghes.example.com");
+    const siblingTarget = resolveChangeRequestLinkTarget({
+      url: "https://ghes.example.com/acme/other/pull/9",
+      projects: [project],
+      configLoaded: () => true,
+      environmentId: "env-1" as EnvironmentId,
+      lendHostProject: true,
+    });
+    expect(siblingTarget?.project.id).toBe("proxied");
+    expect(siblingTarget?.repository).toBe("acme/other");
+
+    const portSplit: RepositoryIdentity = {
+      canonicalKey: "ghes.example.com/acme/web",
+      provider: SourceControlProviderKind.make("github"),
+      displayName: "acme/web",
+      owner: "acme",
+      name: "web",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://ghes.example.com:9443/acme/web.git",
+      },
+      webUrl: "https://ghes.example.com:8443/acme/web",
+    };
+    expect(projectChangeRequestUrl(portSplit, "acme/web", 4)).toBe(
+      "https://ghes.example.com:8443/acme/web/pull/4",
+    );
+    expect(projectChangeRequestUrl(portSplit, "acme/other", 9)).toBe(
+      "https://ghes.example.com:8443/acme/other/pull/9",
+    );
+    const portProject = {
+      id: "port-split" as ProjectId,
+      environmentId: "env-1" as EnvironmentId,
+      repositoryIdentity: portSplit,
+    };
+    expect(
+      resolveChangeRequestLinkTarget({
+        url: "https://ghes.example.com:8443/acme/web/pull/4",
+        projects: [portProject],
+        configLoaded: () => true,
+        environmentId: "env-1" as EnvironmentId,
+        lendHostProject: false,
+      })?.project.id,
+    ).toBe("port-split");
+    expect(
+      resolveChangeRequestLinkTarget({
+        url: "https://ghes.example.com:8443/acme/other/pull/9",
+        projects: [portProject],
+        configLoaded: () => true,
+        environmentId: "env-1" as EnvironmentId,
+        lendHostProject: true,
+      })?.project.id,
+    ).toBe("port-split");
+    expect(
+      resolveChangeRequestLinkTarget({
+        url: "https://ghes.example.com/acme/web/pull/4",
+        projects: [portProject],
+        configLoaded: () => true,
+        environmentId: "env-1" as EnvironmentId,
+        lendHostProject: false,
+      }),
+    ).toBeNull();
+
+    const sshPortWeb: RepositoryIdentity = {
+      canonicalKey: "ghes.example.com/acme/web",
+      provider: SourceControlProviderKind.make("github"),
+      displayName: "acme/web",
+      owner: "acme",
+      name: "web",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "git@ghes.example.com:acme/web.git",
+      },
+      webUrl: "https://ghes.example.com:8443/acme/web",
+    };
+    expect(projectChangeRequestUrl(sshPortWeb, "acme/web", 4)).toBe(
+      "https://ghes.example.com:8443/acme/web/pull/4",
+    );
+    expect(projectChangeRequestUrl(sshPortWeb, "acme/other", 9)).toBe(
+      "https://ghes.example.com:8443/acme/other/pull/9",
+    );
+  });
+
   it("builds nothing without a project host that knows its URL shape", () => {
     expect(projectChangeRequestUrl(null, "acme/repository", 1)).toBeNull();
     expect(projectChangeRequestUrl(identity("unknown"), "acme/repository", 1)).toBeNull();

@@ -107,6 +107,83 @@ describe("selectGitHubBaseRepository", () => {
     );
   });
 
+  it("resolves a proxied upstream remote with a non-default port like a default-port proxy", () => {
+    const canonicalHost = (host: string) =>
+      host === "proxy.example.com:9443" ? "ghes.example.com" : host;
+    const input = {
+      remotes: remotes(
+        ["origin", "https://ghes.example.com/acme/fork.git"],
+        ["upstream", "https://proxy.example.com:9443/acme/upstream.git"],
+      ),
+      resolved: "",
+      canonicalHost,
+    };
+    assert.deepStrictEqual(selectGitHubBaseRepository({ ...input, host: "ghes.example.com" }), {
+      owner: "acme",
+      name: "upstream",
+    });
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        ...input,
+        hostHint: "ghes.example.com",
+        defaultHost: "ghes.example.com",
+      }),
+      {
+        host: "ghes.example.com",
+        locator: { host: "ghes.example.com", owner: "acme", name: "upstream" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: remotes(
+          ["origin", "https://ghes.example.com:8443/acme/web.git"],
+          ["other", "https://github.com/o/r.git"],
+        ),
+        resolved: "",
+        hostHint: "ghes.example.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "ghes.example.com",
+        locator: { host: "ghes.example.com", owner: "acme", name: "web" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: remotes(
+          ["origin", "https://proxy.example.com/acme/origin.git"],
+          ["upstream", "https://proxy.example.com:9443/acme/upstream.git"],
+        ),
+        resolved: "",
+        hostHint: "proxy.example.com",
+        defaultHost: "proxy.example.com",
+        canonicalHost,
+      }),
+      {
+        host: "proxy.example.com",
+        locator: { host: "proxy.example.com", owner: "acme", name: "origin" },
+      },
+    );
+    const portlessProxyOnly = (host: string) =>
+      host === "proxy.example.com" ? "ghes.example.com" : host;
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: remotes(
+          ["origin", "https://ghes.example.com/acme/origin.git"],
+          ["upstream", "https://proxy.example.com:9443/acme/upstream.git"],
+        ),
+        resolved: "",
+        hostHint: "ghes.example.com",
+        defaultHost: "ghes.example.com",
+        canonicalHost: portlessProxyOnly,
+      }),
+      {
+        host: "ghes.example.com",
+        locator: { host: "ghes.example.com", owner: "acme", name: "origin" },
+      },
+    );
+  });
+
   it("leaves gh to choose when it might weigh the remotes differently", () => {
     for (const input of [
       { remotes: "" },

@@ -24,6 +24,7 @@ import {
 
 import * as GitHubClient from "../shared/definition.ts";
 import { makeGhProcess } from "./gitHubCliProcess.ts";
+import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 
 /**
  * Every gh run on the server shares this. A burst of them (a status poll across many checkouts)
@@ -39,6 +40,8 @@ export type GitHubCredentialSource = typeof GitHubCredentialSource.Type;
 
 export interface GitHubCredential {
   readonly host: string;
+  readonly apiHost?: string;
+  readonly account?: string | undefined;
   readonly token: Redacted.Redacted<string>;
   readonly source: GitHubCredentialSource;
   readonly fingerprint: string;
@@ -104,16 +107,21 @@ export class GitHubCredentials extends Context.Service<
   {
     readonly get: (
       host: string,
+      options?: { readonly apiHost?: string },
     ) => Effect.Effect<GitHubCredential, GitHubCredentialUnavailableError>;
     /** The token saved in Settings for `host`, which outranks every other source. */
     readonly saved: (
       host: string,
+      options?: { readonly apiHost?: string },
     ) => Effect.Effect<
       Option.Option<GitHubCredential>,
       GitHubHostDisabledError | GitHubNotSignedInError | SettingsSecretUnresolvedError
     >;
     readonly fingerprint: (host: string, token: string) => Effect.Effect<string>;
-    readonly invalidate: (host: string) => Effect.Effect<void>;
+    readonly invalidate: (
+      host: string,
+      options?: { readonly apiHost?: string; readonly account?: string | undefined },
+    ) => Effect.Effect<void>;
   }
 >()("@t3tools/source-control-github/server/GitHubCredentials") {}
 
@@ -150,6 +158,7 @@ export function environmentToken(
 /** @public */
 export const make = Effect.gen(function* () {
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
+  const hostRouting = yield* GitHubHostRouting.GitHubHostRouting;
   const process = yield* makeGhProcess;
   const crypto = yield* Digest.Digest;
   const environment = yield* HostProcess.Environment;
@@ -211,24 +220,40 @@ export const make = Effect.gen(function* () {
       settings.sourceControlHosts[GitHubClient.definition.kind],
     );
 
-  const hostChoice = (host: string) =>
-    sourceControlHost.settings.get.pipe(
-      Effect.map((settings) => readSettings(settings).hosts[host]),
-      Effect.orElseSucceed(() => undefined),
-    );
-
-  const savedToken = (host: string) =>
-    sourceControlHost.settings.getWithSecrets(GitHubClient.definition.kind).pipe(
+  const readSettingsSnapshot = sourceControlHost.settings
+    .getWithSecrets(GitHubClient.definition.kind)
+    .pipe(
       Effect.map((settings) => ({
-        token: readSettings(settings).tokens[host],
+        github: readSettings(settings),
         secretProviders: settings.secretProviders,
       })),
-      Effect.orElseSucceed(() => ({ token: undefined, secretProviders: {} })),
-      Effect.flatMap(({ token, secretProviders }) =>
-        requireSettingsSecretLiteral(token, secretProviders),
-      ),
-      Effect.map((token) => token.trim() || null),
+      Effect.orElseSucceed(() => null),
     );
+
+  const resolveSnapshotToken = Effect.fnUntraced(function* (
+    snapshot: {
+      readonly github: GitHubClient.GitHubSettings;
+      readonly secretProviders: ServerSettings["secretProviders"];
+    } | null,
+    host: string,
+  ) {
+    if (snapshot === null) return null;
+    const raw = yield* requireSettingsSecretLiteral(
+      snapshot.github.tokens[host],
+      snapshot.secretProviders,
+    );
+    return raw.trim() || null;
+  });
+
+  const accountFromSnapshot = (
+    github: GitHubClient.GitHubSettings | undefined,
+    host: string,
+    apiHost: string,
+  ): string | undefined => {
+    const apiAccount = github?.hosts[apiHost]?.account;
+    if (apiAccount !== undefined || apiHost === host) return apiAccount;
+    return github?.hosts[host]?.account;
+  };
 
   const cacheKey = (host: string, account: string | undefined) =>
     account === undefined ? host : `${host}\u0000${account}`;
@@ -267,36 +292,86 @@ export const make = Effect.gen(function* () {
           : MISSING_TTL,
   });
 
-  const saved = Effect.fn("GitHubCredentials.saved")(function* (rawHost: string) {
-    const host = normalizeHost(rawHost);
-    if (!isGitHubHost(host)) return yield* new GitHubNotSignedInError({ host });
-    if ((yield* hostChoice(host))?.enabled === false) {
+  const resolveFromSnapshot = Effect.fnUntraced(function* (
+    host: string,
+    overrideApiHost: string | undefined,
+  ) {
+    const snapshot = yield* readSettingsSnapshot;
+    const apiHost =
+      overrideApiHost !== undefined
+        ? normalizeHost(overrideApiHost)
+        : yield* hostRouting.apiHostFromSettings(host, snapshot?.github);
+    if (!isGitHubHost(host) || !isGitHubHost(apiHost)) {
+      return yield* new GitHubNotSignedInError({ host });
+    }
+    if (snapshot?.github.hosts[host]?.enabled === false) {
       return yield* new GitHubHostDisabledError({ host });
     }
-    const token = yield* savedToken(host);
-    if (token === null) return Option.none<GitHubCredential>();
-    return Option.some<GitHubCredential>({
-      host,
-      token: Redacted.make(token),
-      source: "settings",
-      fingerprint: yield* fingerprintOf(host, token),
-    });
+    if (apiHost !== host && snapshot?.github.hosts[apiHost]?.enabled === false) {
+      return yield* new GitHubHostDisabledError({ host: apiHost });
+    }
+    const token =
+      (yield* resolveSnapshotToken(snapshot, host)) ??
+      (apiHost !== host ? yield* resolveSnapshotToken(snapshot, apiHost) : null);
+    const account = accountFromSnapshot(snapshot?.github, host, apiHost);
+    return {
+      apiHost,
+      account,
+      saved:
+        token === null
+          ? Option.none<GitHubCredential>()
+          : Option.some<GitHubCredential>({
+              host,
+              apiHost,
+              account,
+              token: Redacted.make(token),
+              source: "settings",
+              fingerprint: yield* fingerprintOf(apiHost, token),
+            }),
+    };
+  });
+
+  const saved = Effect.fn("GitHubCredentials.saved")(function* (
+    rawHost: string,
+    options?: { readonly apiHost?: string },
+  ) {
+    const host = normalizeHost(rawHost);
+    return (yield* resolveFromSnapshot(host, options?.apiHost)).saved;
   });
 
   return GitHubCredentials.of({
-    get: Effect.fn("GitHubCredentials.get")(function* (rawHost) {
+    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, options) {
       const host = normalizeHost(rawHost);
-      const fromSettings = yield* saved(host);
-      if (Option.isSome(fromSettings)) return fromSettings.value;
-      return yield* Cache.get(cache, cacheKey(host, (yield* hostChoice(host))?.account));
+      const resolved = yield* resolveFromSnapshot(host, options?.apiHost);
+      if (Option.isSome(resolved.saved)) return resolved.saved.value;
+      const held = yield* Cache.get(cache, cacheKey(resolved.apiHost, resolved.account));
+      return {
+        ...held,
+        host,
+        apiHost: resolved.apiHost,
+        account: resolved.account,
+      };
     }),
     saved,
     fingerprint: fingerprintOf,
-    invalidate: Effect.fn("GitHubCredentials.invalidate")(function (rawHost) {
+    invalidate: Effect.fn("GitHubCredentials.invalidate")(function* (rawHost, options) {
       const host = normalizeHost(rawHost);
-      return hostChoice(host).pipe(
-        Effect.flatMap((choice) => Cache.invalidate(cache, cacheKey(host, choice?.account))),
-      );
+      if (options !== undefined && options.apiHost !== undefined && "account" in options) {
+        return yield* Cache.invalidate(
+          cache,
+          cacheKey(normalizeHost(options.apiHost), options.account),
+        );
+      }
+      const snapshot = yield* readSettingsSnapshot;
+      const apiHost =
+        options?.apiHost !== undefined
+          ? normalizeHost(options.apiHost)
+          : yield* hostRouting.apiHostFromSettings(host, snapshot?.github);
+      const account =
+        options !== undefined && "account" in options
+          ? options.account
+          : accountFromSnapshot(snapshot?.github, host, apiHost);
+      return yield* Cache.invalidate(cache, cacheKey(apiHost, account));
     }),
   });
 });

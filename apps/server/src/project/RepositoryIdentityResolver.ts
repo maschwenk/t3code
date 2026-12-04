@@ -87,12 +87,15 @@ function parseRemoteFetchUrls(
     if (!match) continue;
     const [, remoteName = "", fetchUrl = "", direction = ""] = match;
     const configuredUrl = configuredUrls.get(remoteName);
-    const remoteUrl =
+    const keepConfigured =
       configuredUrl !== undefined &&
-      isRecognizedRemote(configuredUrl) &&
-      !(isInsteadOfShorthand(configuredUrl) && isRecognizedRemote(fetchUrl))
-        ? configuredUrl
-        : fetchUrl;
+      !isLocalRemoteUrl(configuredUrl) &&
+      (isRecognizedRemote(configuredUrl)
+        ? !(isInsteadOfShorthand(configuredUrl) && isRecognizedRemote(fetchUrl))
+        : !isRecognizedRemote(fetchUrl) &&
+          !isInsteadOfShorthand(configuredUrl) &&
+          parseGitRemoteHost(configuredUrl)?.hostname.includes(".") === true);
+    const remoteUrl = keepConfigured ? configuredUrl : fetchUrl;
     if (
       direction !== "fetch" ||
       remoteName.length === 0 ||
