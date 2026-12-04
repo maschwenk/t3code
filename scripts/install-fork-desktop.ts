@@ -45,6 +45,7 @@ const TOOLS_DIR = NodePath.join(NodeOS.homedir(), ".t3", "tools");
 const STATE_DB = NodePath.join(USERDATA_DIR, "statev2.sqlite");
 const SETTINGS_FILE = NodePath.join(USERDATA_DIR, "settings.json");
 const BACKUPS_DIR = NodePath.join(NodeOS.homedir(), ".t3", "backups");
+const INSTALL_LOCK = NodePath.join(BACKUPS_DIR, "install.lock");
 const RESTORE_TARGETS: RestoreTargets = {
   userdata: USERDATA_DIR,
   tools: TOOLS_DIR,
@@ -739,18 +740,51 @@ function putBackOldApp(point: RestorePoint | null, reopen: boolean) {
       console.error(`[fork-install] Could not ${what}:`, error);
     }
   };
+  let appBack = false;
   if (point) {
-    attempt("put the old app back", () =>
-      returnAppFromPoint({ point, appPath: INSTALLED_APP, platform: "darwin" }),
-    );
+    attempt("put the old app back", () => {
+      returnAppFromPoint({ point, appPath: INSTALLED_APP, platform: "darwin" });
+      appBack = true;
+    });
   }
   if (reopen) {
     attempt("reopen the old app", () => {
       run("open", ["-a", INSTALLED_APP], { env });
-      console.log(`[fork-install] Put the old ${PRODUCT_NAME} back and reopened it`);
+      console.log(`[fork-install] Reopened the old ${PRODUCT_NAME}`);
     });
   }
-  if (point) attempt("delete the unused restore point", () => removeTree(point.path));
+  // Until the old app is back in place, the point holds its only copy.
+  if (point && appBack) attempt("delete the unused restore point", () => removeTree(point.path));
+}
+
+/**
+ * One installer at a time replaces the app, whichever checkout started it: two at once could
+ * each move the other's app aside.
+ */
+function holdInstallLock(): () => void {
+  NodeFS.mkdirSync(BACKUPS_DIR, { recursive: true });
+  let reported = false;
+  for (;;) {
+    try {
+      NodeFS.writeFileSync(INSTALL_LOCK, String(process.pid), { flag: "wx" });
+      return () => NodeFS.rmSync(INSTALL_LOCK, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const holder = NodeFS.existsSync(INSTALL_LOCK)
+      ? NodeFS.readFileSync(INSTALL_LOCK, "utf8").trim()
+      : "";
+    const holderIsInstalling =
+      /^\d+$/.test(holder) &&
+      capture("ps", ["-p", holder, "-o", "command="]).includes("install-fork-desktop.ts");
+    if (!holderIsInstalling) {
+      NodeFS.rmSync(INSTALL_LOCK, { force: true });
+      continue;
+    }
+    if (!reported) console.log(`[fork-install] Waiting for the install in pid ${holder} to end`);
+    reported = true;
+    NodeChildProcess.spawnSync("sleep", ["5"]);
+  }
 }
 
 /** Runs once the new app is up: an old backup that won't delete is no reason to fail. */
@@ -772,17 +806,23 @@ function installBuiltApp(builtApp: string) {
   } else {
     console.log("[fork-install] No signing identity; keeping the ad-hoc signature.");
   }
+  const releaseInstallLock = holdInstallLock();
+  try {
+    replaceInstalledApp(builtApp);
+  } finally {
+    releaseInstallLock();
+  }
+}
 
+function replaceInstalledApp(builtApp: string) {
   let restart: RestartRecord | null = null;
   let point: RestorePoint | null = null;
   const replacing = NodeFS.existsSync(INSTALLED_APP);
   const wasRunning = replacing && appIsRunning();
-  if (replacing) {
-    if (wasRunning) restart = recordRestart();
-    quitRunningApp();
-  }
+  if (wasRunning) restart = recordRestart();
   try {
     if (replacing) {
+      quitRunningApp();
       stopToolDaemons();
       if (saveRestorePoint) {
         point = createRestorePoint({
@@ -820,10 +860,16 @@ function installBuiltApp(builtApp: string) {
 }
 
 if (backgroundInstall && graceMs !== 0) waitUntilNoAgentIsWorking(graceMs);
-// A later run stops a waiting installer through this file; once installing, stopping it could
-// leave the old app moved out and the new one not yet in.
-if (backgroundInstall && NodeFS.existsSync(installerPidFile)) {
-  if (NodeFS.readFileSync(installerPidFile, "utf8").trim() === String(process.pid)) {
+// A later run stops a waiting installer with SIGTERM; once installing, stopping it could leave
+// the old app moved out and the new one not yet in.
+if (backgroundInstall) {
+  process.on("SIGTERM", () => {
+    console.log("[fork-install] Ignored a stop request: the install has started");
+  });
+  if (
+    NodeFS.existsSync(installerPidFile) &&
+    NodeFS.readFileSync(installerPidFile, "utf8").trim() === String(process.pid)
+  ) {
     NodeFS.rmSync(installerPidFile, { force: true });
   }
 }
