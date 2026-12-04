@@ -1,7 +1,13 @@
-import { RunId, type OrchestrationV2RunStatus } from "@t3tools/contracts";
+import { RunId, ScheduledTaskId, type OrchestrationV2RunStatus } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { completedQuietRunIds, quietRunStreaks, quietRunsFoldLabel } from "./quietRuns.ts";
+import {
+  completedQuietRunIds,
+  foldableQuietRunIds,
+  quietRunStreaks,
+  quietRunsFoldLabel,
+  type QuietRunItem,
+} from "./quietRuns.ts";
 
 const run = (
   id: string,
@@ -23,6 +29,7 @@ const shown = (id: string) => ({
 });
 
 const ids = (set: ReadonlySet<RunId>) => [...set].toSorted();
+const TASK_ID = ScheduledTaskId.make("survey-check");
 
 describe("completedQuietRunIds", () => {
   it("counts runs marked quiet once they complete, not while they still work", () => {
@@ -56,6 +63,36 @@ describe("completedQuietRunIds", () => {
     expect(
       ids(completedQuietRunIds(runs, { runId: RunId.make("quiet-2"), shownRun: shown("gone") })),
     ).toEqual(["quiet-2"]);
+  });
+});
+
+describe("foldableQuietRunIds", () => {
+  const scheduled = { role: "user", text: "Check Gmail.", scheduledTaskId: TASK_ID } as const;
+  const typed = { role: "user", text: "Marina sent the link, summarize it." } as const;
+  const quiet = new Set(["quiet", "steered", "typed", "delegating"].map((id) => RunId.make(id)));
+  const item = (runId: string, fields: Omit<QuietRunItem, "runId"> = {}): QuietRunItem => ({
+    runId: RunId.make(runId),
+    ...fields,
+  });
+
+  it("keeps a run in view when a person steered it or started it, or it holds a subagent", () => {
+    const items = [
+      item("quiet", { prompt: scheduled }),
+      item("quiet"),
+      item("steered", { prompt: scheduled }),
+      item("steered", { prompt: typed }),
+      item("typed", { prompt: typed }),
+      item("delegating", { prompt: scheduled }),
+      item("delegating", { live: true }),
+    ];
+    expect(ids(foldableQuietRunIds(items, (entry) => entry, quiet))).toEqual(["quiet"]);
+  });
+
+  it("keeps a run in view when the automation sent it a second message", () => {
+    const items = [item("quiet", { prompt: scheduled }), item("quiet", { prompt: scheduled })];
+    expect(foldableQuietRunIds(items, (entry) => entry, quiet).has(RunId.make("quiet"))).toBe(
+      false,
+    );
   });
 });
 

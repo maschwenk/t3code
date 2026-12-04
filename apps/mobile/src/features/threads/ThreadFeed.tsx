@@ -268,7 +268,7 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
   messageFoldRunId,
-  quietFoldRunIdForEntry,
+  closedQuietFoldRunId,
   threadFeedEntryMatchesSource,
 } from "../../lib/threadActivity";
 import {
@@ -4034,13 +4034,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
-  const jumpQuietFoldId =
-    jumpReady && props.quietRunIds !== undefined
-      ? quietFoldRunIdForEntry(props.feed, jumpToMessageId, props.quietRunIds)
-      : null;
+  const jumpQuietFoldId = jumpReady ? closedQuietFoldRunId(presentedFeed, jumpToMessageId) : null;
   // A message inside a closed quiet fold opens that fold first, then its run's fold.
   const jumpRunId =
-    jumpQuietFoldId !== null && !expandedTurnIds.has(jumpQuietFoldId)
+    jumpQuietFoldId !== null
       ? jumpQuietFoldId
       : jumpReady &&
           !presentedFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))

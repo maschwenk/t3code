@@ -15,8 +15,10 @@ import {
 } from "@t3tools/client-runtime/user-message";
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 import {
+  foldableQuietRunIds,
   quietRunsScheduledTaskId,
   quietRunStreaks,
+  type QuietRunItem,
   type QuietRunStreak,
 } from "@t3tools/client-runtime/quiet-runs";
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
@@ -1622,20 +1624,46 @@ function timelineRowEntries(
   return withoutSubagentDelegationRows(settleSupersededReasoning(shown));
 }
 
-/** The run an entry belongs to for quiet folding: a prompt counts as its own run's. */
-function timelineEntryQuietRunId(entry: TimelineEntry): RunId | null {
-  if (entry.kind === "message") return entry.message.runId ?? null;
-  if (entry.kind === "event") return entry.projectedItem.item.runId;
-  return timelineEntryRunId(entry);
+/** An entry as quiet folding sees it: a prompt counts as its own run's. */
+function timelineEntryQuietItem(entry: TimelineEntry): QuietRunItem {
+  switch (entry.kind) {
+    case "message":
+      return entry.message.role === "user"
+        ? { runId: entry.message.runId ?? null, prompt: entry.message }
+        : { runId: entry.message.runId ?? null, live: entry.message.streaming };
+    case "event":
+      return {
+        runId: entry.projectedItem.item.runId,
+        live: entry.projectedItem.item.type === "subagent",
+      };
+    case "work":
+      return {
+        runId: entry.entry.runId ?? null,
+        live:
+          entry.entry.projectedItem?.item.type === "subagent" ||
+          (entry.entry.itemType !== "reasoning" &&
+            entry.entry.toolLifecycleStatus === "inProgress"),
+      };
+    default:
+      return { runId: timelineEntryRunId(entry) };
+  }
 }
 
+const timelineEntryQuietRunId = (entry: TimelineEntry) => timelineEntryQuietItem(entry).runId;
+
+/** Streaks over the shown entries; `allEntries` decides which runs may fold. */
 function timelineQuietRunStreaks(
-  entries: ReadonlyArray<TimelineEntry>,
+  allEntries: ReadonlyArray<TimelineEntry>,
+  shownEntries: ReadonlyArray<TimelineEntry>,
   quietRunIds: ReadonlySet<RunId> | undefined,
 ): ReadonlyArray<QuietRunStreak> {
   return quietRunIds === undefined
     ? []
-    : quietRunStreaks(entries, timelineEntryQuietRunId, quietRunIds);
+    : quietRunStreaks(
+        shownEntries,
+        timelineEntryQuietRunId,
+        foldableQuietRunIds(allEntries, timelineEntryQuietItem, quietRunIds),
+      );
 }
 
 /** The quiet fold that holds each entry, so a citation can open it. */
@@ -1654,7 +1682,7 @@ export function timelineQuietFoldRunIdsByEntryId(
 ): ReadonlyMap<string, RunId> {
   const entries = timelineRowEntries(input);
   const byEntryId = new Map<string, RunId>();
-  for (const streak of timelineQuietRunStreaks(entries, input.quietRunIds)) {
+  for (const streak of timelineQuietRunStreaks(input.timelineEntries, entries, input.quietRunIds)) {
     for (const entry of entries.slice(streak.start, streak.end))
       byEntryId.set(entry.id, streak.key);
   }
@@ -1725,7 +1753,11 @@ export function deriveMessagesTimelineRows(
   const timelineEntries = timelineRowEntries(input);
   const quietStreakByStart = new Map<number, QuietRunStreak>();
   const collapsedQuietEntryIds = new Set<string>();
-  for (const streak of timelineQuietRunStreaks(timelineEntries, input.quietRunIds)) {
+  for (const streak of timelineQuietRunStreaks(
+    input.timelineEntries,
+    timelineEntries,
+    input.quietRunIds,
+  )) {
     quietStreakByStart.set(streak.start, streak);
     if (input.expandedRunIds?.has(streak.key)) continue;
     for (const entry of timelineEntries.slice(streak.start, streak.end)) {

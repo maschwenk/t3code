@@ -26,6 +26,7 @@ import {
   createThreadFeedCache,
   deriveThreadFeedPresentation,
   messageFoldRunId,
+  closedQuietFoldRunId,
   threadFeedEntryMatchesSource,
   type ThreadFeedCache,
   type ThreadFeedEntry,
@@ -2475,5 +2476,116 @@ describe("quiet check-ins", () => {
     expect(present(feed, new Set(), cache).filter((row) => row.type === "quiet-fold")).toHaveLength(
       2,
     );
+  });
+
+  const checkInRun = (id: string, item: OrchestrationV2TurnItem, position: number) =>
+    projected({ ...item, runId: RunId.make(id) }, position);
+  const [q2Prompt, q2Work, q2Reply] = check("q2", 15, "Here is the survey summary.", 3);
+
+  it("keeps a quiet check the user steered in view, with the steer and its answer", () => {
+    const steer = checkInRun(
+      "q2",
+      {
+        ...userMessage("2026-12-04T05:15:10.000Z"),
+        id: TurnItemId.make("q2:steer"),
+        messageId: MessageId.make("q2:steer"),
+        inputIntent: "steer",
+        text: "Marina sent the link, summarize it.",
+      },
+      3.5,
+    );
+    const presented = present(
+      buildThreadFeed([
+        ...check("q1", 0, "No survey link yet.", 0),
+        q2Prompt!,
+        q2Work!,
+        steer,
+        q2Reply!,
+      ]),
+    );
+    expect(presented[0]).toMatchObject({ type: "quiet-fold", count: 1 });
+    expect(presented.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["q2:prompt", "q2:steer", "q2:reply"]),
+    );
+  });
+
+  it("keeps a quiet check with a running subagent in view, so its result shows", () => {
+    const child = checkInRun(
+      "q2",
+      {
+        ...base("q2:child", "2026-12-04T05:15:20.000Z", 2),
+        status: "running",
+        completedAt: null,
+        type: "subagent",
+        subagentId: NodeId.make("q2-child"),
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: sourceThreadId,
+        prompt: "Read the survey",
+        result: null,
+      },
+      4.5,
+    );
+    const presented = present(
+      buildThreadFeed([
+        ...check("q1", 0, "No survey link yet.", 0),
+        q2Prompt!,
+        q2Work!,
+        child,
+        q2Reply!,
+      ]),
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(presented.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:prompt"]));
+    expect(
+      presented.some(
+        (row) =>
+          row.type === "activity-group" &&
+          row.activities.some((activity) => activity.projectedItem.item.id === "q2:child"),
+      ),
+    ).toBe(true);
+  });
+
+  it("opens the fold a hidden row between two checks merged them into", () => {
+    // Another run's tool call sits between the checks; hiding tools joins them into one fold.
+    const between = projected(
+      { ...command("2026-12-04T05:10:00.000Z"), id: TurnItemId.make("other-tool") },
+      2.5,
+    );
+    const feed = buildThreadFeed([
+      ...check("q1", 0, "No survey link yet.", 0),
+      between,
+      ...check("q2", 15, "No survey link yet.", 3),
+    ]);
+    const presented = deriveThreadFeedPresentation(
+      feed,
+      null,
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      {
+        toolCallVisibility: "hideAll",
+        revealedMessageId: null,
+        quietRunIds,
+      },
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([
+      { runId: RunId.make("quiet:q1"), count: 2 },
+    ]);
+    expect(closedQuietFoldRunId(presented, "q2:reply")).toBe(RunId.make("quiet:q1"));
+    const opened = deriveThreadFeedPresentation(
+      feed,
+      null,
+      new Set([RunId.make("quiet:q1")]),
+      new Set(),
+      null,
+      false,
+      undefined,
+      { toolCallVisibility: "hideAll", revealedMessageId: null, quietRunIds },
+    );
+    expect(closedQuietFoldRunId(opened, "q2:reply")).toBeNull();
   });
 });

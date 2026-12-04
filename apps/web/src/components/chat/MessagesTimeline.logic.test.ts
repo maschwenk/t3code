@@ -5535,4 +5535,59 @@ describe("quiet check-ins", () => {
     expect(rows.map((row) => row.id).slice(-3)).toEqual(["q3:prompt", "turn-fold:q3", "q3:reply"]);
     expect(rows.filter((row) => row.kind === "quiet-fold")).toHaveLength(1);
   });
+
+  it("keeps a quiet check the user steered in view, with the steer and its answer", () => {
+    const runId = RunId.make("q2");
+    const at = "2026-12-04T05:15:10Z";
+    const steer: TimelineEntry = {
+      id: "q2:steer",
+      kind: "message",
+      createdAt: at,
+      message: {
+        id: MessageId.make("q2:steer"),
+        role: "user",
+        text: "Marina sent the link, summarize it.",
+        runId,
+        inputIntent: "steer",
+        streaming: false,
+        createdAt: at,
+        updatedAt: at,
+      },
+    };
+    const [prompt, work, reply] = check("q2", 15, "Here is the survey summary.");
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [...check("q1", 0, "No survey link yet."), prompt!, work!, steer, reply!],
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      quietRunIds: quiet,
+    });
+    expect(rows[0]).toMatchObject({ kind: "quiet-fold", count: 1 });
+    expect(rows.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["q2:prompt", "q2:steer", "q2:reply"]),
+    );
+  });
+
+  it("keeps a quiet check with a subagent card in view, so the child's result shows", () => {
+    const [prompt, work, reply] = check("q2", 15, "No survey link yet.");
+    const subagent: TimelineEntry = {
+      id: "q2:child",
+      kind: "event",
+      createdAt: "2026-12-04T05:15:20Z",
+      projectedItem: {
+        item: { id: "q2:child", type: "subagent", runId: RunId.make("q2"), status: "running" },
+      } as OrchestrationV2ProjectedTurnItem,
+    };
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [...check("q1", 0, "No survey link yet."), prompt!, work!, subagent, reply!],
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      quietRunIds: quiet,
+    });
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:prompt", "q2:child"]));
+  });
 });

@@ -45,6 +45,47 @@ export function completedQuietRunIds(
   return ids;
 }
 
+type PromptMessage = Parameters<typeof resolveUserMessagePresentation>[0];
+
+/** What folding needs to know about one timeline item. */
+export interface QuietRunItem {
+  readonly runId: RunId | null;
+  /** A message sent into the run: its starting prompt, or a steer or follow-up. */
+  readonly prompt?: PromptMessage;
+  /** Still working, or a subagent card, whose later result can be news. */
+  readonly live?: boolean;
+}
+
+/**
+ * The quiet runs that may fold. A run stays in view while anything in it is live or holds a
+ * subagent card, and when a person wrote any of its messages, since a steer into a run its agent
+ * already marked quiet is news. Only a run started by one automated prompt folds.
+ */
+export function foldableQuietRunIds<Item>(
+  items: ReadonlyArray<Item>,
+  describe: (item: Item) => QuietRunItem,
+  quietRunIds: ReadonlySet<RunId>,
+): ReadonlySet<RunId> {
+  if (quietRunIds.size === 0) return quietRunIds;
+  const prompted = new Set<RunId>();
+  const blocked = new Set<RunId>();
+  for (const item of items) {
+    const { runId, prompt, live } = describe(item);
+    if (runId === null || !quietRunIds.has(runId) || blocked.has(runId)) continue;
+    if (prompt !== undefined) {
+      const { attribution } = resolveUserMessagePresentation(prompt);
+      if (prompted.has(runId) || attribution === null || attribution === "guest") {
+        blocked.add(runId);
+      }
+      prompted.add(runId);
+    }
+    if (live === true) blocked.add(runId);
+  }
+  return blocked.size === 0
+    ? quietRunIds
+    : new Set([...quietRunIds].filter((runId) => !blocked.has(runId)));
+}
+
 export interface QuietRunStreak {
   /** Keyed by its first run, so the fold stays open while later quiet runs join it. */
   readonly key: RunId;
@@ -58,8 +99,8 @@ export interface QuietRunStreak {
 }
 
 /**
- * Back-to-back items of quiet runs, each streak in order. Any item of another run, or of no run,
- * ends a streak, so a run with news always shows between the folds.
+ * Back-to-back items of foldable quiet runs, each streak in order. Any item of another run, or of
+ * no run, ends a streak, so a run with news always shows between the folds.
  */
 export function quietRunStreaks<Item>(
   items: ReadonlyArray<Item>,
