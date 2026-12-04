@@ -60,6 +60,26 @@ function cloneTree(source: string, destination: string, platform: NodeJS.Platfor
   });
 }
 
+function makeFoldersWritable(path: string) {
+  const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat?.isDirectory()) return;
+  NodeFS.chmodSync(path, stat.mode | 0o700);
+  for (const entry of NodeFS.readdirSync(path)) makeFoldersWritable(NodePath.join(path, entry));
+}
+
+/**
+ * Deletes a folder, including the read-only folders agent runtimes install their versions into
+ * (copied into every restore point), which `rmSync` alone can't empty.
+ */
+export function removeTree(path: string) {
+  try {
+    NodeFS.rmSync(path, { recursive: true, force: true });
+  } catch {
+    makeFoldersWritable(path);
+    NodeFS.rmSync(path, { recursive: true, force: true });
+  }
+}
+
 /** Renames when it can; clones then deletes across volumes. */
 function moveTree(source: string, destination: string, platform: NodeJS.Platform) {
   try {
@@ -67,7 +87,7 @@ function moveTree(source: string, destination: string, platform: NodeJS.Platform
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
     cloneTree(source, destination, platform);
-    NodeFS.rmSync(source, { recursive: true, force: true });
+    removeTree(source);
   }
 }
 
@@ -101,7 +121,7 @@ export function createRestorePoint(input: {
       if (saved[key]) cloneTree(source, NodePath.join(path, key), platform);
     }
   } catch (error) {
-    NodeFS.rmSync(path, { recursive: true, force: true });
+    removeTree(path);
     throw error;
   }
   const createdAt = input.now.toISOString();
@@ -138,8 +158,26 @@ export function pruneRestorePoints(backupsDir: string, keep: number): ReadonlyAr
   const removed = listRestorePoints(backupsDir)
     .slice(keep)
     .map((point) => point.path);
-  for (const path of removed) NodeFS.rmSync(path, { recursive: true, force: true });
+  for (const path of removed) removeTree(path);
   return removed;
+}
+
+/**
+ * Undoes `createRestorePoint` for an install that failed before the new app was in place: moves
+ * the old app back to `appPath`, replacing any half-copied new one, and deletes the point, which
+ * would only restore data that never changed.
+ */
+export function returnAppFromPoint(input: {
+  readonly point: RestorePoint;
+  readonly appPath: string;
+  readonly platform: NodeJS.Platform;
+}) {
+  const savedApp = NodePath.join(input.point.path, APP_ENTRY);
+  if (NodeFS.existsSync(savedApp)) {
+    removeTree(input.appPath);
+    moveTree(savedApp, input.appPath, input.platform);
+  }
+  removeTree(input.point.path);
 }
 
 /**
