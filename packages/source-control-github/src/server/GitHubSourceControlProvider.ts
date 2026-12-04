@@ -1022,7 +1022,11 @@ export const make = Effect.gen(function* () {
           const matchesHost =
             recognizedHost !== null
               ? canonicalHost(recognizedHost) === baseHost
-              : normalized === baseHost || canonicalHost(parsedHost ?? normalized) === baseHost;
+              : parsedHost !== undefined && canonicalHost(parsedHost) !== parsedHost
+                ? canonicalHost(parsedHost) === baseHost
+                : parsedHost !== undefined
+                  ? parsedHost === baseHost || normalized === baseHost
+                  : canonicalHost(normalized) === baseHost;
           return (
             matchesHost &&
             normalizeGitRemoteUrl(remote.url).split("/").slice(1).join("/") ===

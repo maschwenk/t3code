@@ -71,12 +71,16 @@ describe("GitHubHostRouting", () => {
         "url.https://upper-https.example/.insteadof https://UPPER.example.com/",
         "url.https://upper-ssh.example/.insteadof ssh://git@UPPER-SSH.example.com/",
         "url.https://upper-scp.example/.insteadof git@UPPER-SCP.example.com:",
+        "url.https://query-ssh.example/.insteadof ssh://git?profile@query-ssh.example.com/",
+        "url.https://hash-ssh.example/.insteadof ssh://git#frag@hash-ssh.example.com/",
       ].join("\n"),
     );
     assert.strictEqual(explicitDefaultPort.get("ghes.example.com"), "real-proxy.example");
     assert.isUndefined(explicitDefaultPort.get("upper.example.com"));
     assert.isUndefined(explicitDefaultPort.get("upper-ssh.example.com"));
     assert.isUndefined(explicitDefaultPort.get("upper-scp.example.com"));
+    assert.isUndefined(explicitDefaultPort.get("query-ssh.example.com"));
+    assert.isUndefined(explicitDefaultPort.get("hash-ssh.example.com"));
   });
 
   it("lets explicit settings override gitconfig, disambiguate shared proxies, and reject invalid or managed hosts", () => {

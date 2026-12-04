@@ -83,14 +83,28 @@ function parseRootSourceHost(
     if (trimmed !== canonicalPrefix && trimmed !== `${canonicalPrefix}/`) return null;
     return { ...httpsHost, https: true };
   }
-  const ssh = /^ssh:\/\/(?:[^@\s/:]+@)?([^@\s/:]+)(?::\d+)?\/?$/u.exec(trimmed);
-  if (ssh?.[1] !== undefined) {
-    if (URL.parse(trimmed) === null) return null;
-    const validated = parseValidatedHost(ssh[1]);
-    if (validated === null || ssh[1] !== validated.hostname) return null;
+  if (trimmed.startsWith("ssh://")) {
+    const parsed = URL.parse(trimmed);
+    if (
+      parsed === null ||
+      parsed.password !== "" ||
+      parsed.search !== "" ||
+      parsed.hash !== "" ||
+      (parsed.pathname !== "" && parsed.pathname !== "/")
+    ) {
+      return null;
+    }
+    const validated = parseValidatedHost(parsed.hostname);
+    if (validated === null) return null;
+    const authority = trimmed.slice("ssh://".length).replace(/\/$/u, "");
+    const hostPort = authority.includes("@")
+      ? authority.slice(authority.lastIndexOf("@") + 1)
+      : authority;
+    const rawHostname = hostPort.replace(/:\d+$/u, "");
+    if (rawHostname !== validated.hostname) return null;
     return { ...validated, https: false };
   }
-  const scp = /^[^@\s/:]+@([^@\s/:]+):$/u.exec(trimmed);
+  const scp = /^[^@\s/:?#]+@([^@\s/:?#]+):$/u.exec(trimmed);
   if (scp?.[1] !== undefined) {
     const validated = parseValidatedHost(scp[1]);
     if (validated === null || scp[1] !== validated.host) return null;

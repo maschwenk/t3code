@@ -102,12 +102,14 @@ export function resolveGitHubRepository(input: {
     .filter((remote) => {
       if (remote.host === host) return true;
       if (remote.host !== null) return false;
-      const normalized = normalizeGitRemoteUrl(remote.url).split("/")[0] ?? "";
       const parsed = parseGitRemoteHost(remote.url)?.host;
-      return (
-        normalized === host ||
-        (parsed !== undefined ? canonicalize(parsed) === host : canonicalize(normalized) === host)
-      );
+      if (parsed !== undefined && canonicalize(parsed) !== parsed) {
+        return canonicalize(parsed) === host;
+      }
+      const normalized = normalizeGitRemoteUrl(remote.url).split("/")[0] ?? "";
+      return parsed !== undefined
+        ? parsed === host || normalized === host
+        : canonicalize(normalized) === host;
     })
     .toSorted((left, right) => {
       const l = rank(left.name);
