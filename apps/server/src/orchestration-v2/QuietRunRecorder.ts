@@ -1,7 +1,6 @@
 import {
   CommandId,
   isDelegatedAppThread,
-  isThreadMuted,
   type OrchestrationV2DomainEvent,
   type RunId,
   type ThreadId,
@@ -62,18 +61,23 @@ export const make = Effect.gen(function* () {
       if (thread.deletedAt !== null) return;
       const settled = thread.settledOverride === "settled";
       if (outcome === "asked") {
-        if (!settled) return;
-        // Not every waiting item waits on the user; the shell's pending request is the one that does.
-        const shell = yield* projections.getThreadShell(threadId);
-        if (shell?.pendingRuntimeRequest == null) return;
+        // Not every waiting item waits on the user; the shell's pending request is the one that
+        // does, and a card left from before the thread settled is not this check asking.
+        const request = settled
+          ? (yield* projections.getThreadShell(threadId))?.pendingRuntimeRequest
+          : null;
+        if (
+          request == null ||
+          thread.settledAt === null ||
+          DateTime.toEpochMillis(request.createdAt) <= DateTime.toEpochMillis(thread.settledAt)
+        ) {
+          return;
+        }
       }
-      // Delegated threads alert through their parent, and an active muted thread shows no Done to
-      // keep quiet, so neither is worth a model call. Their own agent can still mark a run quiet.
+      // Delegated threads alert through their parent, so they are not worth a model call. Their
+      // own agent can still mark a run quiet.
       const judged =
-        outcome === "completed" &&
-        settings.notificationTriage &&
-        !isDelegatedAppThread(thread) &&
-        (settled || !isThreadMuted(thread.tags));
+        outcome === "completed" && settings.notificationTriage && !isDelegatedAppThread(thread);
       const quiet =
         outcome === "completed" &&
         (thread.quietRun?.runId === runId ||
@@ -115,7 +119,7 @@ export const make = Effect.gen(function* () {
    * after it settled, ended without being recorded quiet.
    */
   const reconcile = Effect.fn("QuietRunRecorder.reconcile")(function* () {
-    const { threads } = yield* orchestrator.getShellSnapshot();
+    const { threads } = yield* orchestrator.getShellSnapshot({ location: "active" });
     yield* Effect.forEach(
       threads,
       (thread) => {

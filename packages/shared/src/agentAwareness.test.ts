@@ -6,7 +6,7 @@ import type {
   Project,
   ThreadId,
 } from "@t3tools/contracts";
-import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
+import { ProviderInstanceId, RunId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
@@ -32,7 +32,9 @@ describe("projectThreadAwarenessV2", () => {
         | "lineage"
         | "settledOverride"
         | "settledAt"
+        | "latestRunId"
         | "latestRunRequestedAt"
+        | "quietRun"
       >
     > = {},
   ) => ({
@@ -48,6 +50,7 @@ describe("projectThreadAwarenessV2", () => {
     pendingRuntimeRequest: null,
     settledOverride: null,
     settledAt: null,
+    latestRunId: null,
     latestRunRequestedAt: null,
     updatedAt,
     ...overrides,
@@ -206,6 +209,19 @@ describe("projectThreadAwarenessV2", () => {
           environmentId: "env-1" as EnvironmentId,
           project,
           thread: thread(DateTime.subtract(settledAt, { minutes: 15 })),
+        }),
+      ).toBeNull();
+      // So does a check already recorded as having nothing new.
+      const checkId = RunId.make("run-quiet-check");
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: {
+            ...thread(DateTime.add(settledAt, { minutes: 15 })),
+            latestRunId: checkId,
+            quietRun: { runId: checkId, shownRun: null },
+          },
         }),
       ).toBeNull();
     },
