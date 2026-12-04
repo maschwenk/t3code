@@ -28,6 +28,7 @@ import {
   createRestorePoint,
   listRestorePoints,
   pruneRestorePoints,
+  removeTree,
   restoreFromPoint,
   returnAppFromPoint,
   type RestorePoint,
@@ -730,15 +731,26 @@ function waitForInstalledServer() {
  * notice, until someone opens it by hand.
  */
 function putBackOldApp(point: RestorePoint | null, reopen: boolean) {
-  try {
-    if (point) returnAppFromPoint({ point, appPath: INSTALLED_APP, platform: "darwin" });
-    if (reopen && NodeFS.existsSync(INSTALLED_APP) && !appIsRunning()) {
+  // Each step runs even when the one before it fails, so a stuck backup never blocks the reopen.
+  const attempt = (what: string, step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      console.error(`[fork-install] Could not ${what}:`, error);
+    }
+  };
+  if (point) {
+    attempt("put the old app back", () =>
+      returnAppFromPoint({ point, appPath: INSTALLED_APP, platform: "darwin" }),
+    );
+  }
+  if (reopen) {
+    attempt("reopen the old app", () => {
       run("open", ["-a", INSTALLED_APP], { env });
       console.log(`[fork-install] Put the old ${PRODUCT_NAME} back and reopened it`);
-    }
-  } catch (error) {
-    console.error("[fork-install] Could not put the old app back:", error);
+    });
   }
+  if (point) attempt("delete the unused restore point", () => removeTree(point.path));
 }
 
 /** Runs once the new app is up: an old backup that won't delete is no reason to fail. */
@@ -764,8 +776,9 @@ function installBuiltApp(builtApp: string) {
   let restart: RestartRecord | null = null;
   let point: RestorePoint | null = null;
   const replacing = NodeFS.existsSync(INSTALLED_APP);
+  const wasRunning = replacing && appIsRunning();
   if (replacing) {
-    if (appIsRunning()) restart = recordRestart();
+    if (wasRunning) restart = recordRestart();
     quitRunningApp();
   }
   try {
@@ -789,14 +802,14 @@ function installBuiltApp(builtApp: string) {
       }
     }
     run("ditto", [builtApp, INSTALLED_APP]);
+    console.log(`[fork-install] Installed ${INSTALLED_APP}`);
+    if (launch) run("open", ["-a", INSTALLED_APP], { env });
   } catch (error) {
-    if (replacing) putBackOldApp(point, restart !== null);
+    if (replacing) putBackOldApp(point, wasRunning);
     throw error;
   }
-  console.log(`[fork-install] Installed ${INSTALLED_APP}`);
 
   if (launch) {
-    run("open", ["-a", INSTALLED_APP], { env });
     waitForInstalledServer();
     if (restart) reportResumes(restart);
     if (!allowNoConnect) assertConnectReachable(INSTALLED_APP);
@@ -807,6 +820,13 @@ function installBuiltApp(builtApp: string) {
 }
 
 if (backgroundInstall && graceMs !== 0) waitUntilNoAgentIsWorking(graceMs);
+// A later run stops a waiting installer through this file; once installing, stopping it could
+// leave the old app moved out and the new one not yet in.
+if (backgroundInstall && NodeFS.existsSync(installerPidFile)) {
+  if (NodeFS.readFileSync(installerPidFile, "utf8").trim() === String(process.pid)) {
+    NodeFS.rmSync(installerPidFile, { force: true });
+  }
+}
 
 const extractDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-fork-install-"));
 try {

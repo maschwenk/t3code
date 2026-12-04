@@ -236,8 +236,7 @@ describe("fork install restore points", () => {
 
     assert.strictEqual(home.read(NodePath.join(home.appPath, "Contents/Info.plist")), "app 0.1.10");
     assert.strictEqual(home.read(NodePath.join(home.targets.userdata, "statev2.sqlite")), "db v1");
-    assert.deepStrictEqual(listRestorePoints(home.backupsDir), []);
-    assert.isFalse(NodeFS.existsSync(point.path));
+    assert.isFalse(NodeFS.existsSync(NodePath.join(point.path, "app")));
   });
 });
 

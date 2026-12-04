@@ -121,7 +121,11 @@ export function createRestorePoint(input: {
       if (saved[key]) cloneTree(source, NodePath.join(path, key), platform);
     }
   } catch (error) {
-    removeTree(path);
+    try {
+      removeTree(path);
+    } catch {
+      // The copy's own error says what went wrong; a leftover half copy is only clutter.
+    }
     throw error;
   }
   const createdAt = input.now.toISOString();
@@ -163,9 +167,9 @@ export function pruneRestorePoints(backupsDir: string, keep: number): ReadonlyAr
 }
 
 /**
- * Undoes `createRestorePoint` for an install that failed before the new app was in place: moves
- * the old app back to `appPath`, replacing any half-copied new one, and deletes the point, which
- * would only restore data that never changed.
+ * For an install that failed before the new app was running: moves the old app back to
+ * `appPath`, replacing any half-copied new one. The point's data copies are then worth nothing,
+ * since the live data never changed.
  */
 export function returnAppFromPoint(input: {
   readonly point: RestorePoint;
@@ -173,11 +177,9 @@ export function returnAppFromPoint(input: {
   readonly platform: NodeJS.Platform;
 }) {
   const savedApp = NodePath.join(input.point.path, APP_ENTRY);
-  if (NodeFS.existsSync(savedApp)) {
-    removeTree(input.appPath);
-    moveTree(savedApp, input.appPath, input.platform);
-  }
-  removeTree(input.point.path);
+  if (!NodeFS.existsSync(savedApp)) return;
+  removeTree(input.appPath);
+  moveTree(savedApp, input.appPath, input.platform);
 }
 
 /**
