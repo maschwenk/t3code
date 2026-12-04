@@ -1144,7 +1144,6 @@ export function applyToProjection(
         ...base,
         thread: event.payload,
       };
-    // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.quiet-run-recorded":
       return {
         ...base,
@@ -1152,6 +1151,7 @@ export function applyToProjection(
         updatedAt: event.payload.updatedAt,
         runs: markOrchestrationV2QuietRun(base.runs, event.payload.quietRun?.runId),
       };
+    // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
