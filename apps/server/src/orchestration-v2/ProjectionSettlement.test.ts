@@ -546,6 +546,54 @@ it.effect("sql: a pull request closed during a run the user did not start does n
   }).pipe(Effect.provide(layerSql)),
 );
 
+it.effect("sql: check-ins with nothing new do not keep a monitor from settling when idle", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    // The last news was 10 days ago; a check-in 15 minutes ago just finished.
+    const settlesWithLatestCheck = Effect.fn(function* (name: string, quiet: boolean) {
+      const threadId = yield* createThread(name);
+      const news = yield* createRun(threadId, "completed", 1);
+      const checkedAt = DateTime.subtract(now, { minutes: 15 });
+      const check = yield* createRun(threadId, "completed", 2, {
+        startedAt: checkedAt,
+        completedAt: checkedAt,
+      });
+      if (quiet) {
+        const thread = yield* store.getThread(threadId);
+        yield* store.apply({
+          id: EventId.make(`event:${threadId}:quiet`),
+          type: "thread.quiet-run-recorded",
+          threadId,
+          occurredAt: checkedAt,
+          payload: {
+            ...thread,
+            quietRun: {
+              runId: check,
+              shownRun: {
+                runId: news,
+                status: "completed",
+                requestedAt: DateTime.formatIso(old),
+                completedAt: DateTime.formatIso(old),
+              },
+            },
+          },
+        });
+      }
+      const [candidate] = yield* store.getSettlementCandidates(threadId);
+      assert.isDefined(candidate);
+      return resolveAutoSettlementAt({
+        thread: candidate,
+        pullRequest: null,
+        nowMs: DateTime.toEpochMillis(now),
+        autoSettleAfterDays: 7,
+        autoSettleOnMerge: true,
+      });
+    });
+    assert.deepEqual(yield* settlesWithLatestCheck("quiet-monitor", true), old);
+    assert.isNull(yield* settlesWithLatestCheck("monitor-with-news", false));
+  }).pipe(Effect.provide(layerSql)),
+);
+
 const pullRequestLink = (number: number) => ({
   host: "github.com",
   repository: "owner/repository",

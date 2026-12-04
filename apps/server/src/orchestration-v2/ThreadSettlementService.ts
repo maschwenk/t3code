@@ -83,14 +83,54 @@ function latestMillis(values: ReadonlyArray<number | null>): number | null {
   return latest;
 }
 
-function threadActivityAtMs(thread: ProjectionStore.ProjectionSettlementCandidate): number {
+function isoMillis(value: string | null | undefined): number | null {
+  if (value == null) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * When the thread was last active. A quiet check-in is not activity: the thread counts from the
+ * last run before it that had something to say, so a monitor with nothing new still settles.
+ */
+function threadActivityAtMs(
+  thread: Pick<
+    ProjectionStore.ProjectionSettlementCandidate,
+    | "createdAt"
+    | "latestUserMessageAt"
+    | "latestRunId"
+    | "latestRunRequestedAt"
+    | "latestRunStartedAt"
+    | "latestRunCompletedAt"
+    | "quietRun"
+  >,
+): number {
+  const createdAtMs = DateTime.toEpochMillis(thread.createdAt);
+  const quietRun = thread.quietRun;
+  if (quietRun == null || quietRun.runId !== thread.latestRunId) {
+    return (
+      latestMillis([
+        toMillis(thread.latestUserMessageAt),
+        toMillis(thread.latestRunRequestedAt),
+        toMillis(thread.latestRunStartedAt),
+        toMillis(thread.latestRunCompletedAt),
+      ]) ?? createdAtMs
+    );
+  }
+  // The quiet run's own prompt is not activity, but a message sent after it started is.
+  const messageAtMs = toMillis(thread.latestUserMessageAt);
+  const quietRequestedAtMs = toMillis(thread.latestRunRequestedAt);
+  const laterMessageAtMs =
+    messageAtMs !== null && quietRequestedAtMs !== null && messageAtMs > quietRequestedAtMs
+      ? messageAtMs
+      : null;
   return (
     latestMillis([
-      toMillis(thread.latestUserMessageAt),
-      toMillis(thread.latestRunRequestedAt),
-      toMillis(thread.latestRunStartedAt),
-      toMillis(thread.latestRunCompletedAt),
-    ]) ?? DateTime.toEpochMillis(thread.createdAt)
+      createdAtMs,
+      isoMillis(quietRun.shownRun?.requestedAt),
+      isoMillis(quietRun.shownRun?.completedAt),
+      laterMessageAtMs,
+    ]) ?? createdAtMs
   );
 }
 

@@ -51,11 +51,11 @@ describe("completionTriageSubject", () => {
     };
     assert.deepStrictEqual(
       completionTriageSubject(run, [request({ createdBy: "user", scheduled: true }), ...messages]),
-      expected,
+      { ...expected, scheduled: true },
     );
     assert.deepStrictEqual(
       completionTriageSubject(run, [request({ createdBy: "agent" }), ...messages]),
-      expected,
+      { ...expected, scheduled: false },
     );
   });
 

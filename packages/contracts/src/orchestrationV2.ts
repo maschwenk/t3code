@@ -4105,6 +4105,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
+  /**
+   * A scheduled check found its thread settled and turned out to need the user (news, a failure,
+   * or a request), so the thread comes back. Checks with nothing new leave it settled.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.scheduled-run.reopen"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+  }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),

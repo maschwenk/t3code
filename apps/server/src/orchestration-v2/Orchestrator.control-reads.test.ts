@@ -48,11 +48,14 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as CompletionNotificationTriage from "./CompletionNotificationTriage.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as QuietRunRecorder from "./QuietRunRecorder.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -2812,10 +2815,22 @@ it.effect("records what brought a settled thread back", () =>
       });
 
     assert.equal(yield* message("user-message", { createdBy: "user" }), "user_message");
-    assert.equal(
+    // A scheduled check leaves the thread settled until its run turns out to need the user.
+    assert.isNull(
       yield* message("scheduled", { scheduledTaskId: ScheduledTaskId.make("task:check-in") }),
-      "scheduled_task",
     );
+    const scheduled = ThreadId.make("thread:unsettle-cause-scheduled");
+    assert.equal((yield* projections.getThread(scheduled)).settledOverride, "settled");
+    const [check] = (yield* orchestrator.getThreadProjection(scheduled)).runs;
+    if (check === undefined) return yield* Effect.die(new Error("Scheduled run missing."));
+    yield* orchestrator.dispatch({
+      type: "thread.scheduled-run.reopen",
+      commandId: CommandId.make("reopen-unsettle-cause-scheduled"),
+      threadId: scheduled,
+      runId: check.id,
+    });
+    assert.equal(yield* cause(scheduled), "scheduled_task");
+    assert.isNull((yield* projections.getThread(scheduled)).settledOverride);
     assert.equal(
       yield* message("wake", {
         notification: { source: { kind: "monitor" }, outcome: "completed", summary: "#7: merged" },
@@ -2851,6 +2866,239 @@ it.effect("records what brought a settled thread back", () =>
     assert.isNull(yield* cause(pinned));
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("reopens a settled thread only for a scheduled check sent while it was settled", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const settledWithRun = Effect.fn(function* (name: string, scheduled: boolean) {
+      const threadId = ThreadId.make(`thread:reopen-${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create-reopen-${name}`),
+        threadId,
+        projectId: ProjectId.make("project:reopen"),
+        title: name,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make(`settle-reopen-${name}`),
+        threadId,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`message-reopen-${name}`),
+        threadId,
+        messageId: MessageId.make(`message-reopen-${name}`),
+        text: "Any news?",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "agent",
+        creationSource: "server",
+        ...(scheduled ? { scheduledTaskId: ScheduledTaskId.make(`task:reopen-${name}`) } : {}),
+      });
+      const [run] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+      if (run === undefined) return yield* Effect.die(new Error("Run missing."));
+      // A thread cannot be settled by hand while its run is going.
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:reopen-${name}-completed`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      return { threadId, runId: run.id };
+    });
+    const reopen = (input: { readonly threadId: ThreadId; readonly runId: RunId }) =>
+      orchestrator
+        .dispatch({
+          type: "thread.scheduled-run.reopen",
+          commandId: CommandId.make(`reopen-${input.threadId}`),
+          ...input,
+        })
+        .pipe(Effect.andThen(projections.getThread(input.threadId)));
+
+    // Another agent's message already brought the thread back when it was sent.
+    const agentMessage = yield* settledWithRun("agent-message", false);
+    assert.isNull((yield* projections.getThread(agentMessage.threadId)).settledOverride);
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("resettle-reopen-agent-message"),
+      threadId: agentMessage.threadId,
+    });
+    assert.equal((yield* reopen(agentMessage)).settledOverride, "settled");
+
+    // Settled again by hand after the check was sent: that choice stands.
+    const resettled = yield* settledWithRun("resettled", true);
+    yield* TestClock.adjust("1 minute");
+    yield* orchestrator.dispatch({
+      type: "thread.unsettle",
+      commandId: CommandId.make("unsettle-reopen-resettled"),
+      threadId: resettled.threadId,
+      reason: "user",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("resettle-reopen-resettled"),
+      threadId: resettled.threadId,
+    });
+    assert.equal((yield* reopen(resettled)).settledOverride, "settled");
+
+    const check = yield* settledWithRun("check", true);
+    const reopened = yield* reopen(check);
+    assert.isNull(reopened.settledOverride);
+    assert.equal(reopened.unsettleCause, "scheduled_task");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a scheduled check brings its settled thread back only when it needs the user", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const verdicts = new Map<RunId, CompletionNotificationTriage.CompletionVerdict>();
+    const recorder = yield* QuietRunRecorder.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest({ notificationTriage: true }),
+          Layer.mock(CompletionNotificationTriage.CompletionNotificationTriage)({
+            judge: ({ runId }) =>
+              Effect.succeed(verdicts.get(runId) ?? { notify: true, quiet: false }),
+          }),
+        ),
+      ),
+    );
+    const threadId = ThreadId.make("thread:scheduled-check");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-scheduled-check"),
+      threadId,
+      projectId: ProjectId.make("project:scheduled-check"),
+      title: "Survey watch",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const settle = (name: string) =>
+      orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make(`settle-scheduled-check-${name}`),
+        threadId,
+      });
+    const check = Effect.fn(function* (
+      name: string,
+      outcome: "completed" | "failed" | "asked",
+      verdict?: CompletionNotificationTriage.CompletionVerdict,
+    ) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`message-scheduled-check-${name}`),
+        threadId,
+        messageId: MessageId.make(`message-scheduled-check-${name}`),
+        text: "Any reply from the survey team?",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "agent",
+        creationSource: "mcp",
+        scheduledTaskId: ScheduledTaskId.make("task:survey-watch"),
+      });
+      const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
+      const run = runs.reduce((latest, candidate) =>
+        candidate.ordinal > latest.ordinal ? candidate : latest,
+      );
+      // While it runs, the thread stays where the user left it.
+      assert.equal((yield* projections.getThread(threadId)).settledOverride, "settled");
+      if (verdict !== undefined) verdicts.set(run.id, verdict);
+      if (outcome !== "asked") {
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:scheduled-check-${name}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: outcome, startedAt: now, completedAt: now },
+            },
+          ],
+        });
+      }
+      yield* recorder.afterRun(threadId, run.id, outcome);
+      return yield* projections.getThread(threadId);
+    });
+
+    yield* settle("start");
+    const quiet = yield* check("quiet", "completed", { notify: false, quiet: true });
+    assert.equal(quiet.settledOverride, "settled");
+    assert.isDefined(quiet.quietRun);
+
+    const news = yield* check("news", "completed", { notify: true, quiet: false });
+    assert.isNull(news.settledOverride);
+    assert.equal(news.unsettleCause, "scheduled_task");
+
+    // A check the model could not judge does not buzz, but still shows up in case it had news.
+    yield* settle("unjudged");
+    assert.isNull(
+      (yield* check("unjudged", "completed", { notify: false, quiet: false })).settledOverride,
+    );
+
+    yield* settle("failed");
+    assert.isNull((yield* check("failed", "failed")).settledOverride);
+
+    yield* settle("asked");
+    assert.isNull((yield* check("asked", "asked")).settledOverride);
+  }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it("reads which run outcomes can change a thread from the event stream", () => {
+  const threadId = ThreadId.make("thread:run-outcomes");
+  const runId = RunId.make("run:run-outcomes");
+  const occurredAt = DateTime.makeUnsafe("2026-12-04T05:00:00Z");
+  const request = (status: "pending" | "resolved", withRun: boolean) =>
+    ({
+      id: EventId.make(`event:run-outcomes-${status}-${withRun}`),
+      type: "runtime-request.updated",
+      threadId,
+      ...(withRun ? { runId } : {}),
+      occurredAt,
+      payload: {
+        id: RuntimeRequestId.make("request:run-outcomes"),
+        nodeId: NodeId.make("node:run-outcomes"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status,
+        responseCapability: { type: "message" },
+        createdAt: occurredAt,
+        resolvedAt: null,
+      },
+    }) satisfies OrchestrationV2DomainEvent;
+  assert.deepEqual(QuietRunRecorder.runOutcomeOf(request("pending", true)), {
+    runId,
+    outcome: "asked",
+  });
+  assert.isNull(QuietRunRecorder.runOutcomeOf(request("pending", false)));
+  assert.isNull(QuietRunRecorder.runOutcomeOf(request("resolved", true)));
+});
 
 it.effect("keeps a snooze when a live question is cancelled or an approval is answered", () =>
   Effect.gen(function* () {

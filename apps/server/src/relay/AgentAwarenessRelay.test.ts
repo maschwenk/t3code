@@ -316,6 +316,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
       (options.triage?.(runId) ?? Effect.succeed(true)).pipe(
         Effect.tap((notify) => Effect.sync(() => verdicts.set(runId, notify))),
       ),
+    judge: () => Effect.die(new Error("The relay only asks whether to alert")),
     // Without a triage verdict to wait on, behave like the setting being off.
     peek: ({ runId }) =>
       Effect.sync(() =>

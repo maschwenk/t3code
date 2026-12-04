@@ -715,6 +715,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.title.regeneration.complete":
     case "thread.project.adopt-folder":
     case "thread.quiet-run.record":
+    case "thread.scheduled-run.reopen":
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
@@ -6285,6 +6286,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchThreadScheduledRunReopen = Effect.fn(
+    "orchestrationV2.dispatch.threadScheduledRunReopen",
+  )(function* (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "thread.scheduled-run.reopen" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs", "messages"], {
+        turnItemTypes: [],
+        messageRunIds: [command.runId],
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const thread = projection.thread;
+    if (thread.deletedAt !== null || thread.settledOverride !== "settled") return;
+    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (run === undefined) return;
+    const request = projection.messages.find((message) => message.id === run.userMessageId);
+    if (request?.scheduledTaskId === undefined) return;
+    // Settled after the check was sent: someone, or the run itself, chose to settle it.
+    if (
+      thread.settledAt !== null &&
+      DateTime.toEpochMillis(thread.settledAt) > DateTime.toEpochMillis(run.requestedAt)
+    ) {
+      return;
+    }
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.unsettled",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...thread,
+        settledOverride: null,
+        settledAt: null,
+        settlementSource: null,
+        unsettledAt: now,
+        unsettleCause: "scheduled_task",
+        updatedAt: now,
+      },
+    });
+  });
+
   const dispatchThreadProjectAdoptFolder = Effect.fn(
     "orchestrationV2.dispatch.threadProjectAdoptFolder",
   )(function* (
@@ -7852,7 +7906,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : run.id === command.restartContinuationOfRunId,
     )?.delegatedTaskId;
 
-    if (projection.thread.settledOverride !== null) {
+    // A scheduled check leaves a settled thread settled. The quiet-run worker brings it back once
+    // the check turns out to need the user, so checks with nothing new never surface it.
+    const scheduledCheckOfSettledThread =
+      command.scheduledTaskId !== undefined && projection.thread.settledOverride === "settled";
+    if (projection.thread.settledOverride !== null && !scheduledCheckOfSettledThread) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
         ...projection.thread,
@@ -16987,6 +17045,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.quiet-run.record":
         yield* dispatchThreadQuietRunRecord(command, events);
         break;
+      case "thread.scheduled-run.reopen":
+        yield* dispatchThreadScheduledRunReopen(command, events);
+        break;
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
@@ -17387,6 +17448,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A newer run, or a repeat verdict, leaves nothing to record.
           command.type === "thread.quiet-run.record" ||
+          // The thread is already back, or was settled again on purpose.
+          command.type === "thread.scheduled-run.reopen" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||

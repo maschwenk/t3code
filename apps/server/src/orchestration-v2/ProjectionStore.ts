@@ -248,6 +248,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "latestRunStartedAt"
   | "latestRunCompletedAt"
   | "latestUserMessageAt"
+  | "quietRun"
   | "status"
   | "activityRunStartedAt"
   | "activityRunStatus"
