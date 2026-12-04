@@ -34,13 +34,16 @@ export function selectGitHubBaseRepository(input: {
   for (const remote of parseFetchRemotes(input.remotes)) {
     const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
     const parsedHost = parseGitRemoteHost(remote.url)?.host;
-    const rawHost =
+    const remoteHost =
       normalizedHost && isSshRemoteUrl(remote.url)
-        ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
-        : parsedHost !== undefined && canonicalize(parsedHost) !== parsedHost
-          ? parsedHost
-          : normalizedHost;
-    const remoteHost = rawHost === undefined ? undefined : canonicalize(rawHost);
+        ? canonicalize(apiHostForSshAlias(normalizedHost) ?? normalizedHost)
+        : parsedHost !== undefined && parsedHost !== normalizedHost
+          ? canonicalize(parsedHost) !== parsedHost
+            ? canonicalize(parsedHost)
+            : normalizedHost
+          : normalizedHost === undefined
+            ? undefined
+            : canonicalize(normalizedHost);
     if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
   }

@@ -164,6 +164,24 @@ describe("selectGitHubBaseRepository", () => {
         locator: { host: "proxy.example.com", owner: "acme", name: "origin" },
       },
     );
+    const portlessProxyOnly = (host: string) =>
+      host === "proxy.example.com" ? "ghes.example.com" : host;
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: remotes(
+          ["origin", "https://ghes.example.com/acme/origin.git"],
+          ["upstream", "https://proxy.example.com:9443/acme/upstream.git"],
+        ),
+        resolved: "",
+        hostHint: "ghes.example.com",
+        defaultHost: "ghes.example.com",
+        canonicalHost: portlessProxyOnly,
+      }),
+      {
+        host: "ghes.example.com",
+        locator: { host: "ghes.example.com", owner: "acme", name: "origin" },
+      },
+    );
   });
 
   it("leaves gh to choose when it might weigh the remotes differently", () => {
