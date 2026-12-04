@@ -76,7 +76,13 @@ function parseRootSourceHost(
 ): { readonly host: string; readonly hostname: string; readonly https: boolean } | null {
   const trimmed = raw.trim();
   const httpsHost = parseRootHttpsHost(trimmed);
-  if (httpsHost !== null) return { ...httpsHost, https: true };
+  if (httpsHost !== null) {
+    // Git matches insteadOf prefixes literally, so `https://host:443/` does not rewrite `https://host/`.
+    const canonicalPrefix = `https://${httpsHost.host}`;
+    const lower = trimmed.toLowerCase();
+    if (lower !== canonicalPrefix && lower !== `${canonicalPrefix}/`) return null;
+    return { ...httpsHost, https: true };
+  }
   if (/^ssh:\/\//iu.test(trimmed)) {
     const parsed = URL.parse(trimmed);
     if (

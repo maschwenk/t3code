@@ -28,6 +28,7 @@ const REQUEST_HEADERS = { "x-github-api-version": "2022-11-28", "user-agent": "t
 export const PinnedGitHubCredential = Context.Reference<{
   readonly host: string;
   readonly apiHost?: string;
+  readonly account?: string | undefined;
   readonly token: Redacted.Redacted<string>;
   readonly credentialFingerprint: string;
   readonly source?: GitHubCredentials.GitHubCredentialSource;
@@ -247,11 +248,13 @@ export interface GitHubHeldCredential {
   readonly token: Redacted.Redacted<string>;
   readonly fingerprint: string;
   readonly apiHost?: string;
+  readonly account?: string | undefined;
 }
 
 interface ChosenCredential extends GitHubHeldCredential {
   readonly apiHost: string;
-  readonly account?: string | undefined;
+  readonly accountKnown: boolean;
+  readonly account: string | undefined;
   readonly fromApp: boolean;
 }
 
@@ -291,6 +294,7 @@ export const make = Effect.gen(function* () {
         fingerprint: held.fingerprint,
         source: held.source,
         apiHost: held.apiHost ?? host,
+        accountKnown: true,
         account: held.account,
         fromApp: false,
       })),
@@ -322,6 +326,8 @@ export const make = Effect.gen(function* () {
         fingerprint: pinned.credentialFingerprint,
         ...(pinned.source === undefined ? {} : { source: pinned.source }),
         apiHost,
+        accountKnown: "account" in pinned,
+        account: pinned.account,
         fromApp: false,
       } satisfies ChosenCredential;
     }
@@ -332,6 +338,7 @@ export const make = Effect.gen(function* () {
         fingerprint: saved.value.fingerprint,
         source: saved.value.source,
         apiHost: saved.value.apiHost ?? host,
+        accountKnown: true,
         account: saved.value.account,
         fromApp: false,
       };
@@ -346,6 +353,8 @@ export const make = Effect.gen(function* () {
     return {
       ...app.success.value,
       apiHost: app.success.value.apiHost ?? host,
+      accountKnown: false,
+      account: undefined,
       fromApp: true,
     } satisfies ChosenCredential;
   });
@@ -354,11 +363,15 @@ export const make = Effect.gen(function* () {
     "GitHubRequestPolicy.credential",
   )(function* (rawHost, options) {
     const host = normalizeHost(rawHost);
-    const { token, fingerprint, source, apiHost } = yield* choose(host, options?.personal === true);
+    const { token, fingerprint, source, apiHost, accountKnown, account } = yield* choose(
+      host,
+      options?.personal === true,
+    );
     return {
       token,
       fingerprint,
       apiHost,
+      ...(accountKnown ? { account } : {}),
       ...(source === undefined ? {} : { source }),
     };
   });
@@ -412,7 +425,10 @@ export const make = Effect.gen(function* () {
         case "Unauthorized":
           // The source may hold a newer token than the one that was refused.
           yield* appSignIn.invalidate(host, Redacted.value(held.token));
-          yield* credentials.invalidate(host, { apiHost, account: held.account });
+          yield* credentials.invalidate(
+            host,
+            held.accountKnown ? { apiHost, account: held.account } : { apiHost },
+          );
           return yield* new GitHubApiAuthenticationError(context);
         case "NotFound":
           return yield* new GitHubApiNotFoundError({

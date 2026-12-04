@@ -1115,16 +1115,15 @@ export const make = Effect.gen(function* () {
       const unavailable = () => new GitHubViewerLoginUnavailableError({ cwd: input.cwd });
       const host = input.host.toLowerCase();
       // A pinned credential is never handed on to another, so pick one that reaches the repository.
-      const {
-        token,
-        fingerprint: key,
-        apiHost,
-      } = input.repository === undefined
-        ? yield* api.credential(host)
-        : yield* appAccess.credentialFor(host, input.repository);
+      const held =
+        input.repository === undefined
+          ? yield* api.credential(host)
+          : yield* appAccess.credentialFor(host, input.repository);
+      const { token, fingerprint: key, apiHost } = held;
       const credential = {
         host,
         ...(apiHost === undefined ? {} : { apiHost }),
+        ...("account" in held ? { account: held.account } : {}),
         token,
         credentialFingerprint: key,
       };
@@ -1192,14 +1191,22 @@ export const make = Effect.gen(function* () {
     use,
   ) =>
     captureVerifiedCredential(input).pipe(
-      Effect.flatMap(({ host, apiHost, token, accountId, viewer, credentialFingerprint }) =>
-        use({ accountId, viewer, credentialFingerprint }).pipe(
-          Effect.provideService(SourceControlRateLimit.CredentialScope, credentialFingerprint),
+      Effect.flatMap((captured) =>
+        use({
+          accountId: captured.accountId,
+          viewer: captured.viewer,
+          credentialFingerprint: captured.credentialFingerprint,
+        }).pipe(
+          Effect.provideService(
+            SourceControlRateLimit.CredentialScope,
+            captured.credentialFingerprint,
+          ),
           Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-            host,
-            ...(apiHost === undefined ? {} : { apiHost }),
-            token,
-            credentialFingerprint,
+            host: captured.host,
+            ...(captured.apiHost === undefined ? {} : { apiHost: captured.apiHost }),
+            ...("account" in captured ? { account: captured.account } : {}),
+            token: captured.token,
+            credentialFingerprint: captured.credentialFingerprint,
           }),
         ),
       ),
@@ -1398,7 +1405,8 @@ export const make = Effect.gen(function* () {
     input: RestReadInput<A>,
   ) {
     const host = normalizeHost(input.host);
-    const { token, fingerprint, apiHost } = yield* api.credential(host);
+    const held = yield* api.credential(host);
+    const { token, fingerprint, apiHost } = held;
     const key = `${fingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
@@ -1412,6 +1420,7 @@ export const make = Effect.gen(function* () {
         Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
           host,
           ...(apiHost === undefined ? {} : { apiHost }),
+          ...("account" in held ? { account: held.account } : {}),
           token,
           credentialFingerprint: fingerprint,
         }),
@@ -2136,19 +2145,21 @@ export const make = Effect.gen(function* () {
       // read, so a token changed mid-read does not split it; the app keeps the policy's fallback.
       const host = normalizeHost(input.host);
       return api.credential(host).pipe(
-        Effect.flatMap(({ token, fingerprint, source, apiHost }) =>
-          source === undefined || source === "app"
+        Effect.flatMap((held) => {
+          const { token, fingerprint, source, apiHost } = held;
+          return source === undefined || source === "app"
             ? listed
             : listed.pipe(
                 Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
                   host,
                   ...(apiHost === undefined ? {} : { apiHost }),
+                  ...("account" in held ? { account: held.account } : {}),
                   token,
                   credentialFingerprint: fingerprint,
                   source,
                 }),
-              ),
-        ),
+              );
+        }),
       );
     }),
 

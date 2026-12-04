@@ -353,6 +353,26 @@ describe("projectChangeRequestUrl", () => {
         lendHostProject: false,
       }),
     ).toBeNull();
+
+    const sshPortWeb: RepositoryIdentity = {
+      canonicalKey: "ghes.example.com/acme/web",
+      provider: SourceControlProviderKind.make("github"),
+      displayName: "acme/web",
+      owner: "acme",
+      name: "web",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "git@ghes.example.com:acme/web.git",
+      },
+      webUrl: "https://ghes.example.com:8443/acme/web",
+    };
+    expect(projectChangeRequestUrl(sshPortWeb, "acme/web", 4)).toBe(
+      "https://ghes.example.com:8443/acme/web/pull/4",
+    );
+    expect(projectChangeRequestUrl(sshPortWeb, "acme/other", 9)).toBe(
+      "https://ghes.example.com:8443/acme/other/pull/9",
+    );
   });
 
   it("builds nothing without a project host that knows its URL shape", () => {

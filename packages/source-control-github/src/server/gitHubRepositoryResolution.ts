@@ -33,10 +33,13 @@ export function selectGitHubBaseRepository(input: {
   const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
   for (const remote of parseFetchRemotes(input.remotes)) {
     const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
+    const parsedHost = parseGitRemoteHost(remote.url)?.host;
     const rawHost =
       normalizedHost && isSshRemoteUrl(remote.url)
         ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
-        : normalizedHost;
+        : parsedHost !== undefined && canonicalize(parsedHost) !== parsedHost
+          ? parsedHost
+          : normalizedHost;
     const remoteHost = rawHost === undefined ? undefined : canonicalize(rawHost);
     if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
@@ -100,7 +103,11 @@ export function resolveGitHubRepository(input: {
       (remote) =>
         remote.host === host ||
         (remote.host === null &&
-          canonicalize(normalizeGitRemoteUrl(remote.url).split("/")[0] ?? "") === host),
+          canonicalize(
+            parseGitRemoteHost(remote.url)?.host ??
+              normalizeGitRemoteUrl(remote.url).split("/")[0] ??
+              "",
+          ) === host),
     )
     .toSorted((left, right) => {
       const l = rank(left.name);

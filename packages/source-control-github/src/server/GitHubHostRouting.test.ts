@@ -63,6 +63,14 @@ describe("GitHubHostRouting", () => {
       ].join("\n"),
     );
     assert.strictEqual(slashLength.get("ghes.example.com"), "long.example");
+
+    const explicitDefaultPort = GitHubHostRouting.parseGitInsteadOfHosts(
+      [
+        "url.https://real-proxy.example/.insteadof https://ghes.example.com/",
+        "url.https://port443-proxy.example/.insteadof https://ghes.example.com:443/",
+      ].join("\n"),
+    );
+    assert.strictEqual(explicitDefaultPort.get("ghes.example.com"), "real-proxy.example");
   });
 
   it("lets explicit settings override gitconfig, disambiguate shared proxies, and reject invalid or managed hosts", () => {
@@ -949,6 +957,102 @@ describe("GitHubHostRouting", () => {
         }).pipe(Effect.provide(fullLayer));
 
         assert.strictEqual(aliceCalls, 2);
+      }),
+  );
+
+  it.effect(
+    "invalidates the pinned account's cached gh token on 401 so the next pinned request refreshes",
+    () =>
+      Effect.gen(function* () {
+        let aliceCalls = 0;
+        const sentAuth: Array<string | undefined> = [];
+        const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
+          Effect.sync(() => {
+            if (input.command === "gh") {
+              const user = input.args[input.args.indexOf("--user") + 1];
+              if (user === "alice") {
+                aliceCalls += 1;
+                return TestSourceControlHost.processOutput(`alice-token-${aliceCalls}\n`);
+              }
+            }
+            return TestSourceControlHost.processOutput("");
+          });
+        const httpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            sentAuth.push(request.headers.authorization);
+            if (request.headers.authorization === "Bearer alice-token-1") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ message: "Bad credentials" }), {
+                  status: 401,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ login: "alice" }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }),
+        );
+        const hostLayer = TestSourceControlHost.layer({
+          settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+            sourceControlHosts: {
+              github: {
+                apiHosts: { "ghes.example.com": "ghes-proxy.example.com" },
+                hosts: { "ghes-proxy.example.com": { enabled: true, account: "alice" } },
+              },
+            },
+          }),
+          process: { run },
+        });
+        const fullLayer = GitHubRest.layerWithDependencies.pipe(
+          Layer.provide(hostLayer),
+          Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
+          Layer.provide(SourceControlRateLimit.layer),
+          Layer.provide(FeatureFlags.layerTest()),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(FileSystem.layerNoop({})),
+        );
+
+        yield* Effect.gen(function* () {
+          const rest = yield* GitHubRest.GitHubRest;
+          const firstHeld = yield* rest.credential("ghes.example.com");
+          assert.strictEqual(firstHeld.account, "alice");
+          const failure = yield* rest
+            .rest({ host: "ghes.example.com", operation: "user", path: "user" })
+            .pipe(
+              Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+                host: "ghes.example.com",
+                ...(firstHeld.apiHost === undefined ? {} : { apiHost: firstHeld.apiHost }),
+                ...("account" in firstHeld ? { account: firstHeld.account } : {}),
+                token: firstHeld.token,
+                credentialFingerprint: firstHeld.fingerprint,
+              }),
+              Effect.flip,
+            );
+          assert.strictEqual(failure._tag, "GitHubApiAuthenticationError");
+
+          const secondHeld = yield* rest.credential("ghes.example.com");
+          const retried = yield* rest
+            .rest({ host: "ghes.example.com", operation: "user", path: "user" })
+            .pipe(
+              Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+                host: "ghes.example.com",
+                ...(secondHeld.apiHost === undefined ? {} : { apiHost: secondHeld.apiHost }),
+                ...("account" in secondHeld ? { account: secondHeld.account } : {}),
+                token: secondHeld.token,
+                credentialFingerprint: secondHeld.fingerprint,
+              }),
+            );
+          assert.strictEqual(retried.status, 200);
+        }).pipe(Effect.provide(fullLayer));
+
+        assert.strictEqual(aliceCalls, 2);
+        expect(sentAuth).toEqual(["Bearer alice-token-1", "Bearer alice-token-2"]);
       }),
   );
 });

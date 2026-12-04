@@ -166,9 +166,14 @@ export function projectChangeRequestUrl(
       ? parsed.host.toLowerCase()
       : null;
   })();
+  const unmountedHttpsWebUrl =
+    identity.webUrl !== undefined &&
+    URL.parse(identity.webUrl)?.protocol === "https:" &&
+    webUrlRepositoryPath(identity.webUrl) === trimmedRepositoryPath(path.join("/"));
   const host =
     resolvedHost.split(":")[0] !== canonicalHost.split(":")[0] ||
-    (remoteHttpHost !== null && resolvedHost !== remoteHttpHost)
+    (remoteHttpHost !== null && resolvedHost !== remoteHttpHost) ||
+    unmountedHttpsWebUrl
       ? resolvedHost
       : canonicalHost;
   // The RPC selector can be shorter than the browser path (Azure's `web` for

@@ -709,7 +709,9 @@ export const make = Effect.gen(function* () {
   const remoteHostsOf = (remotesOutput: string) =>
     parseFetchRemotes(remotesOutput).map(
       (remote) =>
-        gitHubApiHostForRemote(remote.url) ?? normalizeGitRemoteUrl(remote.url).split("/")[0],
+        gitHubApiHostForRemote(remote.url) ??
+        parseGitRemoteHost(remote.url)?.host ??
+        normalizeGitRemoteUrl(remote.url).split("/")[0],
     );
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
@@ -1017,6 +1019,7 @@ export const make = Effect.gen(function* () {
           (remote) =>
             canonicalHost(
               gitHubApiHostForRemote(remote.url) ??
+                parseGitRemoteHost(remote.url)?.host ??
                 normalizeGitRemoteUrl(remote.url).split("/")[0] ??
                 "",
             ) === baseHost &&
