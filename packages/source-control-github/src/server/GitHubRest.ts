@@ -10,6 +10,7 @@ import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/h
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -119,37 +120,47 @@ export const make = Effect.gen(function* () {
   const scopedClient = HttpClient.withScope(httpClient);
   const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
 
-  const send = Effect.fn("GitHubRest.send")(function* (input: {
-    readonly host: string;
-    readonly operation: string;
-    readonly request: HttpClientRequest.HttpClientRequest;
-    readonly maxResponseBytes: number;
-    readonly timeout?: Duration.Input | undefined;
-    readonly allowReserve: boolean;
-    readonly acceptNotModified: boolean;
-    readonly discardSuccessBody: boolean;
-  }) {
+  const rest: GitHubRest["Service"]["rest"] = Effect.fn("GitHubRest.send")(function* (input) {
     const host = normalizeHost(input.host);
+    const normalizedPath = input.path.replace(/^\/+/, "");
+    const method = input.method ?? "GET";
     // Query strings can expose SHAs or branches in traces.
     yield* Effect.annotateCurrentSpan({
       "github.kind": "rest",
-      "http.request.method": input.request.method,
-      "url.path": new URL(input.request.url).pathname,
+      "http.request.method": method,
+      "url.path": `/${normalizedPath.split(/[?#]/u, 1)[0] ?? ""}`,
     });
+    const interactive = yield* SourceControlRateLimit.Interactive;
+    const allowReserve = input.allowReserve ?? interactive;
+    const maxResponseBytes = input.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    const acceptNotModified = input.ifNoneMatch !== undefined;
+    const discardSuccessBody = input.discardSuccessBody === true;
     return yield* policy.request(
       {
         host,
         operation: input.operation,
         // All current paths spend `core`; search would need a different resource.
         resource: "core",
-        allowReserve: input.allowReserve,
+        allowReserve,
         timeout: input.timeout,
       },
-      (headers) =>
+      (headers, _source, apiHost) =>
         Effect.gen(function* () {
-          const client = input.discardSuccessBody ? scopedClient : httpClient;
+          const url = `${gitHubApiUrls(apiHost).rest}/${normalizedPath}`;
+          const base = HttpClientRequest.make(method)(url).pipe(
+            HttpClientRequest.setHeader("accept", input.accept ?? "application/vnd.github+json"),
+          );
+          const withEtag =
+            input.ifNoneMatch === undefined
+              ? base
+              : base.pipe(HttpClientRequest.setHeader("if-none-match", input.ifNoneMatch));
+          const request =
+            input.body === undefined
+              ? withEtag
+              : withEtag.pipe(HttpClientRequest.bodyJsonUnsafe(input.body));
+          const client = discardSuccessBody ? scopedClient : httpClient;
           const response: HttpClientResponse.HttpClientResponse = yield* client
-            .execute(input.request.pipe(HttpClientRequest.setHeaders(headers)))
+            .execute(request.pipe(HttpClientRequest.setHeaders(headers)))
             .pipe(
               // Client spans expose SHAs and branches through url.full/url.query.
               Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
@@ -157,11 +168,11 @@ export const make = Effect.gen(function* () {
           const { status, headers: responseHeaders } = response;
           const emptyBody = { text: "", truncated: false, invalidUtf8: false };
           const collected =
-            input.discardSuccessBody && status >= 200 && status < 300
+            discardSuccessBody && status >= 200 && status < 300
               ? emptyBody
               : yield* collectUint8StreamText({
                   stream: response.stream,
-                  maxBytes: input.maxResponseBytes,
+                  maxBytes: maxResponseBytes,
                 }).pipe(
                   Effect.catchIf(
                     (error) => error.reason._tag === "EmptyBodyError",
@@ -175,7 +186,7 @@ export const make = Effect.gen(function* () {
             truncated: collected.truncated,
             invalidUtf8: collected.invalidUtf8,
           };
-          return classify({ answer, acceptNotModified: input.acceptNotModified });
+          return classify({ answer, acceptNotModified });
         }).pipe(
           Effect.scoped,
           Effect.mapError(
@@ -189,35 +200,6 @@ export const make = Effect.gen(function* () {
         ),
     );
   });
-
-  const rest: GitHubRest["Service"]["rest"] = (input) => {
-    const url = `${gitHubApiUrls(input.host).rest}/${input.path.replace(/^\/+/, "")}`;
-    const base = HttpClientRequest.make(input.method ?? "GET")(url).pipe(
-      HttpClientRequest.setHeader("accept", input.accept ?? "application/vnd.github+json"),
-    );
-    const withEtag =
-      input.ifNoneMatch === undefined
-        ? base
-        : base.pipe(HttpClientRequest.setHeader("if-none-match", input.ifNoneMatch));
-    const request =
-      input.body === undefined
-        ? withEtag
-        : withEtag.pipe(HttpClientRequest.bodyJsonUnsafe(input.body));
-    return SourceControlRateLimit.Interactive.pipe(
-      Effect.flatMap((interactive) =>
-        send({
-          host: input.host,
-          operation: input.operation,
-          request,
-          maxResponseBytes: input.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
-          timeout: input.timeout,
-          allowReserve: input.allowReserve ?? interactive,
-          acceptNotModified: input.ifNoneMatch !== undefined,
-          discardSuccessBody: input.discardSuccessBody === true,
-        }),
-      ),
-    );
-  };
 
   return GitHubRest.of({
     rest,
@@ -239,4 +221,5 @@ export const layerWithDependencies = layer.pipe(
   Layer.provideMerge(GitHubCredentials.layer),
   Layer.provideMerge(GitHubAppSignIn.layer),
   Layer.provideMerge(GitHubQuota.layer),
+  Layer.provideMerge(GitHubHostRouting.layer),
 );

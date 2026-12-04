@@ -247,6 +247,15 @@ describe("GitHubRest", () => {
       const host = TestSourceControlHost.layer({
         process: {
           run: (input) => {
+            if (input.command === "git") {
+              expect(input.args.slice(0, 4)).toEqual([
+                "config",
+                "--global",
+                "--includes",
+                "--get-regexp",
+              ]);
+              return Effect.succeed(TestSourceControlHost.processOutput(""));
+            }
             expect(input.command).toBe("gh");
             if (input.args[0] === "config") {
               expect(input.args).toEqual(["config", "get", "http_unix_socket"]);

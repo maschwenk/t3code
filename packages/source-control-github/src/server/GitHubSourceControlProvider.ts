@@ -31,6 +31,7 @@ import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
 import { GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
+import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
@@ -212,6 +213,77 @@ const decodeViewer = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ login: Schema.String })),
 );
 
+const decodeViewerHtmlHost = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ html_url: Schema.optional(Schema.String) })),
+);
+
+const makeWebHostResolver = Effect.fnUntraced(function* (
+  api: GitHubRest.GitHubRest["Service"],
+  hostRouting: GitHubHostRouting.GitHubHostRoutingService,
+) {
+  const probeCache = yield* Cache.make({
+    capacity: 16,
+    timeToLive: Duration.minutes(5),
+    lookup: Effect.fn("GitHubSourceControlProvider.probeProxyWebHost")(function* (key: string) {
+      const [proxyHost, candidateList] = key.split("\0");
+      if (!proxyHost || !candidateList) return null;
+      const candidates = candidateList.split(",");
+      const response = yield* api
+        .rest({
+          host: proxyHost,
+          operation: "GitHubSourceControlProvider.probeProxyWebHost",
+          path: "user",
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (response === null) return null;
+      const htmlUrl = Option.getOrUndefined(decodeViewerHtmlHost(response.body))?.html_url;
+      const parsed = htmlUrl ? URL.parse(htmlUrl) : null;
+      const probedHost = parsed?.protocol === "https:" ? parsed.host.toLowerCase() : null;
+      if (probedHost === null || !candidates.includes(probedHost)) return null;
+      yield* hostRouting.rememberWebHost(proxyHost, probedHost);
+      return probedHost;
+    }),
+  });
+
+  const resolveWebHost = Effect.fn("GitHubSourceControlProvider.resolveWebHost")(function* (
+    rawHost: string,
+  ) {
+    const host = rawHost.toLowerCase();
+    if (GitHubHostRouting.isManagedGitHubHost(host)) return host;
+    const table = yield* hostRouting.snapshot;
+    const direct = table.toWebHost.get(host);
+    if (direct !== undefined) return direct;
+    const candidates = table.ambiguousWebHosts.get(host);
+    if (candidates === undefined || candidates.length === 0) return host;
+    return (yield* Cache.get(probeCache, `${host}\0${candidates.join(",")}`)) ?? host;
+  });
+
+  const resolveCanonicalHostMap = Effect.fnUntraced(function* (
+    relevantHosts: Iterable<string | null | undefined>,
+  ) {
+    const table = yield* hostRouting.snapshot;
+    if (table.ambiguousWebHosts.size > 0) {
+      let probed = false;
+      for (const raw of relevantHosts) {
+        if (!raw) continue;
+        const host = raw.toLowerCase();
+        const candidates = table.ambiguousWebHosts.get(host);
+        if (candidates !== undefined && candidates.length > 0) {
+          yield* Cache.get(probeCache, `${host}\0${candidates.join(",")}`);
+          probed = true;
+        }
+      }
+      if (probed) {
+        const refreshed = yield* hostRouting.snapshot;
+        return (host: string) => refreshed.toWebHost.get(host.toLowerCase()) ?? host.toLowerCase();
+      }
+    }
+    return (host: string) => table.toWebHost.get(host.toLowerCase()) ?? host.toLowerCase();
+  });
+
+  return { resolveWebHost, resolveCanonicalHostMap };
+});
+
 function environmentTokenVariable(environment: NodeJS.ProcessEnv): string | null {
   return ["GH_TOKEN", "GITHUB_TOKEN"].find((name) => environment[name]?.trim()) ?? null;
 }
@@ -219,6 +291,8 @@ function environmentTokenVariable(environment: NodeJS.ProcessEnv): string | null
 // `gh auth status` may not know environment tokens; check the API.
 export const makeDiscovery = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const hostRouting = yield* GitHubHostRouting.GitHubHostRouting;
+  const { resolveWebHost } = yield* makeWebHostResolver(api, hostRouting);
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const process = yield* makeGhProcess;
   const environment = yield* HostProcess.Environment;
@@ -315,29 +389,30 @@ export const makeDiscovery = Effect.gen(function* () {
       } satisfies SourceControlProviderDiscoveryItem);
     }),
     // Claim disabled hosts so errors identify the setting.
-    refineUnknownRemote: ({ context }) => {
+    refineUnknownRemote: Effect.fn("GitHubSourceControlProvider.refineUnknownRemote")(function* ({
+      context,
+    }) {
       const url = URL.parse(context.provider.baseUrl);
-      if (!url?.host) return Effect.succeed(null);
-      const host = gitHubApiHostForRemote(context.remoteUrl) ?? url.host;
+      if (!url?.host) return null;
+      const remoteHost = gitHubApiHostForRemote(context.remoteUrl) ?? url.host;
+      const webHost = yield* resolveWebHost(remoteHost);
       // A timeout or keyring failure propagates: the registry does not keep that answer.
-      return api.credential(host).pipe(
+      const known = yield* api.credential(webHost).pipe(
         Effect.as(true),
         Effect.catchTags({
           GitHubCliMissingError: () => Effect.succeed(false),
           GitHubHostDisabledError: () => Effect.succeed(true),
           GitHubNotSignedInError: () => Effect.succeed(false),
         }),
-        Effect.map((known) =>
-          known
-            ? ({
-                kind: SourceControlProviderKind.make("github"),
-                name: host === "github.com" ? "GitHub" : "GitHub Self-Hosted",
-                baseUrl: host === url.host ? context.provider.baseUrl : `https://${host}`,
-              } as const)
-            : null,
-        ),
       );
-    },
+      return known
+        ? ({
+            kind: SourceControlProviderKind.make("github"),
+            name: webHost === "github.com" ? "GitHub" : "GitHub Self-Hosted",
+            baseUrl: webHost === url.host ? context.provider.baseUrl : `https://${webHost}`,
+          } as const)
+        : null;
+    }),
   } satisfies SourceControlManagedCliDiscoverySpec;
 });
 
@@ -363,10 +438,18 @@ const refineRepositoryIdentity: NonNullable<
   identity,
   resolveContext,
 }) {
-  if (!identity.rootPath || (identity.provider !== undefined && identity.provider !== "unknown"))
+  if (
+    !identity.rootPath ||
+    (identity.provider !== undefined &&
+      identity.provider !== "unknown" &&
+      identity.provider !== "github")
+  )
     return identity;
   const remote = parseGitRemoteHost(identity.locator.remoteUrl);
   if (remote === null) return identity;
+  if (identity.provider === "github" && GitHubHostRouting.isManagedGitHubHost(remote.host)) {
+    return identity;
+  }
   const context = yield* resolveContext({
     cwd: identity.rootPath,
     context: {
@@ -375,9 +458,32 @@ const refineRepositoryIdentity: NonNullable<
       remoteUrl: identity.locator.remoteUrl,
     },
   });
-  return context?.provider.kind === "github"
-    ? { ...identity, provider: SourceControlProviderKind.make("github") }
-    : identity;
+  if (context?.provider.kind !== "github") return identity;
+  const baseUrl = context.provider.baseUrl.replace(/\/+$/u, "");
+  const parsedBase = URL.parse(baseUrl);
+  const repositoryPath =
+    identity.displayName ??
+    (identity.owner && identity.name
+      ? `${identity.owner}/${identity.name}`
+      : identity.canonicalKey.split("/").slice(1).join("/"));
+  const nextWebUrl =
+    parsedBase !== null &&
+    (parsedBase.protocol === "http:" || parsedBase.protocol === "https:") &&
+    parsedBase.host.toLowerCase() !== remote.host.toLowerCase() &&
+    repositoryPath.length > 0
+      ? `${baseUrl}/${repositoryPath}`
+      : undefined;
+  if (
+    identity.provider === "github" &&
+    (nextWebUrl === undefined || nextWebUrl === identity.webUrl)
+  ) {
+    return identity;
+  }
+  return {
+    ...identity,
+    provider: SourceControlProviderKind.make("github"),
+    ...(nextWebUrl === undefined ? {} : { webUrl: nextWebUrl }),
+  };
 });
 
 const PULL_REQUEST_NOT_FOUND = "Pull request not found. Check the PR number or URL and try again.";
@@ -567,6 +673,11 @@ const contextHost = (context: SourceControlProvider.SourceControlProviderContext
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const hostRouting = yield* GitHubHostRouting.GitHubHostRouting;
+  const { resolveWebHost, resolveCanonicalHostMap: canonicalHostOf } = yield* makeWebHostResolver(
+    api,
+    hostRouting,
+  );
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const process = sourceControlHost.process;
   const environment = yield* HostProcess.Environment;
@@ -595,6 +706,12 @@ export const make = Effect.gen(function* () {
       })),
     );
 
+  const remoteHostsOf = (remotesOutput: string) =>
+    parseFetchRemotes(remotesOutput).map(
+      (remote) =>
+        gitHubApiHostForRemote(remote.url) ?? normalizeGitRemoteUrl(remote.url).split("/")[0],
+    );
+
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
     function* (input: {
       readonly cwd: string;
@@ -603,15 +720,25 @@ export const make = Effect.gen(function* () {
     }) {
       const envRepository = environment.GH_REPO?.trim();
       const hostHint = input.host ?? contextHost(input.context);
-      const defaultHost = (hostHint ?? environment.GH_HOST ?? "github.com").toLowerCase();
+      const rawDefaultHost = hostHint ?? environment.GH_HOST ?? "github.com";
       if (envRepository) {
+        const parsedEnv = parseGitHubRepositorySelector(envRepository, rawDefaultHost);
+        const canonicalHost = yield* canonicalHostOf([rawDefaultHost, parsedEnv?.host]);
+        const defaultHost = canonicalHost(rawDefaultHost);
         const locator = parseGitHubRepositorySelector(envRepository, defaultHost);
-        if (locator !== null) return locator;
+        if (locator !== null) return { ...locator, host: canonicalHost(locator.host) };
       }
+      const remoteData = yield* readRemotes(input.cwd);
+      const canonicalHost = yield* canonicalHostOf([
+        rawDefaultHost,
+        ...remoteHostsOf(remoteData.remotes),
+      ]);
+      const defaultHost = canonicalHost(rawDefaultHost);
       const { host, locator } = resolveGitHubRepository({
-        ...(yield* readRemotes(input.cwd)),
+        ...remoteData,
         hostHint,
         defaultHost,
+        canonicalHost,
       });
       if (locator !== null) return locator;
       if (input.context) {
@@ -883,11 +1010,16 @@ export const make = Effect.gen(function* () {
         Effect.map((result) => (result.exitCode === 0 ? result.stdout : "")),
         Effect.mapError(gitFailure),
       );
+      const canonicalHost = yield* canonicalHostOf([base.host, ...remoteHostsOf(remotes)]);
+      const baseHost = canonicalHost(base.host);
       const remoteFor = (nameWithOwner: string) =>
         parseFetchRemotes(remotes).find(
           (remote) =>
-            (gitHubApiHostForRemote(remote.url) ??
-              normalizeGitRemoteUrl(remote.url).split("/")[0]) === base.host &&
+            canonicalHost(
+              gitHubApiHostForRemote(remote.url) ??
+                normalizeGitRemoteUrl(remote.url).split("/")[0] ??
+                "",
+            ) === baseHost &&
             normalizeGitRemoteUrl(remote.url).split("/").slice(1).join("/") ===
               nameWithOwner.toLowerCase(),
         )?.name ?? null;
@@ -1061,9 +1193,16 @@ export const make = Effect.gen(function* () {
   return SourceControlProvider.SourceControlProvider.of({
     kind: SourceControlProviderKind.make("github"),
     refineRepositoryIdentity,
-    resolveRemoteWebHost: Effect.fn("GitHubSourceControlProvider.resolveRemoteWebHost")(
-      ({ context }) => Effect.succeed(gitHubApiHostForRemote(context.remoteUrl)),
-    ),
+    resolveRemoteWebHost: Effect.fn("GitHubSourceControlProvider.resolveRemoteWebHost")(function* ({
+      context,
+    }) {
+      const recognized = gitHubApiHostForRemote(context.remoteUrl);
+      if (recognized !== null) return yield* resolveWebHost(recognized);
+      const parsed = parseGitRemoteHost(context.remoteUrl);
+      if (parsed === null) return null;
+      const webHost = yield* resolveWebHost(parsed.host);
+      return webHost !== parsed.host ? webHost : null;
+    }),
     // GitHub matches bare heads; read a full page to disambiguate forks by owner. A default branch
     // collides with most forks, so its owner-qualified lookup has GitHub filter by owner instead.
     headBranchProbe: ({ headSelectors, ownerHeadSelector }) => ({
@@ -1083,31 +1222,43 @@ export const make = Effect.gen(function* () {
     // mark is then ignored.
     createsChangeRequestsIn: Effect.fn("GitHubSourceControlProvider.createsChangeRequestsIn")(
       function* ({ cwd, context, repository }) {
-        const host = URL.canParse(context.provider.baseUrl)
+        const rawHost = URL.canParse(context.provider.baseUrl)
           ? new URL(context.provider.baseUrl).host
           : null;
         const target = repository?.toLowerCase();
         const fromEnvironment = parseGitHubRepositorySelector(
           environment.GH_REPO ?? "",
-          host ?? "",
+          rawHost ?? "",
         );
         if (fromEnvironment !== null) {
-          const { host: targetHost, owner, name } = fromEnvironment;
+          const parsedTargetHost = URL.canParse(`https://${fromEnvironment.host}`)
+            ? new URL(`https://${fromEnvironment.host}`).host
+            : null;
+          const canonicalHost = yield* canonicalHostOf([rawHost, parsedTargetHost]);
+          const host = rawHost === null ? null : canonicalHost(rawHost);
+          const { owner, name } = fromEnvironment;
           if (
             host === null ||
             target === undefined ||
-            !URL.canParse(`https://${targetHost}`) ||
-            new URL(`https://${targetHost}`).host !== host
+            parsedTargetHost === null ||
+            canonicalHost(parsedTargetHost) !== host
           ) {
             return false;
           }
           const selected = `${owner}/${name}`.toLowerCase();
           return selected === target || (yield* sameRepository(host, selected, target));
         }
+        const remoteData = yield* readRemotes(cwd);
+        const canonicalHost = yield* canonicalHostOf([
+          rawHost,
+          ...remoteHostsOf(remoteData.remotes),
+        ]);
+        const host = rawHost === null ? null : canonicalHost(rawHost);
         const { locator } = resolveGitHubRepository({
-          ...(yield* readRemotes(cwd)),
+          ...remoteData,
           hostHint: host ?? undefined,
           defaultHost: host ?? "github.com",
+          canonicalHost,
         });
         return locator === null || `${locator.owner}/${locator.name}`.toLowerCase() === target;
       },

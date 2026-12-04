@@ -326,6 +326,7 @@ function makeService(input: {
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
   readonly providers: ReadonlyArray<PullRequestProviderApi>;
   readonly resolveHandle?: SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]["resolveHandle"];
+  readonly resolveRemoteWebHost?: SourceControlProvider["Service"]["resolveRemoteWebHost"];
   readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
   readonly onProjectRead?: () => void;
 }) {
@@ -346,7 +347,13 @@ function makeService(input: {
             input.resolveHandle ?? (() => Effect.die("Unexpected provider refinement")),
           get: (kind) =>
             Effect.succeed(
-              kind === "forgejo" ? sshAliasHost : ({} as SourceControlProvider["Service"]),
+              kind === "forgejo"
+                ? sshAliasHost
+                : input.resolveRemoteWebHost
+                  ? ({
+                      resolveRemoteWebHost: input.resolveRemoteWebHost,
+                    } as SourceControlProvider["Service"])
+                  : ({} as SourceControlProvider["Service"]),
             ),
         }),
         Layer.mock(ProjectService.ProjectService)({
@@ -2628,6 +2635,63 @@ it.effect("routes a hosted reference to another repository through a project on 
     yield* read(11);
     assert.strictEqual(projectReads, readsPerReference * 2 + 2);
   }),
+);
+
+it.effect(
+  "routes a self-hosted web-host reference through a project whose HTTPS remote uses an API proxy",
+  () =>
+    Effect.gen(function* () {
+      const seen: Array<{ cwd: string; repository: string; host: string }> = [];
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "dotcom",
+            title: "dotcom",
+            workspaceRoot: "/dotcom",
+            repository: "acme/app",
+          }),
+          project({
+            id: "enterprise",
+            title: "enterprise",
+            workspaceRoot: "/enterprise",
+            repository: "acme/web",
+            provider: SourceControlProviderKind.make("github"),
+            host: "ghes-proxy.example.com",
+            remoteUrl: "https://ghes-proxy.example.com/acme/web.git",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: (input) =>
+              Effect.sync(() => {
+                seen.push({ cwd: input.cwd, repository: input.repository, host: input.host });
+                return changeRequest(12, "2026-07-02T00:00:00Z");
+              }),
+          }),
+        ],
+        resolveRemoteWebHost: ({ context }) =>
+          Effect.succeed(
+            context.remoteUrl.startsWith("https://ghes-proxy.example.com/")
+              ? "ghes.example.com"
+              : null,
+          ),
+      });
+
+      const summary = yield* service.summary(
+        {
+          projectId: "dotcom" as ProjectId,
+          host: "ghes.example.com",
+          repository: "acme/other",
+          number: 12,
+        },
+        { recoverTransientFailure: false },
+      );
+
+      assert.strictEqual(summary.number, 12);
+      assert.deepStrictEqual(seen, [
+        { cwd: "/enterprise", repository: "acme/other", host: "ghes.example.com" },
+      ]);
+    }),
 );
 
 it.effect("an uncached summary reaches the host despite a cached read in another project", () =>
