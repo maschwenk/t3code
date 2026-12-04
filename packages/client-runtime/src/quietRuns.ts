@@ -2,6 +2,7 @@ import {
   RunId,
   type OrchestrationV2QuietRun,
   type OrchestrationV2Notification,
+  type OrchestrationV2PlanStep,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type ScheduledTaskId,
@@ -55,7 +56,7 @@ export interface QuietRunItem {
   /** A message sent into the run: its starting prompt, or a steer or follow-up. */
   readonly prompt?: PromptMessage;
   /** A background notification that woke the run, such as a monitor or command watch. */
-  readonly notification?: Pick<OrchestrationV2Notification, "source">;
+  readonly notification?: Pick<OrchestrationV2Notification, "source" | "outcome">;
   /** Neither: a finished reply, or work that `quietFoldableTurnItem` accepts. */
   readonly foldable?: boolean;
 }
@@ -76,22 +77,24 @@ const FINISHED_ITEM_STATUSES: ReadonlySet<OrchestrationV2TurnItem["status"]> = n
 ]);
 
 /**
- * Whether a turn item may sit inside a folded run: finished tool work or thinking. The phone
- * never shows a todo list, so it counts as foldable on both clients alike.
+ * Whether a turn item may sit inside a folded run: finished tool work or thinking, or a to-do
+ * list with every step done.
  */
 export function quietFoldableTurnItem(
-  item: Pick<OrchestrationV2TurnItem, "type" | "status">,
+  item: Pick<OrchestrationV2TurnItem, "type" | "status"> & {
+    readonly steps?: ReadonlyArray<Pick<OrchestrationV2PlanStep, "status">>;
+  },
 ): boolean {
-  return (
-    item.type === "todo_list" ||
-    (QUIET_WORK_ITEM_TYPES.has(item.type) && FINISHED_ITEM_STATUSES.has(item.status))
-  );
+  if (item.type === "todo_list") {
+    return item.steps?.every((step) => step.status === "completed") ?? false;
+  }
+  return QUIET_WORK_ITEM_TYPES.has(item.type) && FINISHED_ITEM_STATUSES.has(item.status);
 }
 
 /**
- * The quiet runs that may fold: a loaded automated prompt or background notification starts the
- * run and every later item is a finished reply or foldable work. Anything else, such as a steer,
- * an approval, question, subagent or plan card, an error, or live work, keeps the run in view.
+ * The quiet runs that may fold: a loaded automated prompt or background wake starts the run and
+ * every later item is a finished reply or foldable work. Anything else, such as a steer, an
+ * approval, question, subagent or plan card, an error, or live work, keeps the run in view.
  * `describe` returns several items for a row that groups them.
  */
 export function foldableQuietRunIds<Item>(
@@ -111,7 +114,7 @@ export function foldableQuietRunIds<Item>(
         ? !personWrote(prompt)
         : notification === undefined
           ? undefined
-          : !handsBackSubagentWork(notification);
+          : wakesQuietly(notification);
     if (starts === undefined ? first || foldable !== true : !first || !starts) {
       blocked.add(runId);
     }
@@ -126,9 +129,28 @@ export function foldableQuietRunIds<Item>(
     : new Set([...quietRunIds].filter((runId) => !blocked.has(runId)));
 }
 
-/** A helper agent handing back its work: the user often needs to read that result. */
-function handsBackSubagentWork({ source }: Pick<OrchestrationV2Notification, "source">): boolean {
-  return source.kind === "delegated_task" || source.kind === "subagent";
+/**
+ * A watch, monitor or background task that did not fail. A subagent's result, a failure, and a
+ * notice the user caused, such as Resume, are worth reading, so they never start a fold.
+ */
+function wakesQuietly({
+  source,
+  outcome,
+}: Pick<OrchestrationV2Notification, "source" | "outcome">): boolean {
+  switch (source.kind) {
+    case "command":
+    case "monitor":
+      return outcome !== "failed";
+    case "background_task":
+      return outcome !== "failed" && source.includesSubagent !== true;
+    case "delegated_task":
+    case "subagent":
+    case "system":
+      return false;
+    default:
+      source satisfies never;
+      return false;
+  }
 }
 
 function personWrote(prompt: PromptMessage): boolean {
@@ -183,19 +205,25 @@ export function quietRunStreaks<Item>(
   return streaks;
 }
 
-/** The scheduled task that sent every folded prompt, or undefined when any came from elsewhere. */
+/**
+ * The scheduled task that started all `runCount` folded runs, from their prompts. Undefined when
+ * any prompt came from elsewhere or a run had none, such as one a background wake started.
+ */
 export function quietRunsScheduledTaskId(
-  prompts: Iterable<Parameters<typeof resolveUserMessagePresentation>[0]>,
+  prompts: Iterable<PromptMessage>,
+  runCount: number,
 ): ScheduledTaskId | undefined {
   let taskId: ScheduledTaskId | undefined;
+  let count = 0;
   for (const prompt of prompts) {
     const { scheduledTaskId } = resolveUserMessagePresentation(prompt);
     if (scheduledTaskId === undefined || (taskId !== undefined && taskId !== scheduledTaskId)) {
       return undefined;
     }
     taskId = scheduledTaskId;
+    count += 1;
   }
-  return taskId;
+  return count === runCount ? taskId : undefined;
 }
 
 function quietRunFoldKey(firstRunId: RunId): RunId {

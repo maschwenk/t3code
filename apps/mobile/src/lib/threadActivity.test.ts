@@ -2,6 +2,7 @@ import {
   MessageId,
   RuntimeRequestId,
   NodeId,
+  PlanId,
   ProviderInstanceId,
   ProviderDriverKind,
   ProviderThreadId,
@@ -28,6 +29,7 @@ import {
   messageFoldRunId,
   closedQuietFoldRunId,
   threadFeedEntryMatchesSource,
+  threadFeedQuietRunIds,
   type ThreadFeedCache,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -2619,10 +2621,12 @@ describe("quiet check-ins", () => {
   });
 
   // A run woken by a background notification instead of a prompt.
+  type Wake = Extract<OrchestrationV2TurnItem, { type: "notification" }>;
   const woken = (
     id: string,
     position: number,
-    source: Extract<OrchestrationV2TurnItem, { type: "notification" }>["source"],
+    source: Wake["source"],
+    outcome: Wake["outcome"] = "updated",
   ) => {
     const [, work, reply] = check(id, 15, "Nothing new on the pull request.", position);
     return [
@@ -2632,7 +2636,7 @@ describe("quiet check-ins", () => {
           ...base(`${id}:wake`, "2026-12-04T05:15:00.000Z", 0),
           type: "notification",
           source,
-          outcome: "updated",
+          outcome,
           summary: "Background activity updated",
         },
         position,
@@ -2662,6 +2666,75 @@ describe("quiet check-ins", () => {
     );
     expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
     expect(presented.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:reply"]));
+  });
+
+  const keptInViewAfter = (wake: ReturnType<typeof woken>) => {
+    const presented = present(
+      buildThreadFeed([...check("q1", 0, "No survey link yet.", 0), ...wake]),
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(presented.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:reply"]));
+  };
+
+  it("keeps a quiet run in view when its wake batches a subagent's result with other work", () => {
+    keptInViewAfter(
+      woken("q2", 3, { kind: "background_task", includesSubagent: true }, "completed"),
+    );
+  });
+
+  it.each([
+    ["a failed watch", { kind: "command" }, "failed"],
+    ["the user's Resume", { kind: "system" }, "updated"],
+  ] as const)("keeps a quiet run %s started in view", (_name, source, outcome) => {
+    keptInViewAfter(woken("q2", 3, source, outcome));
+  });
+
+  it("keeps a quiet check with a to-do list step still in progress in view", () => {
+    const todo = checkInRun(
+      "q2",
+      {
+        ...base("q2:todo", "2026-12-04T05:15:20.000Z", 2),
+        type: "todo_list",
+        planId: PlanId.make("q2-plan"),
+        steps: [
+          { id: "search", text: "Search Gmail", status: "completed" },
+          { id: "read", text: "Read the survey", status: "running" },
+        ],
+      },
+      4.5,
+    );
+    const rows = [...check("q1", 0, "No survey link yet.", 0), q2Prompt!, q2Work!, todo, q2Reply!];
+    // The phone never shows the list, so the run's items decide which quiet runs may fold.
+    const presented = deriveThreadFeedPresentation(
+      buildThreadFeed(rows),
+      null,
+      new Set(),
+      new Set(),
+      null,
+      false,
+      undefined,
+      {
+        toolCallVisibility: "showAll",
+        revealedMessageId: null,
+        quietRunIds: threadFeedQuietRunIds(quietRunIds, rows),
+      },
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(presented.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["q2:prompt", "q2:reply"]),
+    );
+  });
+
+  it("names the scheduled task only when it started every folded run", () => {
+    const presented = present(
+      buildThreadFeed([
+        ...check("q1", 0, "No survey link yet.", 0),
+        ...woken("q2", 3, { kind: "monitor" }),
+      ]),
+    );
+    expect(presented).toHaveLength(1);
+    expect(presented[0]).toMatchObject({ type: "quiet-fold", count: 2 });
+    expect(presented[0]).not.toHaveProperty("scheduledTaskId");
   });
 
   it("opens the fold a hidden row between two checks merged them into", () => {

@@ -1798,6 +1798,7 @@ function quietFoldRow(
     entries.flatMap((entry) =>
       entry.type === "message" && entry.message.role === "user" ? [entry.message] : [],
     ),
+    streak.runCount,
   );
   return {
     type: "quiet-fold",
@@ -1851,6 +1852,25 @@ function feedEntryQuietItem(entry: ThreadFeedEntry): QuietRunItem | ReadonlyArra
     );
   }
   return { runId: feedEntryRunId(entry) };
+}
+
+/**
+ * The quiet runs the feed may fold. The feed never shows a to-do list, so one with steps left
+ * keeps its run in view here instead.
+ */
+export function threadFeedQuietRunIds(
+  quietRunIds: ReadonlySet<RunId>,
+  visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): ReadonlySet<RunId> {
+  if (quietRunIds.size === 0) return quietRunIds;
+  const unfinished = new Set<RunId>();
+  for (const { item } of visibleTurnItems) {
+    if (item.type !== "todo_list" || item.runId === null || !quietRunIds.has(item.runId)) continue;
+    if (!quietFoldableTurnItem(item)) unfinished.add(item.runId);
+  }
+  return unfinished.size === 0
+    ? quietRunIds
+    : new Set([...quietRunIds].filter((runId) => !unfinished.has(runId)));
 }
 
 export interface ThreadFeedDisplay {

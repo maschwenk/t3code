@@ -1,4 +1,10 @@
-import { ScheduledTaskId, ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
+import {
+  PlanId,
+  ScheduledTaskId,
+  ThreadId,
+  type OrchestrationV2PlanStep,
+  type WorktreeSetupSnapshot,
+} from "@t3tools/contracts";
 import { completedQuietRunIds } from "@t3tools/client-runtime/quiet-runs";
 import {
   CheckpointRef,
@@ -5655,7 +5661,8 @@ describe("quiet check-ins", () => {
   const woken = (
     id: string,
     minute: number,
-    source: { readonly kind: string },
+    source: { readonly kind: string; readonly includesSubagent?: true },
+    outcome = "updated",
   ): TimelineEntry[] => {
     const at = `2026-12-04T05:${String(minute).padStart(2, "0")}:00Z`;
     const runId = RunId.make(id);
@@ -5673,7 +5680,14 @@ describe("quiet check-ins", () => {
           tone: "info",
           itemType: "notification",
           projectedItem: {
-            item: { id: `${id}:wake`, type: "notification", status: "completed", runId, source },
+            item: {
+              id: `${id}:wake`,
+              type: "notification",
+              status: "completed",
+              runId,
+              source,
+              outcome,
+            },
           } as OrchestrationV2ProjectedTurnItem,
         },
       },
@@ -5698,6 +5712,72 @@ describe("quiet check-ins", () => {
     ]);
     expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
     expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:wake", "q2:reply"]));
+  });
+
+  it("keeps a quiet run in view when its wake batches a subagent's result with other work", () => {
+    const rows = rowsFor([
+      ...check("q1", 0, "No survey link yet."),
+      ...woken("q2", 15, { kind: "background_task", includesSubagent: true }, "completed"),
+    ]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:wake", "q2:reply"]));
+  });
+
+  it.each([
+    ["a failed watch", { kind: "command" }, "failed"],
+    ["the user's Resume", { kind: "system" }, "updated"],
+  ] as const)("keeps a quiet run %s started in view", (_name, source, outcome) => {
+    const rows = rowsFor([
+      ...check("q1", 0, "No survey link yet."),
+      ...woken("q2", 15, source, outcome),
+    ]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:wake", "q2:reply"]));
+  });
+
+  it("keeps a quiet check with a to-do list step still in progress in view", () => {
+    const [prompt, work, reply] = check("q2", 15, "No survey link yet.");
+    const at = "2026-12-04T05:15:20Z";
+    const steps: ReadonlyArray<OrchestrationV2PlanStep> = [
+      { id: "search", text: "Search Gmail", status: "completed" },
+      { id: "read", text: "Read the survey", status: "running" },
+    ];
+    const todo: TimelineEntry = {
+      id: "q2:todo",
+      kind: "work",
+      createdAt: at,
+      entry: {
+        id: "q2:todo",
+        createdAt: at,
+        runId: RunId.make("q2"),
+        label: "Tasks 1/2 · Read the survey",
+        tone: "info",
+        itemType: "todo_list",
+        projectedItem: {
+          item: {
+            id: "q2:todo",
+            type: "todo_list",
+            status: "completed",
+            runId: RunId.make("q2"),
+            planId: PlanId.make("q2-plan"),
+            steps,
+          },
+        } as OrchestrationV2ProjectedTurnItem,
+      },
+    };
+    const rows = rowsFor([...check("q1", 0, "No survey link yet."), prompt!, work!, todo, reply!]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:prompt", "q2:reply"]));
+  });
+
+  it("names the scheduled task only when it started every folded run", () => {
+    const rows = rowsFor([
+      ...check("q1", 0, "No survey link yet."),
+      ...woken("q2", 15, { kind: "monitor" }),
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "quiet-fold", count: 2 });
+    expect(rows[0]).not.toHaveProperty("scheduledTaskId");
   });
 
   it("keeps a quiet check with a subagent card in view, so the child's result shows", () => {

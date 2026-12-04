@@ -72,7 +72,11 @@ import {
 } from "../lib/composerImages";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { buildThreadFeed, createThreadFeedCache } from "../lib/threadActivity";
+import {
+  buildThreadFeed,
+  createThreadFeedCache,
+  threadFeedQuietRunIds,
+} from "../lib/threadActivity";
 import {
   acknowledgedThreadMessagesAtom,
   pruneCaughtUpAcknowledgedThreadMessages,
@@ -375,9 +379,12 @@ export function useThreadComposerState(input: {
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
     : (selectedThreadShell?.latestRun ?? null);
   const selectedThreadQuietRunIds = selectedThreadProjection
-    ? completedQuietRunIds(
-        selectedThreadProjection.projection.runs,
-        selectedThreadProjection.projection.thread.quietRun,
+    ? threadFeedQuietRunIds(
+        completedQuietRunIds(
+          selectedThreadProjection.projection.runs,
+          selectedThreadProjection.projection.thread.quietRun,
+        ),
+        selectedThreadVisibleTurnItems,
       )
     : undefined;
   const selectedThreadAnnouncedRun = announcedRun(

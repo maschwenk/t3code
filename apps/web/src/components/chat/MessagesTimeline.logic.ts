@@ -2083,6 +2083,7 @@ export function deriveMessagesTimelineRows(
         streakEntries.flatMap((entry) =>
           entry.kind === "message" && entry.message.role === "user" ? [entry.message] : [],
         ),
+        quietStreak.runCount,
       );
       nextRows.push({
         kind: "quiet-fold",

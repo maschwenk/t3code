@@ -7,6 +7,7 @@ import {
   quietFoldableTurnItem,
   quietRunStreaks,
   quietRunsFoldLabel,
+  quietRunsScheduledTaskId,
   type QuietRunItem,
 } from "./quietRuns.ts";
 
@@ -89,25 +90,42 @@ describe("foldableQuietRunIds", () => {
     ).toEqual(["quiet"]);
   });
 
+  const woken = (
+    runId: string,
+    source: NonNullable<QuietRunItem["notification"]>["source"],
+    outcome: NonNullable<QuietRunItem["notification"]>["outcome"] = "updated",
+  ) => [item(runId, { notification: { source, outcome } }), item(runId, { foldable: true })];
+
   it("folds a quiet run a background notification started", () => {
-    expect(
-      foldable(
-        item("watch", { notification: { source: { kind: "monitor" } } }),
-        item("watch", { foldable: true }),
-      ),
-    ).toEqual(["watch"]);
+    expect(foldable(...woken("watch", { kind: "monitor" }))).toEqual(["watch"]);
   });
 
   it("keeps a quiet run a subagent's result started in view", () => {
-    const delegated = { kind: "delegated_task", taskIds: [] } as const;
     expect(
       foldable(
-        item("handoff", { notification: { source: delegated } }),
-        item("handoff", { foldable: true }),
-        item("native", { notification: { source: { kind: "subagent" } } }),
-        item("native", { foldable: true }),
+        ...woken("handoff", { kind: "delegated_task", taskIds: [] }),
+        ...woken("native", { kind: "subagent" }),
       ),
     ).toEqual([]);
+  });
+
+  it("keeps a quiet run in view when its wake batches a subagent's result with other work", () => {
+    expect(
+      foldable(
+        ...woken("batch", { kind: "background_task", includesSubagent: true }, "completed"),
+        ...woken("commands", { kind: "background_task" }, "completed"),
+      ),
+    ).toEqual(["commands"]);
+  });
+
+  it("keeps a quiet run a failed watch or the user's Resume started in view", () => {
+    expect(
+      foldable(
+        ...woken("failed", { kind: "command" }, "failed"),
+        ...woken("resume", { kind: "system" }),
+        ...woken("stopped", { kind: "command" }, "cancelled"),
+      ),
+    ).toEqual(["stopped"]);
   });
 
   it("keeps a run in view when a person steered it or started it", () => {
@@ -155,6 +173,18 @@ describe("quietFoldableTurnItem", () => {
     expect(quietFoldableTurnItem({ type: "proposed_plan", status: "completed" })).toBe(false);
     expect(quietFoldableTurnItem({ type: "error", status: "completed" })).toBe(false);
   });
+
+  it("accepts a to-do list only once every step is done", () => {
+    const todo = (...steps: Array<"pending" | "running" | "completed">) =>
+      quietFoldableTurnItem({
+        type: "todo_list",
+        status: "completed",
+        steps: steps.map((status) => ({ status })),
+      });
+    expect(todo("completed", "completed")).toBe(true);
+    expect(todo("completed", "running")).toBe(false);
+    expect(todo("completed", "pending")).toBe(false);
+  });
 });
 
 describe("quietRunStreaks", () => {
@@ -184,6 +214,22 @@ describe("quietRunStreaks", () => {
     const after = quietRunStreaks(items("news", "q1", "q2", "q3"), runIdOf, quiet);
     expect(after[0]?.key).toBe(before[0]?.key);
     expect(after[0]?.runCount).toBe(3);
+  });
+});
+
+describe("quietRunsScheduledTaskId", () => {
+  const scheduled = { role: "user", text: "Check Gmail.", scheduledTaskId: TASK_ID } as const;
+
+  it("names the task only when it started every run in the streak", () => {
+    expect(quietRunsScheduledTaskId([scheduled, scheduled], 2)).toBe(TASK_ID);
+    // A background wake started the third run, so it has no prompt.
+    expect(quietRunsScheduledTaskId([scheduled, scheduled], 3)).toBeUndefined();
+    expect(
+      quietRunsScheduledTaskId(
+        [scheduled, { ...scheduled, scheduledTaskId: ScheduledTaskId.make("pr-watch") }],
+        2,
+      ),
+    ).toBeUndefined();
   });
 });
 

@@ -605,6 +605,7 @@ describe("background work kinds from older or newer servers", () => {
       [{ kind: "command" }, { kind: "background_command" }],
       [{ kind: "monitor" }, { kind: "monitor" }],
       [{ kind: "background_task" }, { kind: "background_task" }],
+      [{ kind: "background_task", includesSubagent: true }, { kind: "background_task" }],
       [
         { kind: "delegated_task", taskIds: ["task-1"], childThreadId: "child" },
         { kind: "delegated_task", taskIds: ["task-1"] },
