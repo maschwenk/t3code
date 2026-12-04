@@ -1262,6 +1262,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
         mergedAt: null,
         closedAt: null,
         commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+        stack: null,
+        stackEntry: null,
       });
       mockedExecute.mockReturnValueOnce(
         Effect.succeed(
@@ -1318,11 +1320,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(queryAt(0)).toContain(
         "_0_repository:repository(owner:$_0_owner name:$_0_name){pullRequest(number:$_0_number)",
       );
+      expect(queryAt(0)).toContain("stack{number size baseRefName}stackEntry{position}");
       expect(varsAt(0)).toMatchObject({
         _0_owner: "acme",
         _0_name: "web",
         _0_number: 7,
-        _0_stacks: true,
         _1_number: 8,
       });
     }),
@@ -1780,7 +1782,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
       mockedExecute.mockReturnValue(
         Effect.succeed(
           searchPage([
-            searchItem(7, "acme/web", "2026-07-03T00:00:00Z"),
+            {
+              ...searchItem(7, "acme/web", "2026-07-03T00:00:00Z"),
+              stack: { number: 3, size: 2, baseRefName: "main" },
+              stackEntry: { position: 2 },
+            },
             searchItem(9, "pingdotgg/t3code", "2026-07-02T00:00:00Z"),
             {},
           ]),
@@ -1815,8 +1821,109 @@ layer("GitHubPullRequestApi.layer", (it) => {
       assert.deepStrictEqual(batch.items[0]?.labels, [
         { name: "bug", color: "ff0000", description: "Something is broken" },
       ]);
+      assert.deepStrictEqual(
+        batch.items.map((item) => item.stack),
+        [{ number: 3, size: 2, base: "main", position: 2 }, undefined],
+      );
+      expect(queryAt(0)).toContain("stack{number size baseRefName}stackEntry{position}");
       assert.isFalse(batch.truncated);
     }),
+  );
+
+  it.effect(
+    "omits github.com-only stack fields from search, listing, and summary queries on Enterprise Server",
+    () =>
+      Effect.gen(function* () {
+        mockedExecute
+          .mockReturnValueOnce(
+            Effect.succeed(searchPage([searchItem(7, "acme/web", "2026-07-03T00:00:00Z")])),
+          )
+          .mockReturnValueOnce(Effect.succeed(searchPage([])))
+          .mockReturnValueOnce(Effect.succeed(output(listedPullRequests(1, 7))))
+          .mockReturnValueOnce(
+            Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    _0_repository: {
+                      pullRequest: {
+                        number: 7,
+                        title: "Enterprise PR",
+                        url: "https://ghe.example.com/acme/web/pull/7",
+                        author: {
+                          __typename: "User",
+                          login: "octocat",
+                          name: "Octo Cat",
+                          avatarUrl: "https://ghe.example.com/avatars/u/1",
+                        },
+                        baseRefName: "main",
+                        headRefName: "feat/enterprise",
+                        state: "OPEN",
+                        isDraft: false,
+                        mergeable: "MERGEABLE",
+                        reviewDecision: null,
+                        latestReviews: { nodes: [] },
+                        additions: 4,
+                        deletions: 1,
+                        changedFiles: 1,
+                        updatedAt: "2026-08-24T12:34:56.000Z",
+                        mergedAt: null,
+                        closedAt: null,
+                        commits: { nodes: [] },
+                      },
+                    },
+                  },
+                }),
+              ),
+            ),
+          );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+        const searched = yield* cli.searchPullRequests({
+          cwd: "/w",
+          host: "ghe.example.com",
+          repositories: ["acme/web"],
+          state: "open",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 10,
+        });
+        const listed = yield* cli.listPullRequests({
+          cwd: "/w",
+          host: "ghe.example.com",
+          repository: "acme/web",
+          state: "open",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 10,
+        });
+        const summaryFiber = yield* cli
+          .getPullRequestSummary({
+            cwd: "/w",
+            host: "ghe.example.com",
+            repository: "acme/web",
+            number: 7,
+          })
+          .pipe(Effect.forkChild);
+        yield* TestClock.adjust("10 millis");
+        const summary = yield* Fiber.join(summaryFiber);
+
+        assert.deepStrictEqual(
+          searched.items.map((item) => item.number),
+          [7],
+        );
+        assert.deepStrictEqual(
+          listed.items.map((item) => item.number),
+          [7],
+        );
+        assert.strictEqual(summary.title, "Enterprise PR");
+        assert.isUndefined(summary.stack);
+        expect(mockedExecute).toHaveBeenCalledTimes(4);
+        expect(mockedStackMemberships).not.toHaveBeenCalled();
+        for (let index = 0; index < 4; index += 1) {
+          expect(queryAt(index)).not.toMatch(/\bstack(?:Entry)?\b/);
+        }
+      }),
   );
 
   it.effect("reports truncation from the extra row, and from a page GitHub says has more", () =>
