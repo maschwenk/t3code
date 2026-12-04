@@ -89,6 +89,27 @@ describe("foldableQuietRunIds", () => {
     ).toEqual(["quiet"]);
   });
 
+  it("folds a quiet run a background notification started", () => {
+    expect(
+      foldable(
+        item("watch", { notification: { source: { kind: "monitor" } } }),
+        item("watch", { foldable: true }),
+      ),
+    ).toEqual(["watch"]);
+  });
+
+  it("keeps a quiet run a subagent's result started in view", () => {
+    const delegated = { kind: "delegated_task", taskIds: [] } as const;
+    expect(
+      foldable(
+        item("handoff", { notification: { source: delegated } }),
+        item("handoff", { foldable: true }),
+        item("native", { notification: { source: { kind: "subagent" } } }),
+        item("native", { foldable: true }),
+      ),
+    ).toEqual([]);
+  });
+
   it("keeps a run in view when a person steered it or started it", () => {
     expect(
       foldable(

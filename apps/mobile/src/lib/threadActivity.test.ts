@@ -2618,6 +2618,52 @@ describe("quiet check-ins", () => {
     expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
   });
 
+  // A run woken by a background notification instead of a prompt.
+  const woken = (
+    id: string,
+    position: number,
+    source: Extract<OrchestrationV2TurnItem, { type: "notification" }>["source"],
+  ) => {
+    const [, work, reply] = check(id, 15, "Nothing new on the pull request.", position);
+    return [
+      checkInRun(
+        id,
+        {
+          ...base(`${id}:wake`, "2026-12-04T05:15:00.000Z", 0),
+          type: "notification",
+          source,
+          outcome: "updated",
+          summary: "Background activity updated",
+        },
+        position,
+      ),
+      work!,
+      reply!,
+    ];
+  };
+
+  it("folds a quiet run a background notification started", () => {
+    const presented = present(
+      buildThreadFeed([
+        ...check("q1", 0, "No survey link yet.", 0),
+        ...woken("q2", 3, { kind: "monitor" }),
+      ]),
+    );
+    expect(presented.map((row) => row.id)).toEqual(["quiet-fold:quiet:q1"]);
+    expect(presented[0]).toMatchObject({ count: 2 });
+  });
+
+  it("keeps a quiet run a subagent's result started in view", () => {
+    const presented = present(
+      buildThreadFeed([
+        ...check("q1", 0, "No survey link yet.", 0),
+        ...woken("q2", 3, { kind: "delegated_task", taskIds: [] }),
+      ]),
+    );
+    expect(presented.filter((row) => row.type === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(presented.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:reply"]));
+  });
+
   it("opens the fold a hidden row between two checks merged them into", () => {
     // Another run's tool call sits between the checks; hiding tools joins them into one fold.
     const between = projected(

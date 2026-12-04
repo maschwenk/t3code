@@ -1637,10 +1637,12 @@ function timelineEntryQuietItem(entry: TimelineEntry): QuietRunItem {
           };
     case "work": {
       const item = entry.entry.projectedItem?.item;
-      return {
-        runId: entry.entry.runId ?? null,
-        foldable: item !== undefined && quietFoldableTurnItem(item),
-      };
+      return item?.type === "notification"
+        ? { runId: entry.entry.runId ?? null, notification: item }
+        : {
+            runId: entry.entry.runId ?? null,
+            foldable: item !== undefined && quietFoldableTurnItem(item),
+          };
     }
     case "event":
       return { runId: entry.projectedItem.item.runId };

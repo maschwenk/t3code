@@ -5651,6 +5651,55 @@ describe("quiet check-ins", () => {
     expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
   });
 
+  // A run woken by a background notification instead of a prompt.
+  const woken = (
+    id: string,
+    minute: number,
+    source: { readonly kind: string },
+  ): TimelineEntry[] => {
+    const at = `2026-12-04T05:${String(minute).padStart(2, "0")}:00Z`;
+    const runId = RunId.make(id);
+    const [, work, reply] = check(id, minute, "Nothing new on the pull request.");
+    return [
+      {
+        id: `${id}:wake`,
+        kind: "work",
+        createdAt: at,
+        entry: {
+          id: `${id}:wake`,
+          createdAt: at,
+          runId,
+          label: "Background activity updated",
+          tone: "info",
+          itemType: "notification",
+          projectedItem: {
+            item: { id: `${id}:wake`, type: "notification", status: "completed", runId, source },
+          } as OrchestrationV2ProjectedTurnItem,
+        },
+      },
+      work!,
+      reply!,
+    ];
+  };
+
+  it("folds a quiet run a background notification started", () => {
+    const rows = rowsFor([
+      ...check("q1", 0, "No survey link yet."),
+      ...woken("q2", 15, { kind: "monitor" }),
+    ]);
+    expect(rows.map((row) => row.id)).toEqual(["quiet-fold:quiet:q1"]);
+    expect(rows[0]).toMatchObject({ count: 2 });
+  });
+
+  it("keeps a quiet run a subagent's result started in view", () => {
+    const rows = rowsFor([
+      ...check("q1", 0, "No survey link yet."),
+      ...woken("q2", 15, { kind: "delegated_task" }),
+    ]);
+    expect(rows.filter((row) => row.kind === "quiet-fold")).toMatchObject([{ count: 1 }]);
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["q2:wake", "q2:reply"]));
+  });
+
   it("keeps a quiet check with a subagent card in view, so the child's result shows", () => {
     const [prompt, work, reply] = check("q2", 15, "No survey link yet.");
     const subagent: TimelineEntry = {

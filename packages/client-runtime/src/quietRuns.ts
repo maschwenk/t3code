@@ -1,6 +1,7 @@
 import {
   RunId,
   type OrchestrationV2QuietRun,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type ScheduledTaskId,
@@ -53,7 +54,9 @@ export interface QuietRunItem {
   readonly runId: RunId | null;
   /** A message sent into the run: its starting prompt, or a steer or follow-up. */
   readonly prompt?: PromptMessage;
-  /** Not a prompt: a finished reply, or work that `quietFoldableTurnItem` accepts. */
+  /** A background notification that woke the run, such as a monitor or command watch. */
+  readonly notification?: Pick<OrchestrationV2Notification, "source">;
+  /** Neither: a finished reply, or work that `quietFoldableTurnItem` accepts. */
   readonly foldable?: boolean;
 }
 
@@ -86,30 +89,46 @@ export function quietFoldableTurnItem(
 }
 
 /**
- * The quiet runs that may fold: a loaded automated prompt starts the run and every later item is
- * a finished reply or foldable work. Anything else, such as a steer, an approval, question,
- * subagent or plan card, an error, or live work, keeps the run in view.
+ * The quiet runs that may fold: a loaded automated prompt or background notification starts the
+ * run and every later item is a finished reply or foldable work. Anything else, such as a steer,
+ * an approval, question, subagent or plan card, an error, or live work, keeps the run in view.
+ * `describe` returns several items for a row that groups them.
  */
 export function foldableQuietRunIds<Item>(
   items: ReadonlyArray<Item>,
-  describe: (item: Item) => QuietRunItem,
+  describe: (item: Item) => QuietRunItem | ReadonlyArray<QuietRunItem>,
   quietRunIds: ReadonlySet<RunId>,
 ): ReadonlySet<RunId> {
   if (quietRunIds.size === 0) return quietRunIds;
   const seen = new Set<RunId>();
   const blocked = new Set<RunId>();
-  for (const item of items) {
-    const { runId, prompt, foldable } = describe(item);
-    if (runId === null || !quietRunIds.has(runId) || blocked.has(runId)) continue;
+  const visit = ({ runId, prompt, notification, foldable }: QuietRunItem) => {
+    if (runId === null || !quietRunIds.has(runId) || blocked.has(runId)) return;
     const first = !seen.has(runId);
     seen.add(runId);
-    const allowed =
-      prompt === undefined ? !first && foldable === true : first && !personWrote(prompt);
-    if (!allowed) blocked.add(runId);
+    const starts =
+      prompt !== undefined
+        ? !personWrote(prompt)
+        : notification === undefined
+          ? undefined
+          : !handsBackSubagentWork(notification);
+    if (starts === undefined ? first || foldable !== true : !first || !starts) {
+      blocked.add(runId);
+    }
+  };
+  for (const item of items) {
+    const described = describe(item);
+    if ("runId" in described) visit(described);
+    else for (const part of described) visit(part);
   }
   return blocked.size === 0
     ? quietRunIds
     : new Set([...quietRunIds].filter((runId) => !blocked.has(runId)));
+}
+
+/** A helper agent handing back its work: the user often needs to read that result. */
+function handsBackSubagentWork({ source }: Pick<OrchestrationV2Notification, "source">): boolean {
+  return source.kind === "delegated_task" || source.kind === "subagent";
 }
 
 function personWrote(prompt: PromptMessage): boolean {

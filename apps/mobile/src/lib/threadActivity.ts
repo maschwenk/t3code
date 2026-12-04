@@ -1837,19 +1837,18 @@ export function closedQuietFoldRunId(
 }
 
 /** An entry as quiet folding sees it: a prompt counts as its own run's. */
-function feedEntryQuietItem(entry: ThreadFeedEntry): QuietRunItem {
+function feedEntryQuietItem(entry: ThreadFeedEntry): QuietRunItem | ReadonlyArray<QuietRunItem> {
   if (entry.type === "message") {
     return entry.message.role === "user"
       ? { runId: entry.message.runId, prompt: entry.message }
       : { runId: entry.message.runId, foldable: !entry.message.streaming };
   }
   if (entry.type === "activity-group") {
-    return {
-      runId: entry.runId,
-      foldable: entry.activities.every((activity) =>
-        quietFoldableTurnItem(activity.projectedItem.item),
-      ),
-    };
+    return entry.activities.map(({ projectedItem: { item } }) =>
+      item.type === "notification"
+        ? { runId: item.runId, notification: item }
+        : { runId: item.runId, foldable: quietFoldableTurnItem(item) },
+    );
   }
   return { runId: feedEntryRunId(entry) };
 }
