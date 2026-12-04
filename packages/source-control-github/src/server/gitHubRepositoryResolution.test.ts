@@ -133,6 +133,21 @@ describe("selectGitHubBaseRepository", () => {
         locator: { host: "ghes.example.com", owner: "acme", name: "upstream" },
       },
     );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: remotes(
+          ["origin", "https://ghes.example.com:8443/acme/web.git"],
+          ["other", "https://github.com/o/r.git"],
+        ),
+        resolved: "",
+        hostHint: "ghes.example.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "ghes.example.com",
+        locator: { host: "ghes.example.com", owner: "acme", name: "web" },
+      },
+    );
   });
 
   it("leaves gh to choose when it might weigh the remotes differently", () => {

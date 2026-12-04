@@ -77,29 +77,24 @@ function parseRootSourceHost(
   const trimmed = raw.trim();
   const httpsHost = parseRootHttpsHost(trimmed);
   if (httpsHost !== null) {
-    // Git matches insteadOf prefixes literally, so `https://host:443/` does not rewrite `https://host/`.
+    // Git matches insteadOf prefixes literally and case-sensitively, so neither
+    // `https://host:443/` nor `https://HOST/` rewrites `https://host/`.
     const canonicalPrefix = `https://${httpsHost.host}`;
-    const lower = trimmed.toLowerCase();
-    if (lower !== canonicalPrefix && lower !== `${canonicalPrefix}/`) return null;
+    if (trimmed !== canonicalPrefix && trimmed !== `${canonicalPrefix}/`) return null;
     return { ...httpsHost, https: true };
   }
-  if (/^ssh:\/\//iu.test(trimmed)) {
-    const parsed = URL.parse(trimmed);
-    if (
-      parsed === null ||
-      parsed.search !== "" ||
-      parsed.hash !== "" ||
-      (parsed.pathname !== "" && parsed.pathname !== "/")
-    ) {
-      return null;
-    }
-    const validated = parseValidatedHost(parsed.hostname);
-    return validated === null ? null : { ...validated, https: false };
+  const ssh = /^ssh:\/\/(?:[^@\s/:]+@)?([^@\s/:]+)(?::\d+)?\/?$/u.exec(trimmed);
+  if (ssh?.[1] !== undefined) {
+    if (URL.parse(trimmed) === null) return null;
+    const validated = parseValidatedHost(ssh[1]);
+    if (validated === null || ssh[1] !== validated.hostname) return null;
+    return { ...validated, https: false };
   }
   const scp = /^[^@\s/:]+@([^@\s/:]+):$/u.exec(trimmed);
   if (scp?.[1] !== undefined) {
     const validated = parseValidatedHost(scp[1]);
-    return validated === null ? null : { ...validated, https: false };
+    if (validated === null || scp[1] !== validated.host) return null;
+    return { ...validated, https: false };
   }
   return null;
 }

@@ -1015,17 +1015,20 @@ export const make = Effect.gen(function* () {
       const canonicalHost = yield* canonicalHostOf([base.host, ...remoteHostsOf(remotes)]);
       const baseHost = canonicalHost(base.host);
       const remoteFor = (nameWithOwner: string) =>
-        parseFetchRemotes(remotes).find(
-          (remote) =>
-            canonicalHost(
-              gitHubApiHostForRemote(remote.url) ??
-                parseGitRemoteHost(remote.url)?.host ??
-                normalizeGitRemoteUrl(remote.url).split("/")[0] ??
-                "",
-            ) === baseHost &&
+        parseFetchRemotes(remotes).find((remote) => {
+          const recognizedHost = gitHubApiHostForRemote(remote.url);
+          const normalized = normalizeGitRemoteUrl(remote.url).split("/")[0] ?? "";
+          const parsedHost = parseGitRemoteHost(remote.url)?.host;
+          const matchesHost =
+            recognizedHost !== null
+              ? canonicalHost(recognizedHost) === baseHost
+              : normalized === baseHost || canonicalHost(parsedHost ?? normalized) === baseHost;
+          return (
+            matchesHost &&
             normalizeGitRemoteUrl(remote.url).split("/").slice(1).join("/") ===
-              nameWithOwner.toLowerCase(),
-        )?.name ?? null;
+              nameWithOwner.toLowerCase()
+          );
+        })?.name ?? null;
       const baseRemote = Effect.suspend(() => {
         const known = remoteFor(baseNameWithOwner);
         return known === null ? git.resolvePrimaryRemoteName(input.cwd) : Effect.succeed(known);

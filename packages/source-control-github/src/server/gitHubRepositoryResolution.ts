@@ -99,16 +99,16 @@ export function resolveGitHubRepository(input: {
   // Match gh's host-filtered priority: upstream, github, origin, then the first remote.
   const rank = (name: string) => ["upstream", "github", "origin"].indexOf(name.toLowerCase());
   const candidates = fetchRemotes
-    .filter(
-      (remote) =>
-        remote.host === host ||
-        (remote.host === null &&
-          canonicalize(
-            parseGitRemoteHost(remote.url)?.host ??
-              normalizeGitRemoteUrl(remote.url).split("/")[0] ??
-              "",
-          ) === host),
-    )
+    .filter((remote) => {
+      if (remote.host === host) return true;
+      if (remote.host !== null) return false;
+      const normalized = normalizeGitRemoteUrl(remote.url).split("/")[0] ?? "";
+      const parsed = parseGitRemoteHost(remote.url)?.host;
+      return (
+        normalized === host ||
+        (parsed !== undefined ? canonicalize(parsed) === host : canonicalize(normalized) === host)
+      );
+    })
     .toSorted((left, right) => {
       const l = rank(left.name);
       const r = rank(right.name);
