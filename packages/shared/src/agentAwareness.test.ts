@@ -6,7 +6,7 @@ import type {
   Project,
   ThreadId,
 } from "@t3tools/contracts";
-import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
+import { ProviderInstanceId, RunId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
@@ -31,6 +31,10 @@ describe("projectThreadAwarenessV2", () => {
         | "pendingRuntimeRequest"
         | "lineage"
         | "settledOverride"
+        | "settledAt"
+        | "latestRunId"
+        | "latestRunRequestedAt"
+        | "quietRun"
       >
     > = {},
   ) => ({
@@ -45,6 +49,9 @@ describe("projectThreadAwarenessV2", () => {
     status: "running" as const,
     pendingRuntimeRequest: null,
     settledOverride: null,
+    settledAt: null,
+    latestRunId: null,
+    latestRunRequestedAt: null,
     updatedAt,
     ...overrides,
   });
@@ -182,6 +189,43 @@ describe("projectThreadAwarenessV2", () => {
       }),
     ).toBeNull();
   });
+
+  it.each(["completed", "failed"] as const)(
+    "alerts on a scheduled check that finished %s on a thread settled before it started",
+    (status) => {
+      const settledAt = DateTime.makeUnsafe("2026-12-04T04:00:00.000Z");
+      const thread = (latestRunRequestedAt: DateTime.Utc) =>
+        v2Thread({ status, settledOverride: "settled", settledAt, latestRunRequestedAt });
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: thread(DateTime.add(settledAt, { minutes: 15 })),
+        }),
+      ).toMatchObject({ phase: status });
+      // Work that was already done when the thread settled stays dismissed.
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: thread(DateTime.subtract(settledAt, { minutes: 15 })),
+        }),
+      ).toBeNull();
+      // So does a check already recorded as having nothing new.
+      const checkId = RunId.make("run-quiet-check");
+      expect(
+        projectThreadAwarenessV2({
+          environmentId: "env-1" as EnvironmentId,
+          project,
+          thread: {
+            ...thread(DateTime.add(settledAt, { minutes: 15 })),
+            latestRunId: checkId,
+            quietRun: { runId: checkId, shownRun: null },
+          },
+        }),
+      ).toBeNull();
+    },
+  );
 
   it.each(["starting", "running", "waiting"] as const)(
     "keeps settled %s work visible",

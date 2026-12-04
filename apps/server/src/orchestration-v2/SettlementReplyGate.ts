@@ -175,12 +175,13 @@ export const make = Effect.gen(function* () {
     // Every run of a schedule bound to a thread with a long-merged pull request would otherwise
     // settle the thread seconds after reopening it, hiding each report. Triage decides each run
     // once and shares the verdict with the completion alert, so this asks no extra model call.
+    // A report the model could not judge stays, like news.
     if (
       input.notificationTriage &&
       run !== undefined &&
       subject?.requestOrigin === "scheduled" &&
       input.pullRequest.finishedAtMs < DateTime.toEpochMillis(run.requestedAt) &&
-      (yield* triage.shouldNotify({ threadId: input.thread.id, runId }))
+      !(yield* triage.judge({ threadId: input.thread.id, runId })).quiet
     ) {
       return yield* logHold("scheduled_news");
     }

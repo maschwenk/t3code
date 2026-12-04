@@ -997,11 +997,12 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
         ),
     }),
     Layer.mock(CompletionNotificationTriage.CompletionNotificationTriage)({
-      shouldNotify: (input) =>
+      judge: (input) =>
         Ref.update(triagedRuns, (runs) => [...runs, input.runId]).pipe(
           Effect.andThen(
             options.shouldNotify?.(input) ?? Effect.die(new Error("Unexpected completion triage")),
           ),
+          Effect.map((notify) => ({ notify, quiet: !notify })),
         ),
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({

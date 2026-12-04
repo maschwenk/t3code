@@ -20,14 +20,35 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 // Runs end at human pace, so this covers every completion clients can still be alerting on.
 const REMEMBERED_VERDICTS = 500;
 
+/** What triage decided about a completed run. */
+export interface CompletionVerdict {
+  /** The run deserves an alert. */
+  readonly notify: boolean;
+  /** The run had nothing new, so it leaves the thread as it was: no Done, no reopening. */
+  readonly quiet: boolean;
+}
+
+const ALERT: CompletionVerdict = { notify: true, quiet: false };
+const QUIET: CompletionVerdict = { notify: false, quiet: true };
+// A scheduled check the model could not judge: nobody is waiting on it, so it does not buzz, but
+// it is not hidden either, in case it had news.
+const UNJUDGED_SCHEDULED: CompletionVerdict = { notify: false, quiet: false };
+
+// The model runs in a CLI process that can take over 30 s to start when several schedules finish
+// together. A late verdict still beats a wrong alert.
+const TRIAGE_TIMEOUT = "90 seconds";
+
 export class CompletionNotificationTriage extends Context.Service<
   CompletionNotificationTriage,
   {
     /**
      * Whether a completed run deserves an alert. Each run is decided once and
-     * shared by every caller. Anything that goes wrong alerts.
+     * shared by every caller. Anything that goes wrong alerts, except a scheduled
+     * check the model could not judge.
      */
     readonly shouldNotify: (input: CompletionNotificationTriageInput) => Effect.Effect<boolean>;
+    /** The whole verdict behind `shouldNotify`, decided once per run like it. */
+    readonly judge: (input: CompletionNotificationTriageInput) => Effect.Effect<CompletionVerdict>;
     /**
      * The verdict without waiting: always alert while triage is off, and none
      * until `shouldNotify` has decided the run.
@@ -86,6 +107,8 @@ export function completionTriageSubject(
   readonly request: string;
   readonly reply: string;
   readonly earlierReplies: ReadonlyArray<string>;
+  /** A schedule sent the request. */
+  readonly scheduled: boolean;
 } | null {
   if (run?.status !== "completed") return null;
   const request = messages.find((message) => message.id === run.userMessageId);
@@ -94,7 +117,12 @@ export function completionTriageSubject(
   const reply = lastFinishedReply(messages, run.id);
   if (reply === undefined) return null;
   const earlierReplies = earlierRunIds.flatMap((runId) => lastFinishedReply(messages, runId) ?? []);
-  return { request: request.text, reply, earlierReplies };
+  return {
+    request: request.text,
+    reply,
+    earlierReplies,
+    scheduled: request.scheduledTaskId !== undefined,
+  };
 }
 
 const make = Effect.gen(function* () {
@@ -105,35 +133,51 @@ const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   const verdicts = new Map<
     RunId,
-    { readonly decided: Deferred.Deferred<boolean>; notify: boolean | undefined }
+    {
+      readonly decided: Deferred.Deferred<CompletionVerdict>;
+      verdict: CompletionVerdict | undefined;
+    }
   >();
 
   const decide = Effect.fn("CompletionNotificationTriage.decide")(
     function* (input: CompletionNotificationTriageInput) {
       const settings = yield* serverSettings.getSettings;
-      if (!settings.notificationTriage) return true;
+      if (!settings.notificationTriage) return ALERT;
       const { thread, runs } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
       // The run's own agent said it had nothing new.
-      if (thread.quietRun?.runId === input.runId) return false;
+      if (thread.quietRun?.runId === input.runId) return QUIET;
       const run = runs.find((candidate) => candidate.id === input.runId);
       const earlierRunIds = earlierTriageRunIds(run, runs);
       const { messages } = yield* threads.getThreadRecords(input.threadId, ["messages"], {
         messageRunIds: [input.runId, ...earlierRunIds],
       });
       const subject = completionTriageSubject(run, messages, earlierRunIds);
-      if (subject === null) return true;
+      if (subject === null) return ALERT;
       const project = yield* projects.get(thread.projectId);
-      if (Option.isNone(project)) return true;
-      const { notify } = yield* textGeneration
+      if (Option.isNone(project)) return ALERT;
+      const { scheduled, ...prompt } = subject;
+      return yield* textGeneration
         .triageCompletion({
           cwd: thread.worktreePath ?? project.value.workspaceRoot,
-          ...subject,
+          ...prompt,
           modelSelection: resolveProjectSettings(settings, thread.projectId).settings
             .textGenerationModelSelection,
         })
-        .pipe(Effect.timeout("30 seconds"));
-      yield* Effect.logInfo("completion notification triaged", { ...input, notify });
-      return notify;
+        .pipe(
+          Effect.timeout(TRIAGE_TIMEOUT),
+          Effect.tap(({ notify }) =>
+            Effect.logInfo("completion notification triaged", { ...input, notify }),
+          ),
+          Effect.map(({ notify }) => (notify ? ALERT : QUIET)),
+          Effect.catchCauseIf(
+            (cause) => scheduled && !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning(
+                "completion notification triage failed; scheduled run stays silent",
+                { ...input, cause },
+              ).pipe(Effect.as(UNJUDGED_SCHEDULED)),
+          ),
+        );
     },
     (effect, input) =>
       effect.pipe(
@@ -143,18 +187,18 @@ const make = Effect.gen(function* () {
             : Effect.logWarning("completion notification triage failed; alerting", {
                 ...input,
                 cause,
-              }).pipe(Effect.as(true)),
+              }).pipe(Effect.as(ALERT)),
         ),
       ),
   );
 
-  const shouldNotify: CompletionNotificationTriage["Service"]["shouldNotify"] = (input) =>
+  const judge: CompletionNotificationTriage["Service"]["judge"] = (input) =>
     Effect.suspend(() => {
       const existing = verdicts.get(input.runId);
       if (existing !== undefined) return Deferred.await(existing.decided);
       const entry = {
-        decided: Deferred.makeUnsafe<boolean>(),
-        notify: undefined as boolean | undefined,
+        decided: Deferred.makeUnsafe<CompletionVerdict>(),
+        verdict: undefined as CompletionVerdict | undefined,
       };
       verdicts.set(input.runId, entry);
       if (verdicts.size > REMEMBERED_VERDICTS) {
@@ -164,28 +208,31 @@ const make = Effect.gen(function* () {
       // Forked into the service scope so a caller that stops waiting, such as
       // a dropped RPC, does not abandon the verdict other callers share.
       return decide(input).pipe(
-        Effect.tap((notify) =>
+        Effect.tap((verdict) =>
           Effect.sync(() => {
-            entry.notify = notify;
+            entry.verdict = verdict;
           }),
         ),
-        Effect.flatMap((notify) => Deferred.succeed(entry.decided, notify)),
+        Effect.flatMap((verdict) => Deferred.succeed(entry.decided, verdict)),
         Effect.forkIn(scope),
         Effect.andThen(Deferred.await(entry.decided)),
       );
     });
 
+  const shouldNotify: CompletionNotificationTriage["Service"]["shouldNotify"] = (input) =>
+    judge(input).pipe(Effect.map((verdict) => verdict.notify));
+
   const peek: CompletionNotificationTriage["Service"]["peek"] = (input) =>
     serverSettings.getSettings.pipe(
       Effect.map((settings) =>
         settings.notificationTriage
-          ? Option.fromUndefinedOr(verdicts.get(input.runId)?.notify)
+          ? Option.fromUndefinedOr(verdicts.get(input.runId)?.verdict?.notify)
           : Option.some(true),
       ),
       Effect.orElseSucceed(() => Option.some(true)),
     );
 
-  return CompletionNotificationTriage.of({ shouldNotify, peek });
+  return CompletionNotificationTriage.of({ shouldNotify, judge, peek });
 });
 
 export const layer = Layer.effect(CompletionNotificationTriage, make);

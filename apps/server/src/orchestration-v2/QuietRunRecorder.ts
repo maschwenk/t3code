@@ -1,11 +1,12 @@
 import {
   CommandId,
   isDelegatedAppThread,
-  isThreadMuted,
+  type OrchestrationV2DomainEvent,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Stream from "effect/Stream";
@@ -16,10 +17,36 @@ import * as CompletionNotificationTriage from "./CompletionNotificationTriage.ts
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
+/** How a run that may change its thread's state ended, or that it stopped to ask the user. */
+type RunOutcome = "completed" | "failed" | "asked";
+
 /**
- * When notification triage finds that a completed run has nothing worth an alert, records it on
- * the thread, so clients keep a monitor that keeps checking in from reading as Done or moving up.
- * It shares the verdict that already decides the alert, so it asks the model nothing new.
+ * The run outcome an event reports, if it is one this worker acts on. `key` names it once: a run
+ * can ask more than once, and each request is checked.
+ */
+export function runOutcomeOf(event: OrchestrationV2DomainEvent): {
+  readonly runId: RunId;
+  readonly outcome: RunOutcome;
+  readonly key: string;
+} | null {
+  if (event.type === "run.updated") {
+    const { status, id } = event.payload;
+    return status === "completed" || status === "failed"
+      ? { runId: id, outcome: status, key: `${id}:${status}` }
+      : null;
+  }
+  // Questions and approvals are runtime requests; cards that wait on the user are turn items.
+  const asks =
+    (event.type === "runtime-request.updated" && event.payload.status === "pending") ||
+    (event.type === "turn-item.updated" && event.payload.status === "waiting");
+  if (!asks || event.runId === undefined) return null;
+  return { runId: event.runId, outcome: "asked", key: `${event.runId}:asked:${event.payload.id}` };
+}
+
+/**
+ * Records a run with nothing new so a monitor's check-ins neither show Done nor move the thread,
+ * and brings back a settled thread once its scheduled check has news, fails, or asks the user.
+ * It reuses the alert's verdict, so it asks the model nothing new.
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -27,21 +54,48 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const triage = yield* CompletionNotificationTriage.CompletionNotificationTriage;
 
-  const recordIfQuiet = Effect.fn("QuietRunRecorder.recordIfQuiet")(
-    function* (threadId: ThreadId, runId: RunId) {
+  const afterRun = Effect.fn("QuietRunRecorder.afterRun")(
+    function* (threadId: ThreadId, runId: RunId, outcome: RunOutcome) {
       const settings = yield* serverSettings.getSettings;
-      if (!settings.notificationTriage) return;
       const thread = yield* projections.getThread(threadId);
-      // Delegated threads alert through their parent, and a muted thread shows no Done to keep
-      // quiet, so neither is worth a model call.
-      if (thread.deletedAt !== null || isDelegatedAppThread(thread) || isThreadMuted(thread.tags)) {
-        return;
+      if (thread.deletedAt !== null) return;
+      const settled = thread.settledOverride === "settled";
+      if (outcome === "asked") {
+        // Not every waiting item waits on the user; the shell's pending request is the one that
+        // does, and a card left from before the thread settled is not this check asking.
+        const request = settled
+          ? (yield* projections.getThreadShell(threadId))?.pendingRuntimeRequest
+          : null;
+        if (
+          request == null ||
+          thread.settledAt === null ||
+          DateTime.toEpochMillis(request.createdAt) <= DateTime.toEpochMillis(thread.settledAt)
+        ) {
+          return;
+        }
       }
-      if (yield* triage.shouldNotify({ threadId, runId })) return;
+      // Delegated threads alert through their parent, so they are not worth a model call. Their
+      // own agent can still mark a run quiet.
+      const judged =
+        outcome === "completed" && settings.notificationTriage && !isDelegatedAppThread(thread);
+      const quiet =
+        outcome === "completed" &&
+        (thread.quietRun?.runId === runId ||
+          (judged && (yield* triage.judge({ threadId, runId })).quiet));
+      if (quiet && judged) {
+        yield* orchestrator.dispatch({
+          type: "thread.quiet-run.record",
+          // One per run, so a repeat verdict replays the receipt instead of recording again.
+          commandId: CommandId.make(`server:quiet-run:${runId}`),
+          threadId,
+          runId,
+        });
+      }
+      if (quiet || !settled) return;
       yield* orchestrator.dispatch({
-        type: "thread.quiet-run.record",
-        // One per run, so a repeat verdict replays the receipt instead of recording again.
-        commandId: CommandId.make(`server:quiet-run:${runId}`),
+        type: "thread.scheduled-run.reopen",
+        // One per run: once the thread is back, the run has nothing more to say about it.
+        commandId: CommandId.make(`server:scheduled-run-reopen:${runId}`),
         threadId,
         runId,
       });
@@ -51,30 +105,71 @@ export const make = Effect.gen(function* () {
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
-            : Effect.logWarning("recording a quiet run failed", { threadId, runId, cause }),
+            : Effect.logWarning("updating a thread after its run failed", {
+                threadId,
+                runId,
+                cause,
+              }),
         ),
       ),
   );
 
-  const start = Effect.fn("QuietRunRecorder.start")(function* () {
-    // Keyed by thread: a newer completed run replaces a verdict still being waited on.
-    const pending = yield* FiberMap.make<ThreadId>();
-    // Runs report completion more than once; each is judged once.
-    const judgedRuns = new Map<ThreadId, RunId>();
-    yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
-        if (event.type !== "run.updated" || event.payload.status !== "completed") {
+  /**
+   * Finishes checks whose verdict a restart cut short: a settled thread whose latest run, sent
+   * after it settled, ended without being recorded quiet.
+   */
+  const reconcile = Effect.fn("QuietRunRecorder.reconcile")(function* () {
+    const { threads } = yield* orchestrator.getShellSnapshot({ location: "active" });
+    yield* Effect.forEach(
+      threads,
+      (thread) => {
+        const runId = thread.latestRunId;
+        if (
+          thread.settledOverride !== "settled" ||
+          runId == null ||
+          thread.quietRun?.runId === runId ||
+          thread.settledAt == null ||
+          thread.latestRunRequestedAt == null ||
+          DateTime.toEpochMillis(thread.latestRunRequestedAt) <=
+            DateTime.toEpochMillis(thread.settledAt)
+        ) {
           return Effect.void;
         }
-        if (judgedRuns.get(event.threadId) === event.payload.id) return Effect.void;
-        judgedRuns.set(event.threadId, event.payload.id);
+        if (thread.pendingRuntimeRequest != null) return afterRun(thread.id, runId, "asked");
+        return thread.status === "completed" || thread.status === "failed"
+          ? afterRun(thread.id, runId, thread.status)
+          : Effect.void;
+      },
+      { concurrency: 4, discard: true },
+    );
+  });
+
+  const start = Effect.fn("QuietRunRecorder.start")(function* () {
+    // Keyed by outcome: a news run still waiting on its verdict must reopen its thread even after
+    // a newer run finishes.
+    const pending = yield* FiberMap.make<string>();
+    // Runs report the same outcome more than once; each is handled once.
+    const handled = new Map<ThreadId, string>();
+    yield* forkParked(
+      Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+        const ended = runOutcomeOf(event);
+        if (ended === null || handled.get(event.threadId) === ended.key) return Effect.void;
+        handled.set(event.threadId, ended.key);
         return FiberMap.run(
           pending,
-          event.threadId,
-          recordIfQuiet(event.threadId, event.payload.id),
+          ended.key,
+          afterRun(event.threadId, ended.runId, ended.outcome),
+          { onlyIfMissing: true },
         );
       }),
     );
+    yield* forkParked(
+      reconcile().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("finishing checks cut short by a restart failed", { cause }),
+        ),
+      ),
+    );
   });
-  return { start };
+  return { start, afterRun, reconcile };
 });

@@ -248,6 +248,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "latestRunStartedAt"
   | "latestRunCompletedAt"
   | "latestUserMessageAt"
+  | "quietRun"
   | "status"
   | "activityRunStartedAt"
   | "activityRunStatus"
@@ -10106,6 +10107,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : { delegatedFrom: state.thread.delegatedFrom }),
               modelSelection: state.thread.modelSelection,
               settledOverride: state.thread.settledOverride,
+              settledAt: state.thread.settledAt,
+              latestRunRequestedAt: state.latestRunRequestedAt,
+              quietRun: state.thread.quietRun ?? null,
               updatedAt: state.updatedAt,
               status: state.latestRunStatus,
               activityRunStatus: state.activityRunStatus,
