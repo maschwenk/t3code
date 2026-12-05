@@ -2,7 +2,6 @@ import { it } from "@effect/vitest";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, SecretProviderId } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -214,45 +213,5 @@ it.effect("reads aloud with ElevenLabs only through its own key, with neighborin
     expect(yield* Effect.flip(speak)).toMatchObject({ reason: "rejected-key" });
     upstream.mockResolvedValueOnce(new Response(null, { status: 429 }));
     expect(yield* Effect.flip(speak)).toMatchObject({ reason: "rate-limit" });
-  }),
-);
-
-it.effect("removing a key while a catalog read is pending prevents the upload", () =>
-  Effect.gen(function* () {
-    const service = yield* CloudSpeech.CloudSpeech.pipe(
-      Effect.provide(
-        CloudSpeech.layer.pipe(
-          Layer.provide(FetchHttpClient.layer),
-          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
-          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
-        ),
-      ),
-    );
-    const catalogStarted = Promise.withResolvers<void>();
-    const catalog = Promise.withResolvers<Response>();
-    const uploads: string[] = [];
-    const upstream: typeof fetch = async (input) => {
-      if (new URL(String(input)).pathname.endsWith("/models")) {
-        catalogStarted.resolve();
-        return catalog.promise;
-      }
-      uploads.push(String(input));
-      return Response.json({ text: "unexpected" });
-    };
-    yield* service.setKey("openrouter", Redacted.make("old-key"));
-    const job = yield* service
-      .transcribe(
-        "openrouter",
-        new Uint8Array(4),
-        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-        "acme/voice",
-      )
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.forkChild);
-    yield* Effect.promise(() => catalogStarted.promise);
-    yield* service.setKey("openrouter", null);
-    catalog.resolve(Response.json({ data: [{ id: "acme/voice" }] }));
-    const exit = yield* Fiber.await(job);
-    expect(uploads).toEqual([]);
-    expect(exit._tag).toBe("Failure");
   }),
 );

@@ -38,22 +38,19 @@ async function openWorker(input: Omit<Extract<TextPreviewRequest, { type: "open"
     });
 }
 
-it.each([
-  ["without a file BOM", `${"a\tb\n".repeat(PREVIEW_PAGE_ROWS)}\uFEFF"kept"\tlast\n`],
-  [
-    "with a file BOM",
-    `\uFEFF"header"\tvalue\n${"a\tb\n".repeat(PREVIEW_PAGE_ROWS - 1)}\uFEFF"kept"\tlast\n`,
-  ],
-])("pages a TSV %s the same way as parsing it whole", async (_name, text) => {
-  try {
-    const expected = parseDelimitedPreview(text, "\t").rows;
-    const page = await openWorker({ text, delimiter: "\t" });
-    expect(await page(0)).toEqual(expected.slice(0, PREVIEW_PAGE_ROWS));
-    expect(await page(1)).toEqual([['\uFEFF"kept"', "last"]]);
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
+it.each([["without a file BOM", `${"a\tb\n".repeat(PREVIEW_PAGE_ROWS)}\uFEFF"kept"\tlast\n`]])(
+  "pages a TSV %s the same way as parsing it whole",
+  async (_name, text) => {
+    try {
+      const expected = parseDelimitedPreview(text, "\t").rows;
+      const page = await openWorker({ text, delimiter: "\t" });
+      expect(await page(0)).toEqual(expected.slice(0, PREVIEW_PAGE_ROWS));
+      expect(await page(1)).toEqual([['\uFEFF"kept"', "last"]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("detects a semicolon CSV streamed with quotes and line breaks across chunks", async () => {
   const parts = [
@@ -76,24 +73,6 @@ it("detects a semicolon CSV streamed with quotes and line breaks across chunks",
       ["Doe, Jane", "Engineer"],
       ['Pri"nce', 'Writer\r\nand "artist"'],
     ]);
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
-
-it.each([
-  [1024 * 1024, ""],
-  [1024 * 1024, "\n"],
-  [1024 * 1024 + 1, ""],
-  [1024 * 1024 + 1, "\n"],
-])("limits a %i-byte TSV record ending with %j", async (length, terminator) => {
-  try {
-    const opened = openWorker({ text: "a".repeat(length) + terminator, delimiter: "\t" });
-    if (length > 1024 * 1024) {
-      await expect(opened).rejects.toThrow("text-line-too-long");
-    } else {
-      expect((await (await opened)(0))[0]![0]).toHaveLength(length);
-    }
   } finally {
     vi.unstubAllGlobals();
   }

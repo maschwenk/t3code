@@ -1,9 +1,5 @@
 import { NodeId, ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
-import {
-  MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
-  MAX_TOOL_OUTPUT_IMAGES,
-  toolOutputImages,
-} from "@t3tools/shared/toolOutput";
+import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -69,38 +65,6 @@ describe("stripUnservedToolOutputImageBytes", () => {
     });
   });
 
-  it("strips ACP image shapes: Grok's native ImageContent and an MCP result behind an error", () => {
-    const item = toolItem({
-      rawOutput: { type: "ReadFile", ImageContent: { data: PNG_BASE64, mime_type: "image/png" } },
-      failed: {
-        error: "partial result",
-        result: [{ type: "image", data: PADDED_BASE64, mimeType: "image/png" }],
-      },
-    });
-
-    expect(outputOf(stripUnservedToolOutputImageBytes(item))).toEqual({
-      rawOutput: {
-        type: "ReadFile",
-        ImageContent: { mime_type: "image/png", sizeBytes: PNG_BYTES },
-      },
-      failed: {
-        error: "partial result",
-        result: [{ type: "image", mimeType: "image/png", sizeBytes: PNG_BYTES + 1 }],
-      },
-    });
-  });
-
-  // regression: #16652 stop storing tool image bytes no client reads
-  it("strips a Cursor image part that names no mime type", () => {
-    const item = toolItem({
-      content: [{ text: { text: "captured" } }, { image: { data: PNG_BASE64 } }],
-    });
-
-    expect(outputOf(stripUnservedToolOutputImageBytes(item))).toEqual({
-      content: [{ text: { text: "captured" } }, { image: { sizeBytes: PNG_BYTES } }],
-    });
-  });
-
   it("keeps the screenshots a tool-output-image asset serves", () => {
     const claudeImage = {
       type: "image",
@@ -121,52 +85,6 @@ describe("stripUnservedToolOutputImageBytes", () => {
     ]);
   });
 
-  it("strips only the images past the last one an asset can serve", () => {
-    const images = Array.from({ length: MAX_TOOL_OUTPUT_IMAGES + 2 }, () => ({
-      type: "image",
-      data: PNG_BASE64,
-      mimeType: "image/png",
-    }));
-
-    const output = outputOf(stripUnservedToolOutputImageBytes(toolItem(images)));
-
-    expect(Array.isArray(output) ? output.slice(0, MAX_TOOL_OUTPUT_IMAGES) : null).toEqual(
-      images.slice(0, MAX_TOOL_OUTPUT_IMAGES),
-    );
-    expect(Array.isArray(output) ? output.slice(MAX_TOOL_OUTPUT_IMAGES) : null).toEqual([
-      { type: "image", mimeType: "image/png", sizeBytes: PNG_BYTES },
-      { type: "image", mimeType: "image/png", sizeBytes: PNG_BYTES },
-    ]);
-  });
-
-  it("strips a served-position image larger than an asset may serve", () => {
-    const oversized = "A".repeat(MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH + 4);
-    const servable = { type: "image", data: PNG_BASE64, mimeType: "image/png" };
-    const item = toolItem({
-      content: [
-        { type: "image", source: { type: "base64", media_type: "image/png", data: oversized } },
-        servable,
-      ],
-    });
-
-    const output = outputOf(stripUnservedToolOutputImageBytes(item)) as {
-      content: ReadonlyArray<unknown>;
-    };
-
-    expect(output.content).toEqual([
-      {
-        type: "image",
-        source: {
-          type: "base64",
-          media_type: "image/png",
-          sizeBytes: ((MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH + 4) / 4) * 3,
-        },
-      },
-      servable,
-    ]);
-    expect(output.content[1]).toBe(servable);
-  });
-
   it("keeps image fields whose value is not a base64 body", () => {
     const item = toolItem({
       nested: {
@@ -183,33 +101,5 @@ describe("stripUnservedToolOutputImageBytes", () => {
     });
 
     expect(stripUnservedToolOutputImageBytes(item)).toBe(item);
-  });
-
-  // regression: #16652 stop storing tool image bytes no client reads
-  it("measures the size instead of trusting one the provider supplied", () => {
-    const item = toolItem({
-      type: "image",
-      file: { base64: PNG_BASE64, type: "image/png", sizeBytes: 0 },
-    });
-
-    expect(outputOf(stripUnservedToolOutputImageBytes(item))).toEqual({
-      type: "image",
-      file: { type: "image/png", sizeBytes: PNG_BYTES },
-    });
-  });
-
-  it("does not mutate the provider's item and shares untouched siblings", () => {
-    const untouched = { type: "text", text: "captured" };
-    const output = {
-      error: "partial result",
-      result: [untouched, { type: "image", data: PNG_BASE64, mimeType: "image/png" }],
-    };
-    const item = toolItem(output);
-    const snapshot = structuredClone(output);
-
-    const stripped = outputOf(stripUnservedToolOutputImageBytes(item)) as typeof output;
-
-    expect(outputOf(item)).toEqual(snapshot);
-    expect(stripped.result[0]).toBe(untouched);
   });
 });

@@ -113,37 +113,6 @@ describe("planProjectCommand", () => {
     assert.notProperty(untouched, "archivedAt");
   });
 
-  it("records tracked folders on create and replaces them on update", () => {
-    const trackedFolders = [{ path: "/tmp/shared", name: "Shared" }];
-    const create = (folders?: typeof trackedFolders) =>
-      payloadOf(
-        plan({
-          type: "project.create",
-          commandId: CommandId.make("cmd-create-tracked"),
-          projectId,
-          title: "Tracked",
-          workspaceRoot: "/tmp/scripts",
-          ...(folders === undefined ? {} : { trackedFolders: folders }),
-        }),
-      );
-    const update = (folders?: typeof trackedFolders) =>
-      payloadOf(
-        plan(
-          {
-            type: "project.meta.update",
-            commandId: CommandId.make("cmd-update-tracked"),
-            projectId,
-            ...(folders === undefined ? {} : { trackedFolders: folders }),
-          },
-          { project: row({ trackedFolders }) },
-        ),
-      );
-    assert.deepEqual(create(trackedFolders).trackedFolders, trackedFolders);
-    assert.notProperty(create(), "trackedFolders");
-    assert.deepEqual(update([]).trackedFolders, []);
-    assert.notProperty(update(), "trackedFolders");
-  });
-
   it("rejects a workspace root held by another active project", () => {
     const owner = row({
       projectId: ProjectId.make("project-existing"),

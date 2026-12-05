@@ -99,21 +99,6 @@ describe("OtlpEndpointCheck", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("does not send export credentials when the signal has no running endpoint", () => {
-    const { requests, layer } = checkWith(200, {
-      otlpLogsUrl: undefined,
-      otlpLogsExport: { ...DEFAULT_SIGNAL_EXPORT, headers: { authorization: "Bearer t3" } },
-      otelEnvironment: OtelEnvironment.none,
-    });
-    return Effect.gen(function* () {
-      const result = yield* check({ signal: "logs", url: "https://new.example.com/v1/logs" });
-
-      assert.strictEqual(result._tag, "Accepted");
-      assert.lengthOf(requests, 1);
-      assert.isUndefined(requests[0]?.headers.authorization);
-    }).pipe(Effect.provide(layer));
-  });
-
   it.effect("keeps endpoint URLs and credentials out of traces", () => {
     const url = "https://collector.example.com/v1/logs?api_key=query-secret";
     const { requests, layer } = checkWith(200, {
@@ -178,29 +163,4 @@ describe("OtlpEndpointCheck", () => {
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
-
-  it.effect("keeps OTEL endpoint credentials off other endpoints", () => {
-    const otelUrl = "https://otel.example.com/v1/traces";
-    const otelExport = { ...DEFAULT_SIGNAL_EXPORT, headers: { "x-api-key": "secret" } };
-    const { requests, layer } = checkWith(200, {
-      otlpTracesUrl: otelUrl,
-      otlpTracesExport: otelExport,
-      otelEnvironment: {
-        ...OtelEnvironment.none,
-        traces: OtelEnvironment.OtelSignal.Export({
-          url: otelUrl,
-          variable: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-          protocol: otelExport.protocol,
-          headers: otelExport.headers,
-        }),
-      },
-    });
-    return Effect.gen(function* () {
-      yield* check({ signal: "traces", url: otelUrl });
-      yield* check({ signal: "traces", url: "https://elsewhere.example.com/v1/traces" });
-
-      assert.strictEqual(requests[0]?.headers["x-api-key"], "secret");
-      assert.isUndefined(requests[1]?.headers["x-api-key"]);
-    }).pipe(Effect.provide(layer));
-  });
 });

@@ -218,7 +218,7 @@ function pullRequestListPosition(link: ThreadPullRequestLink): string {
   );
 }
 
-export function listThreadPullRequests(
+function listThreadPullRequests(
   thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
   cursor?: string,
   states?: ReadonlyArray<PullRequestState>,

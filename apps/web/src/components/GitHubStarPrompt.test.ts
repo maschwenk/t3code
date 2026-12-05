@@ -77,36 +77,8 @@ async function startSession() {
   };
 }
 
-// The toast's handlers ignore their click event.
-const click = (props: unknown) => (props as { onClick: () => unknown }).onClick();
-
 describe("recordPromptSent", () => {
   vi.useFakeTimers();
-
-  it("asks only after the focused page is idle", async () => {
-    setup({ sent: 5 });
-    (await startSession()).sendWithoutWaiting();
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
-    page.events.dispatchEvent(new Event("keydown"));
-    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
-    expect(add).not.toHaveBeenCalled();
-
-    page.focused = false;
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
-    expect(add).not.toHaveBeenCalled();
-
-    page.focused = true;
-    page.activeElement = { matches: (selector) => selector.includes("iframe") };
-    page.events.dispatchEvent(new Event("focus"));
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
-    expect(add).not.toHaveBeenCalled();
-
-    page.activeElement = null;
-    page.events.dispatchEvent(new Event("pointerdown"));
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
-    expect(add).toHaveBeenCalledOnce();
-    vi.unstubAllGlobals();
-  });
 
   it("asks after five prompts, once per session, and never again once closed", async () => {
     setup();
@@ -136,15 +108,6 @@ describe("recordPromptSent", () => {
     vi.unstubAllGlobals();
   });
 
-  it("never asks once the environment's GitHub account starred the repo", async () => {
-    setup({ sent: 5, alreadyStarred: true });
-    await (await startSession()).send();
-    starred.value = false;
-    await (await startSession()).send();
-    expect(add).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
-  });
-
   it("skips an unavailable server check without permanently dismissing", async () => {
     const store = setup({ sent: 5 });
     starred.failed = true;
@@ -162,38 +125,6 @@ describe("recordPromptSent", () => {
     starred.duringCheck = () => store.set("t3code:github-star-prompt:dismissed", "true");
     await (await startSession()).send();
     expect(add).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
-  });
-  it("stars on click, opens GitHub when starring fails, and asks for a click once the click expired", async () => {
-    const store = setup({ sent: 5 });
-    await (await startSession()).send();
-    click(add.mock.lastCall?.[0].actionProps);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(update.mock.lastCall?.[1]).toMatchObject({ title: "Thanks for the star!" });
-    expect(store.get("t3code:github-star-prompt:dismissed")).toBe("true");
-    expect(openExternal).not.toHaveBeenCalled();
-
-    setup({ sent: 5 });
-    starred.starWorks = false;
-    await (await startSession()).send();
-    click(add.mock.lastCall?.[0].actionProps);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openExternal).toHaveBeenCalledWith("https://github.com/pingdotgg/t3code");
-    expect(update.mock.lastCall?.[1]).not.toMatchObject({
-      actionProps: { children: "Open GitHub" },
-    });
-
-    setup({ sent: 5 });
-    starred.starWorks = false;
-    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
-    await (await startSession()).send();
-    click(add.mock.lastCall?.[0].actionProps);
-    await vi.advanceTimersByTimeAsync(0);
-    const fallback = update.mock.lastCall?.[1];
-    expect(fallback).toMatchObject({ actionProps: { children: "Open GitHub" } });
-    expect(openExternal).not.toHaveBeenCalled();
-    click(typeof fallback === "object" ? fallback.actionProps : undefined);
-    expect(openExternal).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
   });
 });

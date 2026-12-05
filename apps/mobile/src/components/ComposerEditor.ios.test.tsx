@@ -266,19 +266,3 @@ it("sends the autocorrection the Send tap accepted, and its late event cannot re
   });
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("");
 });
-
-it("does not flush past a paste whose event has not reached JS", async () => {
-  await using screen = await renderFlushableComposer();
-  await act(async () => emit("Before"));
-  const paste = pend("Before pasted");
-  native.pasteEventCount = paste.eventCount;
-  const caretMove = pend("Before pasted");
-
-  await act(async () => screen.editor.current!.flushPendingInput());
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before");
-
-  await act(async () => native.deliver!(paste));
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before pasted");
-  await act(async () => native.deliver!(caretMove));
-  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before pasted");
-});

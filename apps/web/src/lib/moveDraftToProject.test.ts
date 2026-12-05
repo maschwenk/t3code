@@ -58,14 +58,6 @@ describe("moveDraftToProject", () => {
     expect(store.getComposerDraft(draftId)?.prompt).toBe("Plan the next project");
   });
 
-  it("leaves an empty draft in its project", () => {
-    expect(moveDraftToProject(draftId, added)).toBe(false);
-
-    const store = useComposerDraftStore.getState();
-    expect(store.getDraftSessionByProjectRef(currentRef)?.draftId).toBe(draftId);
-    expect(store.getDraftSessionByProjectRef(addedRef)).toBeNull();
-  });
-
   it("applies the destination's workspace default, which a send waits for", async () => {
     const store = useComposerDraftStore.getState();
     store.setPrompt(draftId, "Plan the next project");

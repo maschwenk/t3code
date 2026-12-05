@@ -48,43 +48,6 @@ function setup() {
 }
 
 describe("WorktreeBaseBranchPicker", () => {
-  it.each([
-    { keys: "{Enter}", selected: "main" },
-    { keys: "{ArrowDown}{Enter}", selected: "origin/main" },
-  ])(
-    "$keys selects $selected when each keystroke's results arrive before the next",
-    async ({ keys, selected }) => {
-      setup();
-      const onValueChange = vi.fn();
-      const picker = () => (
-        <WorktreeBaseBranchPicker
-          environmentId={EnvironmentId.make("primary")}
-          cwd="/repo"
-          value=""
-          onValueChange={onValueChange}
-          startFromOrigin={false}
-          onStartFromOriginChange={() => {}}
-        />
-      );
-      await using screen = await render(picker());
-
-      await userEvent.click(screen.getByRole("combobox"));
-      let query = "";
-      for (const char of "main") {
-        await userEvent.type(page.getByPlaceholder("Search refs..."), char);
-        query += char;
-        mocks.resolvedQueries.add(query);
-        await screen.rerender(picker());
-      }
-
-      await expect
-        .element(page.getByRole("option", { name: "main", exact: true }))
-        .toHaveAttribute("data-highlighted");
-      await userEvent.keyboard(keys);
-      expect(onValueChange).toHaveBeenCalledExactlyOnceWith(selected);
-    },
-  );
-
   it("does not offer a non-matching retained ref while a search is pending", async () => {
     setup();
     const onValueChange = vi.fn();

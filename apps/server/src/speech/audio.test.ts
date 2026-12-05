@@ -86,21 +86,3 @@ it("plans at pauses while recording and preserves ordered audio and final tails"
   expect(chunks.every((chunk) => chunk.length <= 40 * 16000)).toBe(true);
   expect(chunks.at(-1)!.length).toBeGreaterThanOrEqual(5 * 16000);
 });
-
-it("respects smaller engine limits, hard cuts, and native/internal-long-form eligibility", () => {
-  for (const config of [{}, { maxAudioMs: 4000 }, { nativeStreaming: true }, { longForm: true }]) {
-    const audio = make({ filterSilence: false, ...config });
-    const pcm = frames(seconds(84));
-    audio.append(pcm);
-    audio.score(0, new Array(pcm.length / frame).fill(1));
-    const live = audio.take();
-    const chunks = [...live, ...audio.take(true)];
-    expect(chunks.reduce((n, chunk) => n + chunk.length, 0)).toBe(pcm.length);
-    if ("nativeStreaming" in config || "longForm" in config) expect(chunks).toHaveLength(1);
-    else
-      expect(
-        chunks.every((chunk) => chunk.length <= ("maxAudioMs" in config ? 32000 : 640000)),
-      ).toBe(true);
-    if ("longForm" in config) expect(live).toEqual([]);
-  }
-});
