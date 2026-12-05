@@ -56,7 +56,7 @@ export function weekdayShortLabel(day: number, locale: string = getActiveLocale(
   );
 }
 
-export function scheduleLabel(
+function scheduleLabel(
   schedule: ScheduledTaskSchedule,
   timestampFormat: TimestampFormat,
   timeZone?: string,

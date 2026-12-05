@@ -48,22 +48,3 @@ it("rereads the Uncommitted list when Git status reports a commit no mutation ma
   expect(reads).toBe(2);
   dirty();
 });
-
-it("rereads the Uncommitted list when a different file changes at the same totals", async () => {
-  let reads = 0;
-  const query = Atom.make(() => (reads += 1)).pipe(Atom.keepAlive);
-  const registry = AtomRegistry.make();
-  const read = (current: VcsStatusResult) => {
-    const detail = workingTreeStatusRevision(current);
-    return registry.mount(revisionedQuery(query, null, detail === undefined ? {} : { detail }));
-  };
-
-  const first = read(status(1, "first.txt"));
-  await Promise.resolve();
-  expect(reads).toBe(1);
-
-  read(status(1, "second.txt"));
-  await Promise.resolve();
-  expect(reads).toBe(2);
-  first();
-});

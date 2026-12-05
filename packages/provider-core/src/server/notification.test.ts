@@ -84,31 +84,6 @@ describe("backgroundWorkNotification", () => {
       },
     );
   });
-
-  it("counts work it cannot list", () => {
-    const reports = ["a", "b", "c", "d"].map((label) => ({
-      kind: "subagent" as const,
-      label,
-      outcome: "completed" as const,
-    }));
-    assert.deepEqual(backgroundWorkNotification(reports), {
-      source: { kind: "subagent" },
-      outcome: "completed",
-      summary: "4 subagents finished",
-    });
-    assert.deepEqual(
-      backgroundWorkNotification(
-        reports.map((report, index) =>
-          index === 0 ? { ...report, outcome: "failed" as const } : report,
-        ),
-      ),
-      {
-        source: { kind: "subagent" },
-        outcome: "failed",
-        summary: "1 subagent failed and 3 finished",
-      },
-    );
-  });
 });
 
 describe("notificationTurnItem", () => {

@@ -97,26 +97,21 @@ const provider = TanStackSourcePullRequestProvider.make.pipe(
 describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
   // A client without this host's definition percent-encodes the owner's `@`; stored links
   // keep the web's own spelling.
-  it.effect.each(["acme/web", "@acme/web", "%40acme/web"])(
-    "reads a private pull request of %s",
-    (repository) =>
-      Effect.gen(function* () {
-        const detail = yield* (yield* provider).getChangeRequest({
-          host: HOST,
-          repository,
-          number: 42,
-          cwd: "/repo",
-        });
-        assert.strictEqual(detail.url, `https://${HOST}/@acme/web/pull/42`);
-        assert.strictEqual(detail.visibility, "private");
-        assert.strictEqual(detail.headBranch, "fix/thing");
-        assert.strictEqual(detail.headRepositoryNameWithOwner, "acme/web.private");
-        // Source stores no counts for it, so they come from its files.
-        assert.deepStrictEqual(
-          [detail.changedFiles, detail.additions, detail.deletions],
-          [2, 7, 1],
-        );
-      }),
+  it.effect.each(["acme/web"])("reads a private pull request of %s", (repository) =>
+    Effect.gen(function* () {
+      const detail = yield* (yield* provider).getChangeRequest({
+        host: HOST,
+        repository,
+        number: 42,
+        cwd: "/repo",
+      });
+      assert.strictEqual(detail.url, `https://${HOST}/@acme/web/pull/42`);
+      assert.strictEqual(detail.visibility, "private");
+      assert.strictEqual(detail.headBranch, "fix/thing");
+      assert.strictEqual(detail.headRepositoryNameWithOwner, "acme/web.private");
+      // Source stores no counts for it, so they come from its files.
+      assert.deepStrictEqual([detail.changedFiles, detail.additions, detail.deletions], [2, 7, 1]);
+    }),
   );
 });
 

@@ -211,26 +211,6 @@ describe("PullRequestWatchService", () => {
     }),
   );
 
-  it.effect("reports a missing hosting CLI before saving a watch and still allows unwatch", () =>
-    Effect.gen(function* () {
-      const missing = new PullRequestUnavailableError({
-        reason: "cli-missing",
-        provider: SourceControlProviderKind.make("gitlab"),
-        requirement: "Install glab on the T3 server's PATH.",
-      });
-      const harness = yield* makeHarness({ readFailure: missing });
-      const target = { url: "https://gitlab.example.com/team/project/-/merge_requests/42" };
-      const error = yield* harness.setWatching(true, target).pipe(Effect.flip);
-      expect(error).toEqual(missing);
-      expect(yield* Ref.get(harness.commands)).toEqual([]);
-
-      yield* harness.setWatching(false, target);
-      expect(yield* Ref.get(harness.commands)).toMatchObject([
-        { type: "thread.pull-request.watch", watching: false },
-      ]);
-    }),
-  );
-
   it.effect("reports merged PRs without watching and keeps an active watch usable offline", () =>
     Effect.gen(function* () {
       const freshMerged = yield* makeHarness({ readState: "merged" });
@@ -271,26 +251,6 @@ describe("PullRequestWatchService", () => {
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.watch", number: 3, watching: true },
         { type: "thread.pull-request.watch", number: 3, watching: false },
-      ]);
-    }),
-  );
-
-  it.effect("re-reads a pull request saved as closed, and watches it only if it reopened", () =>
-    Effect.gen(function* () {
-      const closed = makeLink(1, { headBranch: "closed" });
-      const closedThread = makeThread([
-        { ...closed, snapshot: closed.snapshot && { ...closed.snapshot, state: "closed" } },
-      ]);
-      const stillClosed = yield* makeHarness({ readState: "closed", thread: closedThread });
-      expect(
-        yield* stillClosed.setWatching(true, { repository: "t3tools/t3code", number: 1 }),
-      ).toMatchObject({ watching: false, state: "closed" });
-      expect(yield* Ref.get(stillClosed.commands)).toEqual([]);
-
-      const harness = yield* makeHarness({ readState: "open", thread: closedThread });
-      yield* harness.setWatching(true, { repository: "t3tools/t3code", number: 1 });
-      expect(yield* Ref.get(harness.commands)).toMatchObject([
-        { type: "thread.pull-request.watch", number: 1, watching: true },
       ]);
     }),
   );

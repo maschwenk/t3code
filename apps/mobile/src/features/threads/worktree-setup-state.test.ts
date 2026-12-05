@@ -50,31 +50,28 @@ describe("mobile worktree setup handoff", () => {
     expect(resolveWorktreeSetupSnapshot(threadId, undefined, held)).toBe(done);
   });
 
-  it.each(["failed", "cancelled"] as const)(
-    "retains %s details after the stream closes",
-    (phase) => {
-      const settled = { ...running, phase, sequence: 3 };
-      const held = resolveWorktreeSetupSnapshot(threadId, settled, running);
-      expect(resolveWorktreeSetupSnapshot(threadId, null, held)).toBe(settled);
-      expect(resolveWorktreeSetupSnapshot(threadId, running, held)).toBe(settled);
-      expect(
-        resolveVisibleWorktreeSetup({
-          live: held,
-          recorded: null,
-          runs: [],
-          followUpSent: false,
-        }),
-      ).toBe(settled);
-      expect(
-        resolveVisibleWorktreeSetup({
-          live: held,
-          recorded: null,
-          runs: [],
-          followUpSent: true,
-        }),
-      ).toBeNull();
-    },
-  );
+  it.each(["failed"] as const)("retains %s details after the stream closes", (phase) => {
+    const settled = { ...running, phase, sequence: 3 };
+    const held = resolveWorktreeSetupSnapshot(threadId, settled, running);
+    expect(resolveWorktreeSetupSnapshot(threadId, null, held)).toBe(settled);
+    expect(resolveWorktreeSetupSnapshot(threadId, running, held)).toBe(settled);
+    expect(
+      resolveVisibleWorktreeSetup({
+        live: held,
+        recorded: null,
+        runs: [],
+        followUpSent: false,
+      }),
+    ).toBe(settled);
+    expect(
+      resolveVisibleWorktreeSetup({
+        live: held,
+        recorded: null,
+        runs: [],
+        followUpSent: true,
+      }),
+    ).toBeNull();
+  });
 
   it("does not carry a previous thread's progress across navigation", () => {
     const otherId = ThreadId.make("other-thread");

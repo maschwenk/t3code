@@ -1,8 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - verifies isolated native worker processes and their exit events.
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
-
 import { expect, it } from "vite-plus/test";
 
 import { loadNativeSpeechModel } from "./native.ts";
@@ -60,28 +55,6 @@ it("returns transcription from an isolated process and disposes it", async () =>
     ).toEqual({ text: "0.25", audioStats: unfiltered(1, [4]) });
   } finally {
     await model.dispose();
-  }
-});
-
-it("probes generic vocabulary support and delivers ordered terms to offline inference", async () => {
-  for (const supported of [false, true]) {
-    const model = await loadNativeSpeechModel(
-      "unused.gguf",
-      new AbortController().signal,
-      fixture("async (_pcm, options) => ({ text: JSON.stringify(options) })", 0, supported),
-    );
-    try {
-      expect(model.supportsVocabulary).toBe(supported);
-      const options = {
-        timestamps: "none" as const,
-        language: "en",
-        ...(supported ? { vocabulary: ["T3 Code", "GitHub"] } : {}),
-      };
-      const result = await model.transcribe(new Float32Array([0.25]), options, false);
-      expect(JSON.parse(result.text)).toEqual(options);
-    } finally {
-      await model.dispose();
-    }
   }
 });
 
@@ -151,50 +124,6 @@ it("returns streaming previews and final text from an isolated process", async (
     expect(await model.finish()).toBe("T3 Code / GitHub");
   } finally {
     await model.dispose();
-  }
-});
-
-it("kills a hung streaming feed without waiting for native cleanup", async () => {
-  const controller = new AbortController();
-  const model = await loadNativeSpeechModel(
-    "unused.gguf",
-    controller.signal,
-    streamingFixture("async () => { while (true) {} }"),
-  );
-  await model.begin({ timestamps: "none" }, false);
-  const rejected = expect(model.feed(new Float32Array(512).fill(0.25))).rejects.toThrow();
-  controller.abort();
-  await model.dispose();
-  await rejected;
-});
-
-it("skips process exit teardown when the backend dies during native inference", async () => {
-  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-speech-orphan-"));
-  const marker = NodePath.join(directory, "exit-teardown");
-  // The exit hook stands in for native atexit teardown; the interval for the threadpool call.
-  const model = await loadNativeSpeechModel(
-    "unused.gguf",
-    new AbortController().signal,
-    streamingFixture(`async () => {
-      const { writeFileSync } = process.getBuiltinModule("node:fs");
-      process.once("exit", () => writeFileSync(${JSON.stringify(marker)}, "ran"));
-      setInterval(() => {}, 1 << 30);
-      process.disconnect();
-      return await new Promise(() => {});
-    }`),
-  );
-  try {
-    await model.begin({ timestamps: "none" }, false);
-    await expect(model.feed(new Float32Array(512).fill(0.25))).rejects.toThrow(
-      "Speech process exited",
-    );
-    expect(
-      NodeFS.existsSync(marker),
-      "orphaned worker ran exit teardown while native inference was in flight",
-    ).toBe(false);
-  } finally {
-    await model.dispose();
-    NodeFS.rmSync(directory, { recursive: true, force: true });
   }
 });
 

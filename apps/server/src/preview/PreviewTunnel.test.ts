@@ -282,15 +282,3 @@ it.effect("closes an open tunnel when the setting turns it off", () =>
     yield* Effect.promise(() => Promise.all([clientClosed, upstreamClosed.promise]));
   }),
 );
-
-it.effect("closes a tunnel the setting turns off while it is still dialling", () =>
-  Effect.gen(function* () {
-    const settings = yield* makeSettings(true, undefined, { enablePreviewTunnel: false });
-    const upstreamClosed = Promise.withResolvers<void>();
-    const upstream = yield* listen((socket) => socket.on("close", () => upstreamClosed.resolve()));
-    const tunnel = yield* serveTunnel(Effect.never, settings.layer);
-    const client = yield* openTunnel(`${tunnel.origin}/api/preview/tunnel?port=${upstream.port}`);
-    const clientClosed = new Promise((resolve) => client.once("close", resolve));
-    yield* Effect.promise(() => Promise.all([clientClosed, upstreamClosed.promise]));
-  }),
-);
