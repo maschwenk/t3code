@@ -1,6 +1,8 @@
+import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
+import { Profiler, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -74,14 +76,28 @@ vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
 import "~/index.css";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 
-import { act } from "../../../test/render";
+import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
+import { QueuedRunsControl } from "./QueuedRunsControl";
 
 function setup() {
   state.workflow = null;
   state.commandResult = undefined;
   state.commandCalls = 0;
 }
+
+const baseProps = {
+  environmentId: "environment:test" as never,
+  optimisticMessages: [],
+  threadId: "thread:test" as never,
+  editingRunId: null,
+  editBlockedReason: null,
+  onEditQueuedRun: () => undefined,
+  onCancelEdit: () => undefined,
+  timestampFormat: "locale",
+  onOpenThread: () => undefined,
+  onImageExpand: () => undefined,
+} satisfies ComponentProps<typeof QueuedRunsControl>;
 
 it("does not re-render while assistant text streams into the thread", async () => {
   setup();
@@ -125,6 +141,13 @@ it("does not re-render while assistant text streams into the thread", async () =
   stack.defer(() => registry.dispose());
   registry.set(state.threadState, thread("Hel"));
   let renders = 0;
+  await using _screen = await renderUi(
+    <RegistryContext.Provider value={registry}>
+      <Profiler id="queue" onRender={() => (renders += 1)}>
+        <QueuedRunsControl {...baseProps} />
+      </Profiler>
+    </RegistryContext.Provider>,
+  );
   await expect.element(page.getByText("Run the tests next", { exact: true })).toBeVisible();
   const settled = renders;
 

@@ -185,6 +185,9 @@ function visit(path: string): Disposable {
 describe("GuestPage", () => {
   it("shows the shared thread in the real timeline without opening an environment connection", async () => {
     using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
     using _stream = vi
       .spyOn(window, "EventSource")
       .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);

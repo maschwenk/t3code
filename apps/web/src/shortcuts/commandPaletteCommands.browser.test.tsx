@@ -1,5 +1,5 @@
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../test/render";
@@ -30,6 +30,7 @@ function setup() {
 describe("command palette shortcuts", () => {
   it("open the palette while it is mounted, keep it open on repeat, and it closes when it unmounts", async () => {
     setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     await using screen = await render(<MountedPalette />, { router: "/" });
     using commands = new DisposableStack();
     commands.defer(

@@ -455,6 +455,12 @@ describe("sidebar thread click", () => {
   });
 });
 
+async function useDesktopViewport() {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 800);
+  return { [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height) };
+}
+
 /** Elements that poke out of the card, which would paint over the card next to it. */
 function overflowingParts(card: HTMLElement) {
   const box = card.getBoundingClientRect();
@@ -684,6 +690,7 @@ describe("sidebar thread card layout", () => {
     const { layout, heights } = row;
     const environments = "environments" in row ? row.environments : 1;
     const scale = ("fontSize" in row ? row.fontSize : 16) / 16;
+    await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
     const root = document.documentElement;
     const previousFontSize = root.style.fontSize;

@@ -199,6 +199,12 @@ it("keeps compiled branch results stable and resets pagination for a new target 
   );
   mocks.refresh.mockClear();
   const root = createRoot(document.createElement("div"));
+  using _cleanup = {
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+    },
+  };
   let current: ReturnType<typeof usePaginatedBranches>;
   function Probe({ target }: { target: VcsRefTarget }) {
     const result = usePaginatedBranches(target);

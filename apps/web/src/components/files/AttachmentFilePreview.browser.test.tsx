@@ -374,6 +374,10 @@ it.each(["draft", "thread"] as const)(
   "reads an unknown-size %s workspace file instead of treating it as empty",
   async (source) => {
     refresh.mockResolvedValue("https://example.test/binary.txt");
+    using _fetch = stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("invalid\0text")),
+    );
     await using screen = await render(
       <AttachmentFilePreview
         name="binary.txt"
