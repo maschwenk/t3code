@@ -206,6 +206,36 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           }}
           showsVerticalScrollIndicator={false}
         >
+          {flow.canAutoBalance ? (
+            <PickerSurface>
+              <Pressable
+                accessibilityRole="radio"
+                accessibilityLabel={gt`Auto balance`}
+                accessibilityState={{ checked: flow.autoBalanceStatus !== null }}
+                disabled={flow.switchingToEnvironmentId !== null}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  if (flow.selectAutoBalance()) navigation.goBack();
+                }}
+                className="min-h-16 flex-row items-center gap-3 bg-grouped-card px-4 py-3 active:bg-subtle"
+              >
+                <SymbolView
+                  name="chart.bar.xaxis"
+                  size={20}
+                  tintColorClassName="accent-icon-muted"
+                />
+                <Text
+                  className="min-w-0 flex-1 text-base font-t3-medium text-foreground"
+                  numberOfLines={1}
+                >
+                  {gt`Auto balance`}
+                </Text>
+                {flow.autoBalanceStatus !== null ? (
+                  <SymbolView name="checkmark" size={16} tintColorClassName="accent-icon" />
+                ) : null}
+              </Pressable>
+            </PickerSurface>
+          ) : null}
           <PickerSurface>
             {flow.environments.map((environment, index) => (
               <EnvironmentPickerRow
@@ -219,7 +249,10 @@ export function NewTaskEnvironmentPickerRouteScreen() {
                     if (switched) navigation.goBack();
                   });
                 }}
-                selected={flow.selectedEnvironmentId === environment.environmentId}
+                selected={
+                  flow.autoBalanceStatus === null &&
+                  flow.selectedEnvironmentId === environment.environmentId
+                }
                 title={environment.environmentLabel}
               />
             ))}
@@ -276,6 +309,8 @@ export function NewTaskBranchPickerRouteScreen() {
       selectingBranchNameRef.current = null;
       return;
     }
+    // Git is read on this machine first, so auto balance must not move the draft meanwhile.
+    flow.keepCurrentEnvironment();
     setSwitchingBranchName(branch.name);
     // The guard belongs to this checkout: back actions are refused while it is
     // in flight, and our own goBack runs after it is lifted.
