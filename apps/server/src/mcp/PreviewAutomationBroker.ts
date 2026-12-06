@@ -167,6 +167,14 @@ const selectorDiagnosticsFromInput = (
 const hostAssignmentKey = (scope: McpInvocationContext.McpThreadInvocationScope): string =>
   `${scope.environmentId}\u0000${scope.thread.providerSessionId}\u0000${scope.thread.threadId}`;
 
+/**
+ * Tabs belong to the thread's agent, not to one provider session. A thread holds one live MCP
+ * session at a time (issuing revokes the old one), so a reply that reissues it must keep acting
+ * on the tabs the thread opened. The thread id still separates threads sharing a Codex session.
+ */
+const tabOwnerKey = (scope: McpInvocationContext.McpThreadInvocationScope): string =>
+  `${scope.environmentId}\u0000${scope.thread.threadId}`;
+
 const isPreviewTabId = Schema.is(PreviewTabId);
 const decodeControlReason = Schema.decodeUnknownOption(PreviewAutomationControlReason);
 
@@ -644,7 +652,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             threadId: input.scope.thread.threadId,
             tabId: requestContext.tabId,
             tabIdExplicit: input.tabId !== undefined,
-            agentSessionId: hostAssignmentKey(input.scope),
+            agentSessionId: tabOwnerKey(input.scope),
             operation: input.operation,
             input: input.input,
             timeoutMs,

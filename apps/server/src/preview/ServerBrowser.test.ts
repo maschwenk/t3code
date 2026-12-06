@@ -465,6 +465,21 @@ const asSession = (providerSessionId: string) => ({
   ...scope,
   thread: { ...testThread, providerSessionId },
 });
+// A different agent is a different thread: a thread holds one live provider session at a time,
+// and tabs belong to the thread, so a reissued session of the same thread is the same owner.
+const otherThreadIds = new Set<ThreadId>();
+const asOtherThread = (providerSessionId: string) => {
+  const threadId = ThreadId.make(`${testThread.threadId}:${providerSessionId}`);
+  otherThreadIds.add(threadId);
+  return { ...scope, thread: { ...testThread, threadId, providerSessionId } };
+};
+// Server-wide tab budgets span every agent's thread.
+const listEveryThread = (manager: Manager.PreviewManager["Service"]) =>
+  Effect.forEach([testThread.threadId, ...otherThreadIds], (threadId) =>
+    manager
+      .list({ threadId })
+      .pipe(Effect.map(({ sessions }) => sessions.map((session) => ({ ...session, threadId })))),
+  ).pipe(Effect.map((perThread) => ({ sessions: perThread.flat() })));
 const dependencies = Layer.mergeAll(
   Broker.layer,
   Manager.layer,
@@ -1676,38 +1691,26 @@ it.effect("enforces provider ownership and explicit targets when a session has m
       const { broker, tabId } = yield* ready;
       const foreign = yield* broker
         .invoke<void>({
-          scope: asSession("agent-b"),
+          scope: asOtherThread("agent-b"),
           tabId,
           operation: "navigate",
           input: { url: "http://localhost:5173/foreign" },
         })
         .pipe(Effect.flip);
-      expect(foreign).toMatchObject({
-        _tag: "PreviewAutomationControlInterruptedError",
-        reason: "agentMismatch",
-      });
+      expect(foreign).toMatchObject({ _tag: "PreviewAutomationTabNotFoundError" });
       expect(contexts[0]!.page.goto).not.toHaveBeenCalledWith(
         "http://localhost:5173/foreign",
         expect.anything(),
       );
-      yield* broker.invoke<PreviewAutomationSnapshot>({
-        scope: asSession("agent-b"),
-        tabId,
-        operation: "snapshot",
-        input: {},
-      });
       const foreignEvaluate = yield* broker
         .invoke<void>({
-          scope: asSession("agent-b"),
+          scope: asOtherThread("agent-b"),
           tabId,
           operation: "evaluate",
           input: { expression: "read()" },
         })
         .pipe(Effect.flip);
-      expect(foreignEvaluate).toMatchObject({
-        _tag: "PreviewAutomationControlInterruptedError",
-        reason: "agentMismatch",
-      });
+      expect(foreignEvaluate).toMatchObject({ _tag: "PreviewAutomationTabNotFoundError" });
       yield* broker.invoke({
         scope,
         operation: "open",
@@ -4478,17 +4481,13 @@ it.effect("browser automation stays available without an open tab", () =>
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect("a session's own tab stays its default while other sessions' tabs are listed", () =>
+it.effect("a thread's tab stays its own default after a reply reissues its provider session", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { broker, tabId } = yield* ready;
-      const other = yield* broker.invoke<PreviewAutomationStatus>({
-        scope: asSession("agent-b"),
-        operation: "open",
-        input: { reuseExistingTab: false, show: false },
-      });
+      const afterReply = asSession("agent-after-reply");
       const status = yield* broker.invoke<PreviewAutomationStatus>({
-        scope,
+        scope: afterReply,
         operation: "status",
         input: {},
       });
@@ -4496,9 +4495,15 @@ it.effect("a session's own tab stays its default while other sessions' tabs are 
       expect(status.tabs).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ tabId, owner: "agent", ownedByCaller: true }),
-          expect.objectContaining({ tabId: other.tabId, owner: "agent", ownedByCaller: false }),
         ]),
       );
+      const result = yield* broker.invoke<unknown>({
+        scope: afterReply,
+        tabId,
+        operation: "evaluate",
+        input: { expression: "document.title" },
+      });
+      expect(result).toBeDefined();
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -4513,7 +4518,7 @@ it.live("a full server closes the longest-idle desktop agent tab to open a new o
       const openDesktopTab = (providerSessionId: string) => {
         desktopRendersNext = true;
         return broker.invoke<PreviewAutomationStatus>({
-          scope: asSession(providerSessionId),
+          scope: asOtherThread(providerSessionId),
           operation: "open",
           input: { reuseExistingTab: false, show: false },
         });
@@ -4538,14 +4543,14 @@ it.live("a full server closes the longest-idle desktop agent tab to open a new o
         (clock) => Effect.sync(() => clock.mockRestore()),
       );
       yield* broker.invoke<PreviewAutomationStatus>({
-        scope: asSession("agent-0"),
+        scope: asOtherThread("agent-0"),
         tabId: PreviewTabId.make(opened[0]!),
         operation: "status",
         input: {},
       });
       const admitted = yield* openDesktopTab("agent-new");
 
-      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const { sessions } = yield* listEveryThread(manager);
       const open = sessions.map((session) => session.tabId);
       expect(open).toHaveLength(32);
       expect(open).toContain(admitted.tabId);
@@ -4868,7 +4873,7 @@ it.effect.each([
           input: { reuseExistingTab: false, show: false },
         });
       for (let index = 1; index < limit - 3; index++) {
-        yield* open(budget === "agent" ? scope : asSession(`other-${Math.floor(index / 8)}`));
+        yield* open(budget === "agent" ? scope : asOtherThread(`other-${Math.floor(index / 8)}`));
       }
 
       const sessionGate = Promise.withResolvers<void>();
@@ -4914,9 +4919,7 @@ it.effect.each([
         input: { show: false },
       });
       expect(reused.tabId).toBe(tabId);
-      expect((yield* manager.list({ threadId: scope.thread.threadId })).sessions).toHaveLength(
-        limit - 3,
-      );
+      expect((yield* listEveryThread(manager)).sessions).toHaveLength(limit - 3);
 
       sessionGate.resolve();
       for (let count = 0; count < 3; count++) {
@@ -4944,9 +4947,12 @@ it.effect.each([
         });
       }
       yield* Effect.promise(() => resized.promise);
-      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const { sessions } = yield* listEveryThread(manager);
       for (const session of sessions)
-        yield* browser.attachViewer(viewerInput(session.tabId, false));
+        yield* browser.attachViewer({
+          ...viewerInput(session.tabId, false),
+          threadId: session.threadId,
+        });
       expect(sessions).toHaveLength(limit);
       expect(popup.page.isClosed()).toBe(false);
       expect(rejectedPopup.page.isClosed()).toBe(true);
@@ -4956,7 +4962,9 @@ it.effect.each([
         operation: "status",
         input: {},
       });
-      expect(status.tabs).toHaveLength(limit);
+      expect(status.tabs).toHaveLength(
+        sessions.filter((session) => session.threadId === scope.thread.threadId).length,
+      );
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -5033,7 +5041,7 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       const open = (providerSessionId: string) => {
         desktopRendersNext = true;
         return broker.invoke<PreviewAutomationStatus>({
-          scope: asSession(providerSessionId),
+          scope: asOtherThread(providerSessionId),
           operation: "open",
           input: { reuseExistingTab: false, open: false },
         });
@@ -5045,8 +5053,14 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       }
 
       now.mockReturnValue(100);
+      // agent-0's thread replies with a reissued session: its request keeps every tab the thread
+      // owns in use, so agent-1's first tab (opened[8]) becomes the longest idle one.
+      const firstTabThread = asOtherThread("agent-0");
       yield* broker.invoke<PreviewAutomationStatus>({
-        scope: asSession("agent-observer"),
+        scope: {
+          ...firstTabThread,
+          thread: { ...firstTabThread.thread, providerSessionId: "agent-0-after-reply" },
+        },
         operation: "status",
         tabId: PreviewTabId.make(opened[0]!),
         input: {},
@@ -5067,7 +5081,7 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       expect(releasedDesktopTabs).toEqual([]);
       shownDesktopTabs.clear();
       shownDesktopTabs.add(opened[1]!);
-      desktopConnections[2]!.context.page.beforeUnload = "listen";
+      desktopConnections[8]!.context.page.beforeUnload = "listen";
       const events = yield* manager.subscribeEvents;
       const releases = yield* Queue.unbounded<string>();
       const recordRelease = (tabId: string) => Queue.offerUnsafe(releases, tabId);
@@ -5077,24 +5091,24 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       );
       const fresh = yield* open("agent-new");
       expect(fresh.tabId).toBeDefined();
-      expect(yield* Queue.take(releases)).toBe(opened[2]);
-      expect(desktopConnections[2]!.context.page.unloadEvents).toEqual([
+      expect(yield* Queue.take(releases)).toBe(opened[8]);
+      expect(desktopConnections[8]!.context.page.unloadEvents).toEqual([
         "beforeunload",
         "pagehide",
         "visibilitychange",
       ]);
       yield* Stream.fromSubscription(events).pipe(
-        Stream.filter((event) => event.type === "closed" && event.tabId === opened[2]),
+        Stream.filter((event) => event.type === "closed" && event.tabId === opened[8]),
         Stream.runHead,
       );
-      expect(releasedDesktopTabs).toEqual([opened[2]]);
-      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(releasedDesktopTabs).toEqual([opened[8]]);
+      const { sessions } = yield* listEveryThread(manager);
       expect(sessions.map((session) => session.tabId).toSorted()).toEqual(
-        [...opened.filter((tabId) => tabId !== opened[2]), fresh.tabId!].toSorted(),
+        [...opened.filter((tabId) => tabId !== opened[8]), fresh.tabId!].toSorted(),
       );
 
       // A second open must reclaim a different tab while the first page is unloading.
-      const closingPage = desktopConnections[3]!.context.page;
+      const closingPage = desktopConnections[9]!.context.page;
       closingPage.beforeUnload = "listen";
       closingPage.unloadGate = Promise.withResolvers<void>();
       const closeRequests = yield* Queue.unbounded<void>();
@@ -5113,7 +5127,7 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       closingPage.unloadGate.resolve();
       const concurrent = yield* Effect.all([Fiber.join(firstOpen), Fiber.join(secondOpen)]);
       expect(concurrent.every((status) => status.available)).toBe(true);
-      const remaining = (yield* manager.list({ threadId: scope.thread.threadId })).sessions;
+      const remaining = (yield* listEveryThread(manager)).sessions;
       expect(remaining).toHaveLength(32);
       const closedBeforeReturn = yield* Deferred.make<void>();
       const finishClose = yield* Deferred.make<void>();
@@ -5137,9 +5151,9 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
       expect(takingFreedSlot.available).toBe(true);
       yield* Deferred.succeed(finishClose, undefined);
       expect((yield* Fiber.join(reclaimingOpen)).available).toBe(true);
-      expect((yield* manager.list({ threadId: scope.thread.threadId })).sessions).toHaveLength(32);
-      expect(remaining.some((session) => session.tabId === opened[3])).toBe(false);
-      expect(remaining.some((session) => session.tabId === opened[4])).toBe(false);
+      expect((yield* listEveryThread(manager)).sessions).toHaveLength(32);
+      expect(remaining.some((session) => session.tabId === opened[9])).toBe(false);
+      expect(remaining.some((session) => session.tabId === opened[10])).toBe(false);
     }),
   ).pipe(Effect.provide(layer)),
 );
