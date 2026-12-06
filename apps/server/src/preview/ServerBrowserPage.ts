@@ -491,7 +491,7 @@ const maskTree = (tree: string, dotted: RegExp) =>
     })
     .join("\n");
 
-const EXTENSION_FRAME = "chrome-extension://";
+export const EXTENSION_FRAME = "chrome-extension://";
 const VALUE_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
 // What a password manager displays besides labels: one-time codes ("482 913") and suggested passwords.
 const ONE_TIME_CODE = /(?<!\d)\d{3,4}[ \u00a0]?\d{3,4}(?!\d)/g;

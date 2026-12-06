@@ -21,6 +21,7 @@ import {
   type PreviewAutomationSnapshot,
   type PreviewAutomationObservation,
   type PreviewAutomationSnapshotMetadata,
+  type PreviewAutomationFillCardResult,
   type PreviewAutomationStatus,
   type PreviewTabId,
 } from "@t3tools/contracts";
@@ -267,6 +268,9 @@ const handlers = {
         ...(toolIcon ? { toolIcon } : {}),
       })),
     ),
+  ),
+  preview_fill_card: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationFillCardResult>("fillCard", input, input.timeoutMs),
   ),
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),

@@ -46,6 +46,8 @@ Use \`preview_observe\` for text; fall back to \`preview_snapshot\` for images, 
 
 \`preview_execute\` batches known steps with named tabs; bind existing tabs by \`tabId\`. Inspect before content-dependent actions. When a page is more than one click away and you don't know the path, hand the whole walk to one \`preview_execute\` \`goal\` step instead of clicking a turn at a time: a fast model clicks its way there. It returns partial progress and one final observation. After failure/interruption, inspect before continuing; never replay blindly. Verify outcomes via \`preview_wait_for\` or page state; DOM quiet is insufficient.
 
+To pay with a saved card, call \`preview_fill_card\` on the card field instead of driving 1Password's menu, and never screenshot or observe the filled fields.
+
 Leave the viewport at fill. Call \`preview_resize\` only when the user asks about a device or breakpoint, and restore \`{mode:'fill'}\` when you finish.
 `;
 
