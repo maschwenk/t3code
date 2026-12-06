@@ -20,6 +20,7 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationActionEvent,
   type PreviewAutomationClickInput,
+  type PreviewAutomationFillCardInput,
   type PreviewAutomationDialogInput,
   type PreviewAutomationConsoleEntry,
   type PreviewAutomationDragInput,
@@ -96,6 +97,7 @@ import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import * as FillCard from "./FillCard.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
@@ -938,6 +940,28 @@ const make = Effect.gen(function* () {
         broadcastControl(tab);
       }
     }
+  };
+
+  /** The next non-auth dialog this tab opens within `timeoutMs`, answered through resolveDialog. */
+  const nextDialog = (tab: ServerTab, timeoutMs: number) => {
+    const before = tab.dialog;
+    const deadline = performance.now() + timeoutMs;
+    return new Promise<FillCard.FillCardDialog | null>((resolve) => {
+      const check = () => {
+        const current = tab.dialog;
+        if (current && current !== before && current.type !== "auth") {
+          resolve({
+            type: current.type,
+            message: current.message,
+            accept: () => resolveDialog(tab, { accept: true }),
+          });
+          return;
+        }
+        if (tab.closing || performance.now() >= deadline) return resolve(null);
+        setTimeout(check, 50);
+      };
+      check();
+    });
   };
 
   /** Credentials go straight to Chromium; they are never stored or reported in status. */
@@ -3395,6 +3419,18 @@ const make = Effect.gen(function* () {
           ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab)),
         );
         return undefined;
+      }
+      case "fillCard": {
+        const fillInput = {
+          ...(input as PreviewAutomationFillCardInput),
+          timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+        };
+        const filled = await recordAction(tab, "fillCard", () =>
+          FillCard.fillCard(tab.page, fillInput, pointerFor(tab), {
+            nextDialog: (timeoutMs) => nextDialog(tab, timeoutMs),
+          }),
+        );
+        return { tabId: tab.tabId, ...filled };
       }
       case "hover":
         return recordAction(tab, "hover", () =>
