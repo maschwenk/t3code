@@ -123,7 +123,7 @@ function developmentEnvironment(environment) {
   return Object.fromEntries(envEntries);
 }
 
-export function makeDevelopmentEnvironmentScript(environment) {
+function makeDevelopmentEnvironmentScript(environment) {
   return [
     ...Object.entries(developmentEnvironment(environment)).map(
       ([name, value]) =>
@@ -133,7 +133,7 @@ export function makeDevelopmentEnvironmentScript(environment) {
   ].join("\n");
 }
 
-export function makeDevelopmentLauncherScript({
+function makeDevelopmentLauncherScript({
   electronBinaryPath,
   mainEntryPath,
   desktopRoot,
@@ -194,7 +194,7 @@ function writeDevelopmentBootstrap(appBundlePath) {
   );
 }
 
-export function writeDevelopmentLauncherScript(targetBinaryPath, electronBinaryPath) {
+function writeDevelopmentLauncherScript(targetBinaryPath, electronBinaryPath) {
   const script = makeDevelopmentLauncherScript({
     electronBinaryPath,
     mainEntryPath: NodePath.join(desktopDir, "dist-electron", "main.cjs"),
@@ -370,7 +370,7 @@ function readJson(path) {
   }
 }
 
-export function resolveMacLauncherPaths(appBundlePath, displayName = APP_DISPLAY_NAME) {
+function resolveMacLauncherPaths(appBundlePath, displayName = APP_DISPLAY_NAME) {
   const executableDir = NodePath.posix.join(appBundlePath, "Contents", "MacOS");
   const launcherExecutableName = `${displayName} Launcher`;
   return {
@@ -508,7 +508,7 @@ export function resolveElectronLaunchCommand(args = []) {
   };
 }
 
-export function resolveElectronBinaryPath({
+function resolveElectronBinaryPath({
   ensureRuntime = ensureElectronRuntime,
   createRequire = NodeModule.createRequire,
   moduleUrl = import.meta.url,

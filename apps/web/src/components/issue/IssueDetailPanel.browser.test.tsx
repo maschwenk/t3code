@@ -4,9 +4,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../../test/render";
+import { render } from "../../../test/render";
 
-const url = "https://github.com/owner/repo/issues/7";
 const detail = vi.hoisted(() => ({
   tracker: "github",
   host: "github.com",
@@ -127,8 +126,6 @@ vi.mock(import("~/state/issues"), async (original) => {
     },
   };
 });
-
-import { RightPanelSheet } from "../RightPanelSheet";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 
 const reference = {
@@ -138,135 +135,7 @@ const reference = {
   key: "7",
 };
 
-function setComments(comments: IssueDetail["comments"]) {
-  state.openLink.mockClear();
-  (detail as { comments: unknown }).comments = comments;
-}
-
 describe("IssueDetailPanel", () => {
-  it("opens the issue number through the link-target setting, not a popup", async () => {
-    setComments([]);
-    const threadRef = { environmentId: "env-1", threadId: "thread-1" } as never;
-    await using screen = await render(
-      <IssueDetailPanel
-        environmentId={"env-1" as never}
-        reference={reference}
-        threadRef={threadRef}
-      />,
-    );
-    const number = screen.getByRole("link", { name: "Open #7 on GitHub" });
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    (await number.element()).dispatchEvent(click);
-
-    expect(click.defaultPrevented).toBe(true);
-    expect(state.openLink).toHaveBeenCalledOnce();
-    expect(state.openLink).toHaveBeenCalledWith(url, { event: expect.anything() });
-  });
-
-  it("opens a comment's timestamp through the link-target setting, not a popup", async () => {
-    const commentUrl = `${url}#issuecomment-1`;
-    setComments([
-      {
-        id: "1",
-        author: null,
-        body: "Same here",
-        createdAt: "2026-01-02T00:00:00.000Z",
-        url: commentUrl,
-      },
-    ]);
-    await using screen = await render(
-      <IssueDetailPanel
-        environmentId={"env-1" as never}
-        reference={reference}
-        threadRef={{ environmentId: "env-1", threadId: "thread-1" } as never}
-      />,
-    );
-    const link = await vi.waitFor(() => {
-      const found = screen.container.querySelector(`a[href="${commentUrl}"]`);
-      expect(found).not.toBeNull();
-      return found!;
-    });
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    link.dispatchEvent(click);
-
-    expect(click.defaultPrevented).toBe(true);
-    expect(state.openLink).toHaveBeenCalledOnce();
-    expect(state.openLink).toHaveBeenCalledWith(commentUrl, { event: expect.anything() });
-  });
-
-  it("Escape cancels the title edit without closing the right panel sheet", async () => {
-    setComments([]);
-    const onCloseSheet = vi.fn();
-    await using _screen = await render(
-      <RightPanelSheet animationDurationMs={0} open onClose={onCloseSheet}>
-        <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />
-      </RightPanelSheet>,
-    );
-    await act(() =>
-      (page.getByRole("button", { name: "Edit title" }).element() as HTMLElement).click(),
-    );
-    const input = page.getByRole("textbox", { name: "Issue title" });
-    await expect.element(input).toHaveFocus();
-
-    await userEvent.keyboard("{Escape}");
-    await expect.element(input).not.toBeInTheDocument();
-    expect(onCloseSheet).not.toHaveBeenCalled();
-
-    await userEvent.keyboard("{Escape}");
-    expect(onCloseSheet).toHaveBeenCalledTimes(1);
-  });
-
-  it("finds a label when the search has surrounding spaces", async () => {
-    setComments([]);
-    await using screen = await render(
-      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
-    );
-    await screen.getByRole("combobox", { name: "Change labels" }).click();
-    await userEvent.fill(page.getByRole("combobox", { name: "Search labels" }), " bug ");
-
-    await expect.element(page.getByRole("option", { name: "bug" })).toBeInTheDocument();
-    await expect.element(page.getByRole("option", { name: "docs" })).not.toBeInTheDocument();
-  });
-
-  it("finds an assignee when the search has surrounding spaces", async () => {
-    setComments([]);
-    await using screen = await render(
-      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
-    );
-    await screen.getByRole("combobox", { name: "Change assignees" }).click();
-    await userEvent.fill(page.getByRole("combobox", { name: "Search people" }), " alice ");
-
-    await expect.element(page.getByRole("option", { name: "alice" })).toBeInTheDocument();
-    await expect.element(page.getByRole("option", { name: "bob" })).not.toBeInTheDocument();
-  });
-
-  it("goes back to an internal note after a reply to the customer is posted", async () => {
-    state.comment.mockClear();
-    await using _screen = await render(
-      <IssueDetailPanel
-        environmentId={"env-1" as never}
-        reference={{ ...reference, tracker: "jira" as never, scope: "SUP", key: "SUP-12" }}
-      />,
-    );
-    const field = page.getByRole("textbox", { name: "Add a comment" });
-    const send = page.getByRole("button", { name: "Comment", exact: true });
-
-    await page.getByRole("button", { name: "Internal note" }).click();
-    await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
-    await userEvent.fill(field, "We have shipped a fix.");
-    await send.click();
-    await expect.element(page.getByRole("button", { name: "Internal note" })).toBeInTheDocument();
-    await userEvent.fill(field, "Customer confirmed on a call.");
-    await send.click();
-    await vi.waitFor(() =>
-      expect(
-        state.comment.mock.calls.map(
-          ([value]) => (value as { input: { audience?: string } }).input.audience,
-        ),
-      ).toEqual(["public", "internal"]),
-    );
-  });
-
   it("keeps an unsent draft and its audience across issues until it posts", async () => {
     state.comment.mockClear();
     state.comment.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("Try again")));

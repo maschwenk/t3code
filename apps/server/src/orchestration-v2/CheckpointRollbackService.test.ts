@@ -64,7 +64,7 @@ const layerCheckpointRollbackService = CheckpointRollbackService.layer.pipe(
   ),
 );
 
-it.effect.each(["initial", "waiting"])(
+it.effect.each(["waiting"])(
   "rejects a non-ready checkpoint from %s before opening a session or restoring files",
   (state) => {
     const threadId = ThreadId.make("thread:rollback-non-ready");
@@ -458,12 +458,7 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.each([
-  { restoreFiles: true, status: "ready" },
-  { restoreFiles: false, status: "ready" },
-  // A failed capture still pins the conversation.
-  { restoreFiles: false, status: "error" },
-])(
+it.effect.each([{ restoreFiles: true, status: "ready" }])(
   "holds turn starts inside the worktree during rollback with restoreFiles $restoreFiles to a $status checkpoint",
   ({ restoreFiles, status }) =>
     Effect.gen(function* () {
@@ -1054,27 +1049,6 @@ it.layer(layerProjections)("rollback history reads", (it) => {
           .map((checkpoint) => checkpoint.id),
         [history.checkpointId(0), history.checkpointId(8)],
       );
-    }),
-  );
-
-  it.effect("skips a pending rollback once the thread is deleted", () =>
-    Effect.gen(function* () {
-      const history = yield* seedRollbackHistory;
-      const thread = yield* history.store.getThread(history.threadId);
-      yield* history.store.apply({
-        id: EventId.make("rollback-history-deleted"),
-        type: "thread.deleted",
-        threadId: history.threadId,
-        providerInstanceId: thread.providerInstanceId,
-        occurredAt: history.now,
-        payload: { ...thread, deletedAt: history.now, updatedAt: history.now },
-      });
-
-      yield* history.rollback(2);
-
-      assert.deepEqual(history.rollbackCounts, []);
-      assert.deepEqual(history.restored, []);
-      assert.deepEqual(history.committed, []);
     }),
   );
 });

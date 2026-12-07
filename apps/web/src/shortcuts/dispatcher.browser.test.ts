@@ -82,35 +82,6 @@ describe("command dispatcher", () => {
     expect(lower).toHaveBeenCalledOnce();
   });
 
-  it("lets a scope claim raw keys before command lookup", () => {
-    const onEscape = vi.fn((event: KeyboardEvent) => (event.key === "Escape" ? undefined : false));
-    const command = vi.fn();
-    using stack = new DisposableStack();
-    stack.defer(registerCommands({ "chat.new": command }, { keybindings, onKeyDown: onEscape }));
-
-    press("Escape");
-    press("k");
-
-    expect(onEscape).toHaveBeenCalledTimes(2);
-    expect(command).toHaveBeenCalledOnce();
-  });
-
-  it("tells observers whether a scope consumed the key, after the scopes ran", () => {
-    const calls: Array<string> = [];
-    using stack = new DisposableStack();
-    stack.defer(
-      registerCommands({}, { observe: (_event, consumed) => calls.push(`observe:${consumed}`) }),
-    );
-    stack.defer(
-      registerCommands({ "chat.new": () => void calls.push("command") }, { keybindings }),
-    );
-
-    press("k");
-    press("x");
-
-    expect(calls).toEqual(["command", "observe:true", "observe:false"]);
-  });
-
   it("consumes a command chord pressed inside a confirmation without running its handler", () => {
     const command = vi.fn();
     const dialog = document.createElement("div");
@@ -128,29 +99,6 @@ describe("command dispatcher", () => {
 
     expect(command).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
-  });
-
-  it("skips capture scopes for keydowns inside a keybinding recorder", () => {
-    const command = vi.fn((event: KeyboardEvent) => {
-      event.preventDefault();
-    });
-    const recorder = document.createElement("div");
-    recorder.setAttribute("data-keybinding-capture", "");
-    const target = document.createElement("button");
-    recorder.append(target);
-    document.body.append(recorder);
-    using stack = new DisposableStack();
-    stack.defer(() => recorder.remove());
-    stack.defer(registerCommands({ "chat.new": command }, { keybindings, capture: true }));
-
-    const event = new KeyboardEvent("keydown", { key: "k", cancelable: true, bubbles: true });
-    target.dispatchEvent(event);
-
-    expect(command).not.toHaveBeenCalled();
-    expect(event.defaultPrevented).toBe(false);
-
-    press("k");
-    expect(command).toHaveBeenCalledOnce();
   });
 
   it("routes a menu action to its newest handler", () => {

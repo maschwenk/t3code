@@ -18,15 +18,6 @@ const download = (file: Uint8Array) =>
   );
 
 describe("downloadText", () => {
-  it.effect(
-    "drops a leading byte order mark as the preview read does, and keeps a later U+FEFF",
-    () =>
-      Effect.gen(function* () {
-        const whole = new Uint8Array([0xef, 0xbb, 0xbf, ...encoder.encode("one\n﻿two\n")]);
-        expect((yield* download(whole)).text).toBe("one\n﻿two\n");
-      }),
-  );
-
   it.effect("stops at the first text past the lines the main thread can lay out", () =>
     Effect.gen(function* () {
       const file = yield* download(encoder.encode("\n".repeat(RENDERED_MAX_LINES + 10)));

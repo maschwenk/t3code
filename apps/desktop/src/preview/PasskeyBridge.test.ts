@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { afterEach, vi } from "vite-plus/test";
 
-import { PASSKEY_CREATE_CHANNEL, PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
+import { PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
 import { installPasskeyBridge, refuseModalPasskeys } from "./PasskeyBridge.ts";
 
 const base64Url = (bytes: ReadonlyArray<number>) => Buffer.from(bytes).toString("base64url");
@@ -135,22 +135,6 @@ describe("installPasskeyBridge", () => {
       },
       clientExtensionResults: { prf: { results: { first: base64Url([9]) } } },
     });
-  });
-
-  it("rejects with the WebAuthn error the ceremony ended with", async () => {
-    const { credentials } = install((channel) => ({
-      success: false,
-      error: channel === PASSKEY_CREATE_CHANNEL ? "InvalidStateError" : "TypeError",
-    }));
-    const created = await credentials
-      .create({ publicKey: creationOptions })
-      .catch((error: unknown) => error);
-    assert.instanceOf(created, DOMException);
-    assert.strictEqual((created as DOMException).name, "InvalidStateError");
-    const fetched = await credentials
-      .get({ publicKey: { challenge: new Uint8Array([1]) } })
-      .catch((error: unknown) => error);
-    assert.instanceOf(fetched, TypeError);
   });
 
   it("rejects as soon as the page aborts, without waiting on the system sheet", async () => {

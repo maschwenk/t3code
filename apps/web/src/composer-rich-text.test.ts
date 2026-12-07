@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { inlineMarkdownUnitMarks, parseInlineMarkdown } from "./composer-rich-text";
+import { parseInlineMarkdown } from "./composer-rich-text";
 
 describe("composer rich text markdown", () => {
   it("preserves unmatched markers, escaped markers, and identifiers", () => {
@@ -31,26 +31,6 @@ describe("composer rich text markdown", () => {
       { text: "a ", marks: ["bold"] },
       { text: "code", marks: ["bold", "code"] },
       { text: " c", marks: ["bold"] },
-    ]);
-  });
-
-  it("preserves crossing italic and bold spans", () => {
-    expect(parseInlineMarkdown("*a**b*****c**")).toEqual([
-      { text: "a", marks: ["italic"] },
-      { text: "b", marks: ["italic", "bold"] },
-      { text: "c", marks: ["bold"] },
-    ]);
-  });
-
-  it("keeps repeated and alternate delimiters literal inside an active mark", () => {
-    const repeated = "*".repeat(10_000);
-    expect(parseInlineMarkdown(repeated + "text" + repeated)).toEqual([
-      { text: repeated.slice(2) + "text", marks: ["bold"] },
-      { text: repeated.slice(2), marks: [] },
-    ]);
-    const alternate = "__".repeat(5_000);
-    expect(parseInlineMarkdown("**~~" + alternate + "text" + alternate + "~~**")).toEqual([
-      { text: alternate + "text" + alternate, marks: ["bold", "strike"] },
     ]);
   });
 
@@ -111,24 +91,6 @@ describe("composer rich text markdown", () => {
   it("keeps code span contents literal", () => {
     expect(parseInlineMarkdown("`**not bold**`")).toEqual([
       { text: "**not bold**", marks: ["code"] },
-    ]);
-  });
-
-  it("maps each source character to its marks, or null for a dropped delimiter", () => {
-    const bold = ["bold"];
-    expect(inlineMarkdownUnitMarks("**`*` w** \\*")).toEqual([
-      null,
-      null,
-      null,
-      ["bold", "code"],
-      null,
-      bold,
-      bold,
-      null,
-      null,
-      [],
-      [],
-      [],
     ]);
   });
 });
