@@ -648,6 +648,47 @@ it.effect("keeps each thread's current tab when threads share a provider session
   }),
 );
 
+it.effect("keeps a thread's tab ownership when its provider session is reissued", () =>
+  Effect.gen(function* () {
+    const broker = yield* makeBroker;
+    const routed: Array<RoutedRequest> = [];
+    const requests = requestsFrom(yield* broker.connect(makeHost(), { preferred: true }));
+    yield* Stream.runForEach(requests, (request) => {
+      routed.push(request);
+      return broker.respond({
+        clientId: "client-1",
+        connectionId: request.connectionId,
+        requestId: request.requestId,
+        ok: true,
+        result: { tabId: request.tabId ?? "tab-opened-before-reply" },
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    // A user reply can reissue the thread's MCP credential, which mints a new provider session id.
+    const afterReply = {
+      ...scope,
+      thread: { ...scope.thread, providerSessionId: "provider-session-after-reply" },
+    };
+    const otherThread = {
+      ...scope,
+      thread: { ...scope.thread, threadId: ThreadId.make("thread-2") },
+    };
+
+    yield* broker.invoke({ scope, operation: "open", input: {} });
+    yield* broker.invoke({
+      scope: afterReply,
+      tabId: PreviewTabId.make("tab-opened-before-reply"),
+      operation: "click",
+      input: {},
+    });
+    yield* broker.invoke({ scope: otherThread, operation: "snapshot", input: {} });
+
+    expect(routed[1]!.tabId).toBe("tab-opened-before-reply");
+    expect(routed[1]!.agentSessionId).toBe(routed[0]!.agentSessionId);
+    expect(routed[2]!.agentSessionId).not.toBe(routed[0]!.agentSessionId);
+  }),
+);
+
 const connectTabHost = Effect.fn("connectTabHost")(function* (
   broker: PreviewAutomationBroker.PreviewAutomationBroker["Service"],
 ) {

@@ -8,6 +8,8 @@ import {
   PreviewAutomationDialogInput,
   PreviewAutomationError,
   PreviewAutomationEvaluateInput,
+  PreviewAutomationFillCardInput,
+  PreviewAutomationFillCardResult,
   PreviewAutomationNavigateInput,
   PreviewAutomationOpenInput,
   PreviewAutomationPopups,
@@ -107,6 +109,17 @@ const PreviewDialogTool = browserTool(
     failure: PreviewToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Resolve browser dialog"),
+);
+
+const PreviewFillCardTool = browserTool(
+  Tool.make("preview_fill_card", {
+    description:
+      "Fill a payment form with a saved 1Password card in one call: clicks the card field (`locator`, or `x` and `y`), picks `card` from 1Password's menu, and accepts only 1Password's fill prompt for this site. Returns the picked item with its number masked, never card details. Never screenshot or observe the filled fields; check the site's own summary.",
+    parameters: PreviewAutomationFillCardInput,
+    success: Schema.Struct({ ...PreviewAutomationFillCardResult.fields, ...presentationFields }),
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Fill a card from 1Password"),
 );
 
 const PreviewNavigateTool = safeBrowserTool(
@@ -284,6 +297,7 @@ export const PreviewToolkit = Toolkit.make(
   PreviewSnapshotTool,
   PreviewActTool,
   PreviewEvaluateTool,
+  PreviewFillCardTool,
   PreviewWaitForTool,
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
@@ -300,6 +314,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewSetAppearanceTool,
   PreviewActTool,
   PreviewEvaluateTool,
+  PreviewFillCardTool,
   PreviewWaitForTool,
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,

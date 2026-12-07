@@ -52,6 +52,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "fillCard",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -398,6 +399,26 @@ export const PreviewAutomationClickInput = Schema.Struct({
   ),
 }).check(singlePointerTarget);
 export type PreviewAutomationClickInput = typeof PreviewAutomationClickInput.Type;
+
+export const PreviewAutomationFillCardInput = Schema.Struct({
+  ...PointerTargetFields,
+  card: TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
+    description:
+      "The saved card's name as 1Password lists it, or its unique start, such as 'Robinhood Gold Card'.",
+  }),
+}).check(singlePointerTarget);
+export type PreviewAutomationFillCardInput = typeof PreviewAutomationFillCardInput.Type;
+
+export const PreviewAutomationFillCardResult = Schema.Struct({
+  tabId: PreviewTabId,
+  card: Schema.String.annotate({
+    description: "The picked menu item as 1Password shows it, number masked.",
+  }),
+  confirmed: Schema.Boolean.annotate({
+    description: "Whether 1Password asked to fill this site and the tool said yes.",
+  }),
+});
+export type PreviewAutomationFillCardResult = typeof PreviewAutomationFillCardResult.Type;
 
 export const PreviewAutomationHoverInput =
   Schema.Struct(PointerTargetFields).check(singlePointerTarget);
