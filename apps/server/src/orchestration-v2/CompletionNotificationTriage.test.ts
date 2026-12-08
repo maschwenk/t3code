@@ -1,13 +1,21 @@
 import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
-import { completionTriageSubject, earlierTriageRunIds } from "./CompletionNotificationTriage.ts";
+import {
+  completionTriageSubject,
+  earlierTriageRunIds,
+  triageVerdict,
+} from "./CompletionNotificationTriage.ts";
 
 const REQUEST_ID = MessageId.make("message:request");
 const RUN_ID = RunId.make("run:current");
 const run = { id: RUN_ID, status: "completed" as const, userMessageId: REQUEST_ID };
 
-function request(overrides: { createdBy: "user" | "agent" | "system"; scheduled?: boolean }) {
+function request(overrides: {
+  createdBy: "user" | "agent" | "system";
+  scheduled?: boolean;
+  wokenBy?: "monitor" | "command";
+}) {
   return {
     id: REQUEST_ID,
     runId: RUN_ID,
@@ -16,6 +24,15 @@ function request(overrides: { createdBy: "user" | "agent" | "system"; scheduled?
     streaming: false,
     createdBy: overrides.createdBy,
     ...(overrides.scheduled ? { scheduledTaskId: ScheduledTaskId.make("task:ci") } : {}),
+    ...(overrides.wokenBy
+      ? {
+          notification: {
+            source: { kind: overrides.wokenBy },
+            outcome: "completed" as const,
+            summary: "Woke the agent",
+          },
+        }
+      : {}),
   };
 }
 
@@ -51,12 +68,26 @@ describe("completionTriageSubject", () => {
     };
     assert.deepStrictEqual(
       completionTriageSubject(run, [request({ createdBy: "user", scheduled: true }), ...messages]),
-      { ...expected, scheduled: true },
+      { ...expected, scheduled: true, check: true },
     );
     assert.deepStrictEqual(
       completionTriageSubject(run, [request({ createdBy: "agent" }), ...messages]),
-      { ...expected, scheduled: false },
+      { ...expected, scheduled: false, check: false },
     );
+  });
+
+  it("counts a watch's wake-up as a check, but not the agent's own background work finishing", () => {
+    const answer = reply("message:final", "Done: Talos now needs one approval.");
+    const watch = completionTriageSubject(run, [
+      request({ createdBy: "agent", wokenBy: "monitor" }),
+      answer,
+    ]);
+    const backgroundCommand = completionTriageSubject(run, [
+      request({ createdBy: "agent", wokenBy: "command" }),
+      answer,
+    ]);
+    assert.strictEqual(watch?.check, true);
+    assert.strictEqual(backgroundCommand?.check, false);
   });
 
   it("shows the model what earlier check-ins already reported, newest first", () => {
@@ -97,6 +128,16 @@ describe("completionTriageSubject", () => {
         reply("message:other-run", "Done.", { runId: RunId.make("run:other") }),
       ]),
     );
+  });
+});
+
+describe("triageVerdict", () => {
+  it("hides only a check the model found nothing new in", () => {
+    assert.deepStrictEqual(triageVerdict(false, { check: true }), { notify: false, quiet: true });
+    // The answer to work someone is waiting on stays in the thread even when it does not buzz.
+    assert.deepStrictEqual(triageVerdict(false, { check: false }), { notify: false, quiet: false });
+    assert.deepStrictEqual(triageVerdict(true, { check: true }), { notify: true, quiet: false });
+    assert.deepStrictEqual(triageVerdict(true, { check: false }), { notify: true, quiet: false });
   });
 });
 

@@ -30,9 +30,9 @@ export interface CompletionVerdict {
 
 const ALERT: CompletionVerdict = { notify: true, quiet: false };
 const QUIET: CompletionVerdict = { notify: false, quiet: true };
-// A scheduled check the model could not judge: nobody is waiting on it, so it does not buzz, but
-// it is not hidden either, in case it had news.
-const UNJUDGED_SCHEDULED: CompletionVerdict = { notify: false, quiet: false };
+// No buzz, but the run stays in view: a scheduled check the model could not judge, in case it had
+// news, or a wake-up the model found nothing in that is not a check.
+const SILENT: CompletionVerdict = { notify: false, quiet: false };
 
 // The model runs in a CLI process that can take over 30 s to start when several schedules finish
 // together. A late verdict still beats a wrong alert.
@@ -64,7 +64,7 @@ const EARLIER_REPLIES = 3;
 
 type TriageMessage = Pick<
   OrchestrationV2ConversationMessage,
-  "id" | "runId" | "role" | "text" | "streaming" | "createdBy" | "scheduledTaskId"
+  "id" | "runId" | "role" | "text" | "streaming" | "createdBy" | "scheduledTaskId" | "notification"
 >;
 
 /** The text of the run's last finished, non-blank assistant message. */
@@ -109,6 +109,12 @@ export function completionTriageSubject(
   readonly earlierReplies: ReadonlyArray<string>;
   /** A schedule sent the request. */
   readonly scheduled: boolean;
+  /**
+   * A schedule or a watch sent the request, so a run with nothing new can be hidden. Other
+   * wake-ups, such as the agent's own background command finishing, carry on work someone is
+   * waiting for, and their reply can be its answer.
+   */
+  readonly check: boolean;
 } | null {
   if (run?.status !== "completed") return null;
   const request = messages.find((message) => message.id === run.userMessageId);
@@ -122,7 +128,14 @@ export function completionTriageSubject(
     reply,
     earlierReplies,
     scheduled: request.scheduledTaskId !== undefined,
+    check: request.scheduledTaskId !== undefined || request.notification?.source.kind === "monitor",
   };
+}
+
+/** What the model's call means for the run: only a check with nothing new is hidden. */
+export function triageVerdict(notify: boolean, subject: { readonly check: boolean }) {
+  if (notify) return ALERT;
+  return subject.check ? QUIET : SILENT;
 }
 
 const make = Effect.gen(function* () {
@@ -155,7 +168,7 @@ const make = Effect.gen(function* () {
       if (subject === null) return ALERT;
       const project = yield* projects.get(thread.projectId);
       if (Option.isNone(project)) return ALERT;
-      const { scheduled, ...prompt } = subject;
+      const { scheduled, check, ...prompt } = subject;
       return yield* textGeneration
         .triageCompletion({
           cwd: thread.worktreePath ?? project.value.workspaceRoot,
@@ -168,14 +181,14 @@ const make = Effect.gen(function* () {
           Effect.tap(({ notify }) =>
             Effect.logInfo("completion notification triaged", { ...input, notify }),
           ),
-          Effect.map(({ notify }) => (notify ? ALERT : QUIET)),
+          Effect.map(({ notify }) => triageVerdict(notify, { check })),
           Effect.catchCauseIf(
             (cause) => scheduled && !Cause.hasInterruptsOnly(cause),
             (cause) =>
               Effect.logWarning(
                 "completion notification triage failed; scheduled run stays silent",
                 { ...input, cause },
-              ).pipe(Effect.as(UNJUDGED_SCHEDULED)),
+              ).pipe(Effect.as(SILENT)),
           ),
         );
     },
