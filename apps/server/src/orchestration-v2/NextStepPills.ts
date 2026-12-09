@@ -36,8 +36,12 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
-/** Past this, only Settle and Snooze show. */
-const GENERATION_TIMEOUT = "10 seconds";
+/**
+ * Past this, only Settle and Snooze show. Starting the CLI and asking the model takes about 7
+ * seconds, one in ten takes over 8.7, and a 10-second limit dropped about one set of pills in
+ * twelve. Alerts wait for pills on their own, shorter clock.
+ */
+const GENERATION_TIMEOUT = "20 seconds";
 const EXAMPLES = 10;
 const REMEMBERED_THREADS = 200;
 /** A sent message this far from every pill, as a share of its length, was typed, not a pill. */
