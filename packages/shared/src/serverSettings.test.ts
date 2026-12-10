@@ -664,7 +664,7 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
 });
 
 describe("defaultNextStepPillsModelSelection", () => {
-  it("starts on Claude Haiku through the title model's Claude instance, then never follows it", () => {
+  it("starts on Claude Sonnet through the title model's Claude instance, then never follows it", () => {
     const pool = ProviderInstanceId.make("claudeAgent_pool");
     const base: ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
@@ -674,7 +674,7 @@ describe("defaultNextStepPillsModelSelection", () => {
       textGenerationModelSelection: createModelSelection(pool, "claude-haiku-5-5"),
     };
     const seeded = defaultNextStepPillsModelSelection(base);
-    expect(seeded).toEqual(createModelSelection(pool, "claude-haiku-5-5"));
+    expect(seeded).toEqual(createModelSelection(pool, "claude-sonnet-5-5"));
 
     const saved = applyServerSettingsPatch(base, { nextStepPillsModelSelection: seeded });
     const titlesMoved = applyServerSettingsPatch(saved, {
@@ -685,7 +685,7 @@ describe("defaultNextStepPillsModelSelection", () => {
     });
     expect(titlesMoved.nextStepPillsModelSelection).toEqual(seeded);
     const pillsMoved = applyServerSettingsPatch(saved, {
-      nextStepPillsModelSelection: createModelSelection(pool, "claude-sonnet-5-5"),
+      nextStepPillsModelSelection: createModelSelection(pool, "claude-opus-5-5"),
     });
     expect(pillsMoved.textGenerationModelSelection).toEqual(base.textGenerationModelSelection);
   });
@@ -704,6 +704,6 @@ describe("defaultNextStepPillsModelSelection", () => {
           [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true, config: {} },
         },
       }),
-    ).toEqual(createModelSelection(claude, "claude-haiku-5-5"));
+    ).toEqual(createModelSelection(claude, "claude-sonnet-5-5"));
   });
 });

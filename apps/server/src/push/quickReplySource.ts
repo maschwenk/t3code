@@ -20,9 +20,10 @@ import { awaitRequestCard } from "./requestCard.ts";
 /**
  * How long a completion alert waits for its pills. Pills start when the run ends (or, for a run
  * the user did not start, when its alert is certain), and the alert already holds about five
- * seconds before this wait begins.
+ * seconds before this wait begins. The alert sends as soon as pills are ready, so only a slow
+ * generation delays it, by at most this long.
  */
-const PILL_WAIT = "5 seconds";
+const PILL_WAIT = "10 seconds";
 
 export const layer = Layer.effect(
   DirectPushQuickReplySource,

@@ -176,11 +176,11 @@ export function resolveSpeechPostProcessingModelSelection(
 }
 
 const NEXT_STEP_PILLS_DRIVER = ProviderDriverKind.make("claudeAgent");
-const NEXT_STEP_PILLS_MODEL = "claude-haiku-5-5";
+const NEXT_STEP_PILLS_MODEL = "claude-sonnet-5-5";
 
 /**
  * The pill model a server saves the first time it starts with next-step pills, so the setting is
- * its own from then on: Claude Haiku on the Claude instance thread titles use, else on the first
+ * its own from then on: Claude Sonnet on the Claude instance thread titles use, else on the first
  * enabled Claude instance, else the thread title model itself.
  */
 export function defaultNextStepPillsModelSelection(settings: ServerSettings): ModelSelection {
