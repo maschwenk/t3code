@@ -1607,7 +1607,7 @@ export const ServerSettings = Schema.Struct({
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
    * The model that offers next-step pills, independent of `textGenerationModelSelection`. Null
-   * only until the server first starts with this setting, which then saves a Claude Haiku choice.
+   * only until the server first starts with this setting, which then saves a Claude Sonnet choice.
    */
   nextStepPillsModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
