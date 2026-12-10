@@ -8,6 +8,7 @@
     "ensure:electron": "node scripts/ensure-electron-runtime.mjs",
     "start": "node scripts/start-electron.mjs",
     "test": "vp test run --passWithNoTests",
+    "test:preview-iframe": "node scripts/preview-iframe-input.mjs",
     "i18n:generate": "gt generate"
   },
   "dependencies": {
