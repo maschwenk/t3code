@@ -271,13 +271,17 @@ function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
 
 /**
  * A writer that answers at once, or once the thread's gate opens. It notes a cancelled write. Its
- * first `fallbacks` answers are the quick summary standing in, as the agent writer's are when it
- * fails, and `lasting` when the failure won't pass by itself.
+ * first `failures` writes fail outright. Its first `fallbacks` answers are the quick summary
+ * standing in, as the agent writer's are when it fails, and `lasting` when the failure won't pass
+ * by itself.
  */
 const layerWriter = (
   gateFor: (threadId: ThreadId) => Deferred.Deferred<void> | undefined,
-  fallbacks = 0,
-  lasting = false,
+  answers: {
+    readonly failures?: number | undefined;
+    readonly fallbacks?: number | undefined;
+    readonly lasting?: boolean | undefined;
+  },
 ) =>
   Layer.effect(
     BriefWriter.BriefWriter,
@@ -292,17 +296,30 @@ const layerWriter = (
             Effect.onInterrupt(() => Effect.sync(() => world.cancelled.push(request.thread.id))),
             // Counted once this request is recorded, so each write gets its own answer.
             Effect.andThen(
-              Effect.sync(() => ({
-                content: briefFor(request),
-                writerKind: "test",
-                modelSelection: request.modelSelection,
-                ...(world.briefRequests.length <= fallbacks
-                  ? {
-                      fallback: { reason: "timed_out" as const },
-                      ...(lasting ? { lasting: true as const } : {}),
-                    }
-                  : {}),
-              })),
+              Effect.suspend(
+                (): Effect.Effect<BriefWriter.WrittenBrief, BriefWriter.BriefWriteError> => {
+                  const count = world.briefRequests.length;
+                  if (count <= (answers.failures ?? 0)) {
+                    return Effect.fail(
+                      new BriefWriter.BriefWriteError({
+                        threadId: request.thread.id,
+                        cause: new Error("The writer broke."),
+                      }),
+                    );
+                  }
+                  return Effect.succeed({
+                    content: briefFor(request),
+                    writerKind: "test",
+                    modelSelection: request.modelSelection,
+                    ...(count <= (answers.fallbacks ?? 0)
+                      ? {
+                          fallback: { reason: "timed_out" as const },
+                          ...(answers.lasting === true ? { lasting: true as const } : {}),
+                        }
+                      : {}),
+                  });
+                },
+              ),
             ),
           );
         },
@@ -384,6 +401,8 @@ function layerCeoMode(
     readonly sendDelay?: Parameters<typeof Effect.sleep>[0];
     /** Every read of all the threads waits for this gate. */
     readonly fullRead?: Deferred.Deferred<void>;
+    /** How many of the first brief writes fail outright. */
+    readonly failures?: number;
     /** How many of the first brief writes fall back to the quick summary. */
     readonly fallbacks?: number;
     /** Those fallbacks are for a failure that won't pass by itself. */
@@ -394,11 +413,11 @@ function layerCeoMode(
 ) {
   return CeoMode.layer.pipe(
     Layer.provide(
-      layerWriter(
-        (threadId) => options.gates?.get(threadId) ?? options.gate,
-        options.fallbacks,
-        options.lastingFallbacks,
-      ),
+      layerWriter((threadId) => options.gates?.get(threadId) ?? options.gate, {
+        failures: options.failures,
+        fallbacks: options.fallbacks,
+        lasting: options.lastingFallbacks,
+      }),
     ),
     Layer.provideMerge(
       Layer.mergeAll(
@@ -772,6 +791,42 @@ describe("CeoMode", () => {
           });
         }),
         { readAheadDepth: 1, fallbacks: 4 },
+      ),
+  );
+
+  it.effect(
+    "tries the writer for a failed brief again after 10, 30 and 90 minutes with no client open, then keeps the failure",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          // Nobody opens CEO mode until the end, so its own timer starts every try.
+          yield* Queue.take(world.requests);
+          const triesAfter = (wait: Parameters<typeof TestClock.adjust>[0]) =>
+            Effect.gen(function* () {
+              yield* TestClock.adjust(wait);
+              yield* deliverChanges;
+              return world.briefRequests.length;
+            });
+          // Each wait counts from the end of the try before it; the steps allow for the 30-second timer.
+          assert.strictEqual(yield* triesAfter("9 minutes"), 1);
+          assert.strictEqual(yield* triesAfter("2 minutes"), 2);
+          assert.strictEqual(yield* triesAfter("28 minutes"), 2);
+          assert.strictEqual(yield* triesAfter("2 minutes"), 3);
+          assert.strictEqual(yield* triesAfter("88 minutes"), 3);
+          assert.strictEqual(yield* triesAfter("2 minutes"), 4);
+          assert.strictEqual(yield* triesAfter("1 day"), 4);
+
+          // A client that opens CEO mode afterwards sees the failure and starts no fifth try.
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, (next) => next.cards.length === 1);
+          assert.strictEqual(line.cards[0]?.brief.status, "failed");
+          yield* deliverChanges;
+          assert.strictEqual(world.briefRequests.length, 4);
+        }),
+        { readAheadDepth: 1, failures: 4 },
       ),
   );
 

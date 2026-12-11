@@ -91,10 +91,10 @@ const CHANGE_BATCH = "250 millis";
 /** Briefs written at once. A strong model takes minutes per card, and the rest wait their turn. */
 const BRIEF_WRITES_AT_ONCE = 3;
 /**
- * How long a fallback brief waits before each new try of its writer. After the last, the fallback
- * stays until its thread changes.
+ * How long a fallback or failed brief waits before each new try of its writer, counted from the end
+ * of the try before. After the last, it stays until its thread or the brief writer changes.
  */
-const FALLBACK_RETRY_WAITS_MS = [10, 30, 90].map((minutes) => minutes * 60_000);
+const RETRY_WAITS_MS = [10, 30, 90].map((minutes) => minutes * 60_000);
 
 // A writer hands back decoded content (`after`, defaults filled), so the decoded side is what gets checked.
 const validateContent = Schema.decodeUnknownEffect(Schema.toType(CeoBriefContent));
@@ -145,9 +145,9 @@ interface PendingAction {
 interface BriefSlot {
   readonly briefKey: string;
   readonly state: CeoBriefState;
-  /** Set while the writer tries again for the fallback brief, which stays on the card meanwhile. */
+  /** Set while the writer tries again for a fallback or failed brief, which stays on the card. */
   readonly retrying?: boolean;
-  /** New tries of the writer for this key since its first fallback. */
+  /** New tries of the writer for this key since its first fallback or failure. */
   readonly retries?: number;
   /** The fallback's cause won't pass by itself, so the writer isn't tried again. */
   readonly lasting?: boolean;
@@ -171,14 +171,21 @@ function briefWriterOf(settings: Settings): string {
   return JSON.stringify([model, provider]);
 }
 
-/** A fallback brief that has waited long enough for the next try of its writer, if one is left. */
+/** A fallback or failed brief that has waited long enough for its writer's next try, if one is left. */
 function retryDue(slot: BriefSlot, nowMs: number): boolean {
-  if (slot.state.status !== "ready" || slot.state.brief.writer.fallback === undefined) return false;
-  const wait = FALLBACK_RETRY_WAITS_MS[slot.retries ?? 0];
+  const { state } = slot;
+  const endedAt =
+    state.status === "failed"
+      ? state.at
+      : state.status === "ready" && state.brief.writer.fallback !== undefined
+        ? state.brief.writtenAt
+        : null;
+  const wait = RETRY_WAITS_MS[slot.retries ?? 0];
   return (
+    endedAt !== null &&
     slot.lasting !== true &&
     wait !== undefined &&
-    nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(slot.state.brief.writtenAt)) >= wait
+    nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(endedAt)) >= wait
   );
 }
 
@@ -224,7 +231,6 @@ const make = Effect.gen(function* () {
   let notes: Array<CeoNote> = [];
   let noteCount = 0;
   let streak = NO_STREAK;
-  let subscribers = 0;
   let enabled = false;
   /** The first full read of the threads is done; until then there is no line to show. */
   let loaded = false;
@@ -426,7 +432,10 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.exit);
       const endedAtMs = yield* Clock.currentTimeMillis;
       // A newer state of the thread took the slot; its own write covers it.
-      if (briefs.get(threadId)?.briefKey !== entry.briefKey) return;
+      const slot = briefs.get(threadId);
+      if (slot?.briefKey !== entry.briefKey) return;
+      // A new try of the writer counts once it ends, brief or not, so a cancelled one doesn't.
+      const retries = slot.retrying === true ? (slot.retries ?? 0) + 1 : slot.retries;
       if (Exit.isSuccess(written)) {
         const brief: CeoBrief = {
           ...written.value.content,
@@ -441,9 +450,6 @@ const make = Effect.gen(function* () {
             ...(written.value.fallback === undefined ? {} : { fallback: written.value.fallback }),
           },
         };
-        // A new try of the writer counts once it ends with a brief, so a cancelled one doesn't.
-        const slot = briefs.get(threadId);
-        const retries = slot?.retrying === true ? (slot.retries ?? 0) + 1 : slot?.retries;
         briefs.set(threadId, {
           briefKey: entry.briefKey,
           state: { status: "ready", brief },
@@ -461,6 +467,7 @@ const make = Effect.gen(function* () {
             message: "The brief could not be written.",
             at: iso(endedAtMs),
           },
+          ...(retries === undefined ? {} : { retries }),
         });
       }
       yield* rebuild();
@@ -473,7 +480,7 @@ const make = Effect.gen(function* () {
             const slot = briefs.get(entry.shell.id);
             if (slot?.briefKey !== entry.briefKey) return;
             if (slot.state.status === "writing") briefs.delete(entry.shell.id);
-            // The fallback stays, and the uncounted try runs again on a later pass.
+            // The fallback or failure stays, and the uncounted try runs again on a later pass.
             else if (slot.retrying === true)
               briefs.set(entry.shell.id, { ...slot, retrying: false });
           }),
@@ -833,21 +840,7 @@ const make = Effect.gen(function* () {
   const subscribe: CeoMode["Service"]["subscribe"] = Stream.unwrap(
     Effect.gen(function* () {
       if (!(yield* ensureEnabled)) return yield* new CeoModeError({ reason: "disabled" });
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          subscribers += 1;
-          // A new session retries the briefs that failed in the last one.
-          if (subscribers === 1) {
-            for (const [threadId, slot] of briefs) {
-              if (slot.state.status === "failed") briefs.delete(threadId);
-            }
-          }
-        }).pipe(Effect.andThen(rebuild())),
-        () =>
-          Effect.sync(() => {
-            subscribers -= 1;
-          }),
-      );
+      yield* rebuild();
       const lineChanges = SubscriptionRef.changes(lineRef).pipe(
         Stream.filter((line): line is CeoLine => line !== null),
       );
