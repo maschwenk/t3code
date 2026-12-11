@@ -169,14 +169,18 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       };
     }
     case "settle": {
-      const readback = Option.getOrNull(decodeBareInput(call.input))?.readback;
+      const input = Option.getOrNull(decodeBareInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
       return {
-        act: { action: { kind: "settle" }, readback: readbackOr(readback, "Settling it.") },
+        act: { action: { kind: "settle" }, readback: readbackOr(input.readback, "Settling it.") },
       };
     }
     case "skip": {
-      const readback = Option.getOrNull(decodeBareInput(call.input))?.readback;
-      return { act: { action: { kind: "skip" }, readback: readbackOr(readback, "Skipping it.") } };
+      const input = Option.getOrNull(decodeBareInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
+      return {
+        act: { action: { kind: "skip" }, readback: readbackOr(input.readback, "Skipping it.") },
+      };
     }
     default:
       return { problem: UNREADABLE };
@@ -218,12 +222,14 @@ export function planVoiceAction(
   for (const [index, call] of rest.entries()) {
     if (index === 0 && call.name === "snooze") {
       const input = Option.getOrNull(decodeSnoozeInput(call.input));
+      // An unreadable snooze must not turn into the default one.
+      if (input === null) return { act: null, readMore: null, problems: [UNREADABLE] };
       const snooze: SnoozeRequest =
-        input?.until === undefined ? { snoozeAfter: {} } : snoozeAfterMessage(input.until, nowMs);
+        input.until === undefined ? { snoozeAfter: {} } : snoozeAfterMessage(input.until, nowMs);
       if ("problem" in snooze) return { act: null, readMore: null, problems: [snooze.problem] };
       const action = withSnooze(act.action, snooze.snoozeAfter ?? {});
       if (action !== null) {
-        const then = lowerFirst(readbackOr(input?.readback, "Snoozing"));
+        const then = lowerFirst(readbackOr(input.readback, "Snoozing"));
         act = { action, readback: `${act.readback.replace(/[.!]$/, "")}, then ${then}` };
         continue;
       }

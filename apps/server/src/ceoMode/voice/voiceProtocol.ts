@@ -172,6 +172,17 @@ export const outputHold = (state: OutputState, nowMs: number): OutputState =>
 export const outputRelease = (state: OutputState, nowMs: number): OutputState =>
   state.heldSince === null ? state : { ...state, heldSince: null, droppingSince: nowMs };
 
+/**
+ * Whether the voice finished a result sent at `since`: its words were heard, its audio went out,
+ * and it has been quiet for `pauseMs` since. The words can arrive before their audio.
+ */
+export const answerFinished = (
+  state: OutputState,
+  answer: { readonly since: number; readonly said: boolean },
+  nowMs: number,
+  pauseMs: number,
+) => answer.said && state.speechEnd > answer.since && nowMs >= outputTalkingUntil(state) + pauseMs;
+
 /** Whether the voice's words are being dropped, so their transcript is not shown either. */
 export const outputDropping = (state: OutputState) =>
   state.heldSince !== null || state.droppingSince !== null;

@@ -115,6 +115,23 @@ describe("planVoiceAction", () => {
     assert.deepStrictEqual(plan(), { act: null, readMore: null, problems: [] });
   });
 
+  it("settles, skips or snoozes nothing when the tool's input is unreadable", () => {
+    const unreadable = {
+      act: null,
+      readMore: null,
+      problems: ["Something went wrong reading that request; nothing changed."],
+    };
+    // The CLI route turns input that is not JSON into null.
+    assert.deepStrictEqual(plan(call("settle", null)), unreadable);
+    assert.deepStrictEqual(plan(call("skip", { readback: 7 })), unreadable);
+    // A broken snooze after a message must not become the default 8 AM one.
+    assert.deepStrictEqual(
+      plan(call("reply", { message: "merge it" }), call("snooze", { until: 12_345 })),
+      unreadable,
+    );
+    assert.deepStrictEqual(plan(call("option", { number: 1 }), call("snooze", null)), unreadable);
+  });
+
   it("snoozes to the server's default without a time, and to an exact time with one", () => {
     assert.deepStrictEqual(plan(call("snooze", {})).act?.action, { kind: "snooze" });
     assert.deepStrictEqual(plan(call("snooze", { until: "2026-12-11T15:30:00Z" })).act?.action, {
