@@ -157,6 +157,8 @@ export interface Preferences {
   readonly themeMode?: MobileThemeMode;
   /** Bufos stand in for the T3 Code wordmark in the header. */
   readonly bufoMode?: boolean;
+  /** CEO mode plays no sounds on this device; haptics stay on. */
+  readonly ceoSoundsMuted?: boolean;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
@@ -266,6 +268,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
     bufoMode?: boolean;
+    ceoSoundsMuted?: boolean;
     androidNavigationStyle?: AndroidNavigationStyle;
     baseFontSize?: number;
     fontId?: MobileFontId;
@@ -456,6 +459,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.bufoMode === "boolean") {
     preferences.bufoMode = parsed.bufoMode;
+  }
+  if (typeof parsed.ceoSoundsMuted === "boolean") {
+    preferences.ceoSoundsMuted = parsed.ceoSoundsMuted;
   }
   if (typeof parsed.threadRowLayout === "object" && parsed.threadRowLayout !== null) {
     preferences.threadRowLayout = Object.fromEntries(

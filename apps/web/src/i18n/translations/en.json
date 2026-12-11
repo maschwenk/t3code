@@ -1,4 +1,11 @@
 {
+  "6bd765154b2ec517": ["New record: ", ["count"], " threads working at once"],
+  "ad52ab194b9a3dd3": ["New record: ", ["hours"], " working hours in a day"],
+  "d487dd1bd46c111f": ["New best combo: ", ["count"], " answers in a row"],
+  "0f31682a17c49180": [["used"], "% used"],
+  "de441bdbd02652f1": ["On pace for ", ["projected"], "%, runs out before the reset"],
+  "450eb8b556757a1d": ["On pace for ", ["projected"], "%, ", ["unused"], "% left unused"],
+  "569024f077ac0034": ["On pace for ", ["projected"], "%"],
   "58340a699c9ec941": "Side chat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],
@@ -10417,7 +10424,6 @@
   "4dd4656ecbf1e048": "Set up",
   "f70dcd91536eb023": "Context window",
   "000eb0d8ff801e9b": "Context",
-  "0f31682a17c49180": [["used"], "% used"],
   "dd447f5d45485234": [["usedTokens"], " tokens used"],
   "a082cfba804653ff": ["Context: ", ["used"], "% used"],
   "c881c77ced4aa81e": ["Context: ", ["usedTokens"], " tokens used"],
@@ -22150,6 +22156,78 @@
   "819c3ca502415a0b": "The local environment is disabled.",
   "79183ccad52902e4": "Terminal input",
   "44d5235a44eca3e1": "Terminal scrollback",
+  "140590becbf5d6da": [["name"], " ", ["window"], ": ", ["pace"]],
+  "69e63a80f2a66318": [
+    "Input and output tokens per minute across every thread, over the last ",
+    ["minutes"],
+    " minutes"
+  ],
+  "4370433d29ed2ace": [
+    "Counting started less than ",
+    ["minutes"],
+    " minutes ago, so this reads low for now"
+  ],
+  "02af22526cedffd1": "tokens/min",
+  "15545829563e66cd": "warming up",
+  "29ba2aa8d94c9caf": [["title"], ", starting"],
+  "b36a55814040c4f7": "working",
+  "999cb4c6ee9f4d68": "Working threads",
+  "3c07c4f6f5629371": [
+    "record ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "aac13e88a6b87131": "Fleet",
+  "66759dcc1078e816": "Turn CEO mode sounds on",
+  "b2ce6cd9e21ff35b": "Mute CEO mode sounds",
+  "ab92d0d0077196c0": [["count"], " answers in a row"],
+  "f89b76da6e86c1c4": "Answers in a row, each within a minute of the last. Answer the next card before the ring runs out.",
+  "7253c6e6b8b65f6f": "Today and best days",
+  "76482480611ff80d": "Most working at once",
+  "9d6fd9556ce6e5a9": "Working hours",
+  "534bdd2787eaa4ce": "Best combo",
+  "26918a137078767a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "today"
+    }
+  ],
+  "29464afd32085e46": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        "on",
+        " ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "db046871e24073f1": "Today",
+  "16b54747bdf083a6": "Best day",
+  "c57d3045765eefce": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cards answered today"
+  ],
   "b10c32722fb81062": ["Slide ", ["number"]],
   "d27c0abf15356201": "This browser cannot draw slides.",
   "687612b219717474": "Preview limited to presentations with 1 to 500 slides.",

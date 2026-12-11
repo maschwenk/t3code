@@ -275,6 +275,14 @@
       "types": "./src/clock.ts",
       "default": "./src/clock.ts"
     },
+    "./ceo-motivators": {
+      "types": "./src/ceoMotivators.ts",
+      "default": "./src/ceoMotivators.ts"
+    },
+    "./ceo-motivator-sounds": {
+      "types": "./src/ceoMotivatorSounds.ts",
+      "default": "./src/ceoMotivatorSounds.ts"
+    },
     "./delayed-status": {
       "types": "./src/delayedStatus.ts",
       "default": "./src/delayedStatus.ts"

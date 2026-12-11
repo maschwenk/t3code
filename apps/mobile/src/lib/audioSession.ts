@@ -21,6 +21,49 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+type InterfaceSound = {
+  play(): void;
+  pause(deactivateSession?: boolean): void;
+  seekTo(seconds: number): Promise<void>;
+};
+
+// The last interface sound started; whoever takes the session next stops it.
+let interfaceSound: InterfaceSound | null = null;
+
+function stopInterfaceSound() {
+  const sound = interfaceSound;
+  interfaceSound = null;
+  try {
+    // Keeps the session up for its new owner, as pauseAudioPlayer does.
+    sound?.pause(false);
+  } catch {}
+}
+
+/**
+ * Plays a short interface sound, mixed with other apps' audio and silenced by the ring switch.
+ * Skipped while anything in this app holds the session, checked again after each native call: a
+ * mode change would stop the recorder, and a chime over speech or a voice call is noise. A
+ * recorder's release turns Expo's playback off, so the mixing mode is set and playback turned on.
+ */
+export function playInterfaceSound(player: InterfaceSound) {
+  return enqueue(async () => {
+    if (owner !== null) return;
+    await setAudioModeAsync({
+      allowsRecording: false,
+      interruptionMode: "mixWithOthers",
+      playsInSilentMode: false,
+      shouldPlayInBackground: false,
+    });
+    if (owner !== null) return;
+    await setIsAudioActiveAsync(true);
+    if (owner !== null) return;
+    await player.seekTo(0);
+    if (owner !== null) return;
+    interfaceSound = player;
+    player.play();
+  });
+}
+
 export function pauseAudioPlayer(player: { pause(deactivateSession?: boolean): void }): void {
   // Expo Audio otherwise deactivates iOS's shared session 100 ms after pause,
   // even when a video or recorder has already taken ownership.
@@ -52,6 +95,8 @@ export function acquireAudioSession(
   // Publish before cancelling the old player, including callbacks already queued by Expo.
   AudioModule.setAudioSessionOwner?.(true);
   owner = token;
+  // A chime still ringing would play into the microphone or over speech.
+  stopInterfaceSound();
   if (previous && !previous.released) previous.onCancel?.();
   return token;
 }

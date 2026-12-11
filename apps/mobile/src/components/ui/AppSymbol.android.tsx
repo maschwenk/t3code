@@ -59,6 +59,9 @@ import IconDotsVertical from "@tabler/icons-react-native/IconDotsVertical";
 import IconDotsCircleHorizontal from "@tabler/icons-react-native/IconDotsCircleHorizontal";
 import IconEdit from "@tabler/icons-react-native/IconEdit";
 import IconVolume from "@tabler/icons-react-native/IconVolume";
+import IconVolumeOff from "@tabler/icons-react-native/IconVolumeOff";
+import IconTrophy from "@tabler/icons-react-native/IconTrophy";
+import IconFlame from "@tabler/icons-react-native/IconFlame";
 import IconExternalLink from "@tabler/icons-react-native/IconExternalLink";
 import IconEyeOff from "@tabler/icons-react-native/IconEyeOff";
 import IconEye from "@tabler/icons-react-native/IconEye";
@@ -215,6 +218,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   moon: IconMoon,
   "ellipsis.circle": IconDotsCircleHorizontal,
   "envelope.badge": IconMail,
+  "flame.fill": IconFlame,
   "exclamationmark.triangle": IconAlertTriangle,
   "exclamationmark.circle": IconAlertCircle,
   eye: IconEye,
@@ -271,11 +275,13 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "slider.horizontal.3": IconAdjustmentsHorizontal,
   "square.and.arrow.up": IconShare,
   "speaker.wave.2": IconVolume,
+  "speaker.slash": IconVolumeOff,
   "square.and.pencil": IconEdit,
   "square.on.square": IconCopy,
   "square.grid.2x2": IconApps,
   "square.split.2x1": IconLayoutColumns,
   star: IconStar,
+  trophy: IconTrophy,
   "star.fill": IconStarFilled,
   "sun.max": IconSun,
   "stop.fill": IconPlayerStopFilled,
