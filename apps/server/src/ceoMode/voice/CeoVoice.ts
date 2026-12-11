@@ -473,11 +473,12 @@ const make = Effect.gen(function* () {
       speech = QUIET;
       buffered = [];
       keepEverything = false;
+      yield* emitState;
+      // Before the link is dropped: its seconds count only once the close records them.
+      yield* emitUsage(nowMs);
       const closingLink = link;
       link = null;
       if (closingLink !== null) yield* closingLink.close.pipe(Effect.forkIn(scope));
-      yield* emitState;
-      yield* emitUsage(nowMs);
     });
 
     const stopForCap = Effect.fn("CeoVoice.stopForCap")(function* (nowMs: number) {
@@ -694,6 +695,7 @@ const make = Effect.gen(function* () {
             output,
             { durationMs: pcmDurationMs(bytes.length), level: pcmLevel(bytes) },
             nowMs,
+            speech.speaking,
           );
           output = step.state;
           if (step.relay) yield* emit({ type: "audio", pcm: event.delta });

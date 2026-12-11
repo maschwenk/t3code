@@ -152,6 +152,22 @@ describe("assistant audio relay", () => {
     assert.deepStrictEqual(relay(interrupted, [[8_100, SPEECH]]).relayed, [true]);
   });
 
+  it("keeps dropping the interrupted answer through its pauses while the user is still talking", () => {
+    let state = outputBargeIn(5_000);
+    const relayed: Array<boolean> = [];
+    for (const [nowMs, chunk] of [
+      [5_100, SILENCE],
+      [5_200, SPEECH],
+    ] as const) {
+      const step = nextOutputState(state, chunk, nowMs, true);
+      state = step.state;
+      relayed.push(step.relay);
+    }
+    assert.deepStrictEqual(relayed, [false, false]);
+    // Once the user stops, the next answer plays.
+    assert.isTrue(nextOutputState(state, SILENCE, 5_300, false).relay);
+  });
+
   it("counts the voice as talking while the client says it is still playing", () => {
     const playing = outputPlayback(OUTPUT_IDLE, true, 1_000);
     assert.isAbove(outputTalkingUntil(playing), 10_000);

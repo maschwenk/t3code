@@ -80,7 +80,7 @@ export function nextSpeechState(
 const OUTPUT_SILENCE_LEVEL = 100;
 /** Silence relayed after speech, so pauses inside an answer survive and the rest is not sent. */
 const MAX_PAUSE_MS = 1_000;
-/** How long after a barge-in the interrupted answer's speech is still dropped. */
+/** The longest a barge-in drops the interrupted answer, however long the user talks. */
 const DROP_MAX_MS = 3_000;
 /** How long a client's "still playing" counts without another report. */
 const CLIENT_PLAYING_MS = 15_000;
@@ -90,7 +90,7 @@ export interface OutputState {
   readonly playbackEnd: number;
   /** When the last relayed speech finishes playing, by the server's count. */
   readonly speechEnd: number;
-  /** Set by a barge-in: the interrupted answer is dropped until it falls silent. */
+  /** Set by a barge-in: the interrupted answer is dropped until the user stops and it falls silent. */
   readonly droppingSince: number | null;
   /**
    * Until when the client says it is still playing. Kept apart from `speechEnd`: a client also
@@ -113,15 +113,21 @@ export const outputTalkingUntil = (state: OutputState) =>
 /**
  * Whether to relay one chunk of assistant audio, assuming the client plays each chunk at the
  * later of its arrival and the end of the one before. Silence is relayed only as a pause right
- * after speech; after a barge-in, speech is dropped until the endpoint goes silent.
+ * after speech. After a barge-in, speech is dropped while the user is still talking and until the
+ * endpoint goes silent: a pause in the interrupted answer is not its end.
  */
 export function nextOutputState(
   state: OutputState,
   chunk: { readonly durationMs: number; readonly level: number },
   nowMs: number,
+  userSpeaking = false,
 ): { readonly state: OutputState; readonly relay: boolean } {
   const speech = chunk.level >= OUTPUT_SILENCE_LEVEL;
-  if (state.droppingSince !== null && speech && nowMs - state.droppingSince < DROP_MAX_MS) {
+  if (
+    state.droppingSince !== null &&
+    (speech || userSpeaking) &&
+    nowMs - state.droppingSince < DROP_MAX_MS
+  ) {
     return { state, relay: false };
   }
   const start = Math.max(state.playbackEnd, nowMs);
