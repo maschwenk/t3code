@@ -9183,6 +9183,133 @@
   "984c25ffcae69300": "Añadir backend",
   "08570ee0982df89d": "Emparejando...",
   "3bbae7c96b6cbfc3": "Abrir app",
+  "31a2fd03ea34ffed": ["Too late to undo: ", ["summary"]],
+  "5d1809c5ca117a35": "Leave settled",
+  "3ab9b1e0de1bc985": "Settle",
+  "1717208a2a27a3ca": "Snooze to 8 AM",
+  "73e57d4ff318c633": "Skip",
+  "9748d5db7dbcc99c": "Reply",
+  "5a05ba662c84ec16": "Current card",
+  "c9f6fab93f8e9c38": "Answers",
+  "81a8067b4922e7f8": "Card actions",
+  "3c5bd60cebed6cdb": ["Reply to ", ["title"]],
+  "290a918d8580600d": "Type the answer to its question",
+  "7aa90723137be652": "Type a message for the thread",
+  "df86d0973b334280": "Needs your approval",
+  "26ea1bc60a71e117": "Waiting on you",
+  "f10dbc76fdde629f": "Finished",
+  "fad8eaf1d6cdd800": "Idle",
+  "2d11c63f9cf063f6": "Settled too early?",
+  "2a1adc374948a52f": "Nothing needs you",
+  "5a5df7abd63f7b55": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 working",
+        "other": ["All ", ["count"], " working"]
+      }
+    ]
+  ],
+  "d4761b92972a173d": "No threads are working. A chime plays when one needs you.",
+  "478c59b5f914cf19": "A chime plays when one needs you.",
+  "fffffb43e4bafe59": [
+    "This session: ",
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 card",
+        "other": [["count"], " cards"]
+      }
+    ],
+    ", ",
+    ["sent"],
+    " sent, ",
+    ["settled"],
+    " settled, ",
+    ["snoozed"],
+    " snoozed"
+  ],
+  "cec1859d46cb47dd": "Actions you can still undo",
+  "608c411bd4deccc2": ["Undo: ", ["summary"]],
+  "77dae62885d7e0db": "Loading the line…",
+  "b6626bd79c0b1dda": "skipped once",
+  "42bb0b6edbdaca04": "Approve or decline it in the thread.",
+  "fe1b835373279a05": "Answer it in the thread.",
+  "8a29faafd61683ed": "Send",
+  "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
+  "5e3f9ee19609aeaf": [
+    "Up next: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1abb8d0133c082c1": "This card is next to be written.",
+  "6306dc0a6252a65d": [
+    "Writing this card, started ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a37effd042fe068a": [
+    "Could not write this card: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "905e209aa6a9fab0": "Needs nothing from you.",
+  "343dc88bd431f42e": [
+    "Needs: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
+  "a0d21e8610f40e42": "Undo",
+  "52bdb093e5c65ba2": "CEO mode breadcrumb",
+  "d3edc56f71df546b": "The card action did not reach the machine.",
+  "77932f5f15a7532e": [["toGo"], " to go · ", ["working"], " working"],
+  "559d9ab427e7e56d": "Card",
+  "65b85cbbcd9394f9": "The undo did not reach the machine.",
+  "1c96eb582a1d7534": "Text",
+  "e8390228d598643b": "Leer en voz alta",
+  "6d0e30f2ed8ef3cc": "Voice",
+  "416842b3691f2186": "How CEO mode talks to you",
+  "cd4d5b0972d6bdfa": [["mode"], " is coming in a later version"],
+  "33059c5f551d678f": "CEO mode",
+  "a9a2220a7676e90e": "No environment connected",
+  "159106deb5fe0897": "CEO mode shows up once this app is connected to the machine running your threads.",
+  "18a9957c94d6f880": "CEO mode is off",
+  "4f17ff31b510742a": [
+    "Turn it on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "caeebd097e78db7c": "CEO mode was turned off",
+  "34c10a33cf85a12a": [
+    "Turn it back on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "843db77785cda4c1": "CEO mode",
+  "b6de299df2defd7e": ["CEO mode, ", ["count"], " to go"],
+  "4963c6955bddfb92": "Cargando el hilo…",
   "4ece402ab42212cd": [["seconds"], " s"],
   "8e4c1631604e90ae": [["minutes"], " min ", ["seconds"], " s"],
   "bd43ef78050fc7b2": [["hours"], " h ", ["minutes"], " min"],
@@ -12245,7 +12372,6 @@
   "8fb4451717425201": "Vista previa del vídeo",
   "2d65ecab1d4b2e9e": "Vista previa de audio",
   "6b15826a94660c9d": "Pausar narración",
-  "e8390228d598643b": "Leer en voz alta",
   "db2ceba8607de735": "No se pudo reproducir la narración.",
   "23bbde5000dbfcac": ["Capítulo ", ["number"]],
   "2eadad21918d4f2e": "Capítulo anterior",
@@ -16000,7 +16126,6 @@
   ],
   "4bf700ad94c0c486": "Ya he añadido el atajo",
   "9a371bc5b204c437": "Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CEO mode closed.",
-  "843db77785cda4c1": "CEO mode",
   "8a656a5dc0891e97": "Brief model not saved",
   "446952bf3a278872": "The model and effort that read a stalled thread and write its card. Higher effort writes better briefs but takes longer. Each brief is kept until its thread changes.",
   "5ba95f54dcb81e12": "CEO mode brief model",
@@ -17270,6 +17395,12 @@
   "81af34b9e2bb4ed7": "Hilo: fijar",
   "8298dd9ebe225f36": "Hilo: regenerar título",
   "e1fd2948276c18e3": "Hilo: deshacer",
+  "98ba8cad7152a47a": "CEO mode: Settle",
+  "57f555bfc7f5d4e4": "CEO mode: Snooze to 8 AM",
+  "f4204ff99630190a": "CEO mode: Skip",
+  "17438e516674d507": "CEO mode: Open thread",
+  "98374e5d4e418552": "CEO mode: Reply",
+  "f28ff2b3329c3ebc": "CEO mode: Microphone",
   "a3bcedcc70a86ee9": "Uso: coste",
   "b8816b28178657f0": "Uso: tokens",
   "933f40af3b5876b3": "Uso: límites",
@@ -17282,6 +17413,7 @@
   "12d674360d35e41c": "Vista previa: buscar en la página",
   "1ff0e38c0910f5b9": ["Hilo: saltar: ", ["n"]],
   "e4578896f73e2944": ["Selector de modelos: saltar: ", ["n"]],
+  "e51ec5ca695bf7c9": ["CEO mode: Answer ", ["n"]],
   "c173c8bbc749f2b9": ["Ejecutar script: ", ["name"]],
   "1e7d2b8d44b85e9a": "Buscar atajos de teclado",
   "780aba71ed14255d": ["Condición desconocida: ", ["condition"]],
@@ -22395,7 +22527,6 @@
   "9dfd96ff959515b2": "Agente",
   "994e0d1af89fc587": [["step"], " · transcripción"],
   "16f1a3f1b6ae2035": "Este hilo ya no existe.",
-  "4963c6955bddfb92": "Cargando el hilo…",
   "11dd359b78813cb2": "Ruta de navegación de flujos de trabajo",
   "6dee991a67aeabcf": "Entorno",
   "aef880ea5764d8c4": "Selecciona primero una ejecución",

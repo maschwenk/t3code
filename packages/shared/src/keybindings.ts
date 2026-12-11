@@ -1,4 +1,5 @@
 import {
+  CEO_OPTION_KEYBINDING_COMMANDS,
   type KeybindingRule,
   type KeybindingShortcut,
   type KeybindingWhenNode,
@@ -156,6 +157,17 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+2", command: "usage.period.week", when: "usagePageOpen" },
   { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
   { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
+  ...CEO_OPTION_KEYBINDING_COMMANDS.map((command, index) => ({
+    key: `${index + 1}`,
+    command,
+    when: "ceoModeOpen",
+  })),
+  { key: "s", command: "ceo.settle", when: "ceoModeOpen" },
+  { key: "z", command: "ceo.snooze", when: "ceoModeOpen" },
+  { key: "arrowright", command: "ceo.skip", when: "ceoModeOpen" },
+  { key: "o", command: "ceo.open", when: "ceoModeOpen" },
+  { key: "r", command: "ceo.reply", when: "ceoModeOpen" },
+  { key: "space", command: "ceo.mic", when: "ceoModeOpen" },
 ];
 
 function normalizeKeyToken(token: string): string {

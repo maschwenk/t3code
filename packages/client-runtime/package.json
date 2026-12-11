@@ -403,6 +403,10 @@
       "types": "./src/state/server.ts",
       "default": "./src/state/server.ts"
     },
+    "./state/ceo-mode": {
+      "types": "./src/state/ceoMode.ts",
+      "default": "./src/state/ceoMode.ts"
+    },
     "./state/outdatedServerUpdate": {
       "types": "./src/state/outdatedServerUpdate.ts",
       "default": "./src/state/outdatedServerUpdate.ts"

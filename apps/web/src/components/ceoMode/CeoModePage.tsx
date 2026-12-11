@@ -1,0 +1,278 @@
+import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import { CeoModeError, type CeoCard, type EnvironmentId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { T, useGT, useMessages } from "gt-react";
+import { CrownIcon } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { isElectron } from "../../env";
+import { randomUUID } from "../../lib/utils";
+import { useConnectedEnvironmentIds } from "../../state/environments";
+import { ceoMode, useCeoEnvironmentId } from "../../state/ceoMode";
+import { useEnvironmentQuery } from "../../state/query";
+import { primaryServerKeybindingsAtom } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { SidebarInset } from "../ui/sidebar";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { armCeoChime, playCeoChime } from "./ceoChime";
+import { type CeoCallOutcome, CeoCardView, useCeoShownCard } from "./CeoCardView";
+import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
+import { CeoThreadPane } from "./CeoThreadPane";
+import { CEO_VIEW_MODES_READY, type CeoViewMode, useCeoViewMode } from "./ceoViewMode";
+
+const isCeoModeError = Schema.is(CeoModeError);
+
+/** CEO mode: one stalled thread at a time, the card on the right and the thread itself on the left. */
+export function CeoModePage() {
+  const environmentId = useCeoEnvironmentId();
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      {environmentId === null ? (
+        <CeoModeUnavailable />
+      ) : (
+        <CeoModeScreen key={environmentId} environmentId={environmentId} />
+      )}
+    </SidebarInset>
+  );
+}
+
+function CeoModeHeader(props: { readonly children?: ReactNode }) {
+  const gt = useGT();
+  return (
+    <WorkspacePageHeader electron={isElectron} className="relative border-b bg-background">
+      <WorkspaceBreadcrumb ariaLabel={gt`CEO mode breadcrumb`}>
+        <WorkspaceBreadcrumbItem current>
+          <h1 className="truncate">
+            <T>CEO mode</T>
+          </h1>
+        </WorkspaceBreadcrumbItem>
+      </WorkspaceBreadcrumb>
+      {props.children}
+    </WorkspacePageHeader>
+  );
+}
+
+function CeoModeUnavailable() {
+  const connected = useConnectedEnvironmentIds();
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <CeoModeHeader />
+      <Empty className="flex-1">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <CrownIcon />
+          </EmptyMedia>
+          {connected.length === 0 ? (
+            <>
+              <EmptyTitle>
+                <T>No environment connected</T>
+              </EmptyTitle>
+              <EmptyDescription>
+                <T>
+                  CEO mode shows up once this app is connected to the machine running your threads.
+                </T>
+              </EmptyDescription>
+            </>
+          ) : (
+            <>
+              <EmptyTitle>
+                <T>CEO mode is off</T>
+              </EmptyTitle>
+              <EmptyDescription>
+                <T>
+                  Turn it on in{" "}
+                  <Link to="/settings/labs" className="underline underline-offset-2">
+                    Settings → Labs
+                  </Link>
+                  .
+                </T>
+              </EmptyDescription>
+            </>
+          )}
+        </EmptyHeader>
+      </Empty>
+    </div>
+  );
+}
+
+function outcomeOf<A>(
+  result: AtomCommandResult<A, unknown>,
+  fallback: string,
+  resolve: ReturnType<typeof useMessages>,
+): CeoCallOutcome<A> {
+  if (result._tag === "Success") return { kind: "answered", result: result.value };
+  if (isAtomCommandInterrupted(result)) return { kind: "failed", message: fallback };
+  return {
+    kind: "failed",
+    message: errorDisplayMessage(squashAtomCommandFailure(result), resolve) ?? fallback,
+  };
+}
+
+function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const navigate = useNavigate();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const live = useEnvironmentQuery(ceoMode.live({ environmentId, input: {} }));
+  const canAct = useAtomValue(ceoMode.act.permissionAtom(environmentId));
+  const act = useAtomCommand(ceoMode.act, { label: "CEO mode card action", reportFailure: false });
+  const undo = useAtomCommand(ceoMode.undo, { label: "CEO mode undo", reportFailure: false });
+  const [viewMode, setViewMode] = useCeoViewMode();
+  const line = live.data?.line ?? null;
+  const fleet = live.data?.fleet ?? null;
+  const shown = useCeoShownCard(line);
+  const card = shown.card;
+  const switchedOff = isCeoModeError(live.failure) && live.failure.reason === "disabled";
+
+  const openThread = (target: CeoCard) =>
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(environmentId, target.threadId)),
+    });
+
+  const failedAction = gt`The card action did not reach the machine.`;
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" data-ceo-mode>
+      <CeoModeHeader>
+        {line === null ? null : (
+          <p className="shrink-0 text-sm text-muted-foreground tabular-nums">
+            {gt`${{ toGo: line.toGo }} to go · ${{ working: line.working }} working`}
+          </p>
+        )}
+        <div className="min-w-0 flex-1" />
+        <span className="shrink-0 [-webkit-app-region:no-drag]">
+          <CeoModeSwitch mode={viewMode} onModeChange={setViewMode} />
+        </span>
+      </CeoModeHeader>
+      <CeoMotivatorsSlot fleet={fleet} line={line} />
+      {switchedOff ? (
+        <Empty className="flex-1">
+          <EmptyHeader>
+            <EmptyTitle>
+              <T>CEO mode was turned off</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              <T>
+                Turn it back on in{" "}
+                <Link to="/settings/labs" className="underline underline-offset-2">
+                  Settings → Labs
+                </Link>
+                .
+              </T>
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : live.error !== null && line === null ? (
+        <p className="p-6 text-sm text-destructive" role="alert">
+          {live.error}
+        </p>
+      ) : (
+        <div className="flex min-h-0 min-w-0 flex-1">
+          {/* Below md there is room for one thing, and the card is that thing. */}
+          {card === null ? null : (
+            <div className="hidden min-h-0 min-w-0 flex-1 flex-col border-r md:flex">
+              <CeoThreadPane
+                threadRef={scopeThreadRef(environmentId, card.threadId)}
+                onOpenFull={() => openThread(card)}
+              />
+            </div>
+          )}
+          <aside
+            aria-label={gt`Card`}
+            className={
+              card === null
+                ? "flex min-h-0 min-w-0 flex-1 flex-col"
+                : "flex min-h-0 w-full min-w-0 flex-col md:w-[26rem] md:shrink-0 lg:w-[30rem]"
+            }
+          >
+            <CeoCardView
+              line={line}
+              shown={shown}
+              keybindings={keybindings}
+              canAct={canAct}
+              act={async (target, action, via) =>
+                outcomeOf(
+                  await act({
+                    environmentId,
+                    input: {
+                      threadId: target.threadId,
+                      briefKey: target.briefKey,
+                      action,
+                      via,
+                      source: "web",
+                      clientActionId: randomUUID(),
+                    },
+                  }),
+                  failedAction,
+                  resolve,
+                )
+              }
+              undo={async (actionId) =>
+                outcomeOf(
+                  await undo({ environmentId, input: { actionId } }),
+                  gt`The undo did not reach the machine.`,
+                  resolve,
+                )
+              }
+              onOpenThread={openThread}
+              onGesture={armCeoChime}
+              chime={playCeoChime}
+            />
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CeoModeSwitch(props: {
+  readonly mode: CeoViewMode;
+  readonly onModeChange: (mode: CeoViewMode) => void;
+}) {
+  const gt = useGT();
+  const modes = [
+    { value: "text", label: gt({ context: "CEO mode: answer by tapping and typing" })`Text` },
+    { value: "read_aloud", label: gt`Read aloud` },
+    { value: "voice", label: gt({ context: "CEO mode: talk and listen" })`Voice` },
+  ] as const;
+  return (
+    <ToggleGroup
+      aria-label={gt`How CEO mode talks to you`}
+      variant="segmented"
+      value={[props.mode]}
+      onValueChange={(next) => {
+        const picked = modes.find((mode) => mode.value === next[0]);
+        if (picked !== undefined && CEO_VIEW_MODES_READY.has(picked.value)) {
+          props.onModeChange(picked.value);
+        }
+      }}
+    >
+      {modes.map((mode) => {
+        const ready = CEO_VIEW_MODES_READY.has(mode.value);
+        return (
+          <Toggle
+            key={mode.value}
+            value={mode.value}
+            disabled={!ready}
+            title={ready ? mode.label : gt`${{ mode: mode.label }} is coming in a later version`}
+          >
+            {mode.label}
+          </Toggle>
+        );
+      })}
+    </ToggleGroup>
+  );
+}

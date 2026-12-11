@@ -283,6 +283,7 @@ const KEYBINDING_GROUPS = [
     prefixes: ["theme", "appearance", "themeEditor"],
   },
   { id: "scripts", title: msg("Project scripts"), prefixes: ["script"] },
+  { id: "ceoMode", title: msg("CEO mode"), prefixes: ["ceo"] },
 ] as const;
 const OTHER_KEYBINDING_GROUP = {
   id: "other",
@@ -537,6 +538,12 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.pin": msg("Thread: Pin"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),
+  "ceo.settle": msg("CEO mode: Settle"),
+  "ceo.snooze": msg("CEO mode: Snooze to 8 AM"),
+  "ceo.skip": msg("CEO mode: Skip"),
+  "ceo.open": msg("CEO mode: Open thread"),
+  "ceo.reply": msg("CEO mode: Reply"),
+  "ceo.mic": msg("CEO mode: Microphone"),
 };
 
 // Whole labels: search titles keep the encoded message, which cannot nest another one.
@@ -572,6 +579,9 @@ export function commandLabel(command: KeybindingCommand, resolve: MessageResolve
   }
   if (raw.startsWith("modelPicker.jump.")) {
     return resolve(msg`Model Picker: Jump: ${{ n: raw.slice("modelPicker.jump.".length) }}`);
+  }
+  if (raw.startsWith("ceo.option.")) {
+    return resolve(msg`CEO mode: Answer ${{ n: raw.slice("ceo.option.".length) }}`);
   }
   if (raw.startsWith("script.") && raw.endsWith(".run")) {
     return resolve(
