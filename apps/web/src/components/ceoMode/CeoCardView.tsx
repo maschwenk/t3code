@@ -131,6 +131,11 @@ const ARROW_KEYS_OWNED_SELECTOR =
 // Letters there move between threads, not cards.
 const SIDEBAR_SELECTOR = '[data-slot="sidebar"]';
 const SHORTCUT_CONTEXT = { context: { ceoModeOpen: true } };
+/** A plain key wakes a sleeping voice; a lone modifier or a Cmd, Ctrl or Alt shortcut (switching apps) does not. */
+function isWakeKey(event: KeyboardEvent): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  return event.key.length === 1 || event.key === "Enter" || event.key.startsWith("Arrow");
+}
 /**
  * Keys this soon after a character typed into a text field are still typing, even once the field
  * is gone: a card leaving mid-reply takes its reply box, and the rest of the sentence must not
@@ -308,8 +313,9 @@ export function CeoCardView(props: CeoCardViewProps) {
     const stillTyping = now - typedAt.current < CEO_TYPING_PAUSE_MS;
     if (stillTyping && event.key.length === 1) typedAt.current = now;
     const command = resolveShortcutCommand(event, keybindings, SHORTCUT_CONTEXT);
-    if (command === null || !command.startsWith("ceo.") || stillTyping) return;
-    props.onGesture();
+    const ceoKey = command?.startsWith("ceo.") === true;
+    if (!stillTyping && (ceoKey || isWakeKey(event))) props.onGesture();
+    if (command === null || !ceoKey || stillTyping) return;
     if (command === "ceo.skip" && target?.closest(ARROW_KEYS_OWNED_SELECTOR)) return;
     // While voice is on, Space is the mic wherever focus is, short of a text field: a focused
     // button would otherwise take it and act on the card.

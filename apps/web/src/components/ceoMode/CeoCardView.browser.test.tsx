@@ -305,6 +305,7 @@ function Harness(props: {
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
   /** Voice is on: Space is the mic. */
   readonly onMicToggle?: () => void;
+  readonly onGesture?: () => void;
   readonly tally?: CeoSessionTallyStore;
 }) {
   const current = useSyncExternalStore(props.server.subscribe, props.server.getLine);
@@ -319,7 +320,7 @@ function Harness(props: {
       undo={props.server.undo}
       onOpenThread={props.onOpenThread ?? (() => undefined)}
       onWorkStarted={props.onWorkStarted ?? (() => undefined)}
-      onGesture={() => undefined}
+      onGesture={props.onGesture ?? (() => undefined)}
       chime={props.chime ?? (() => undefined)}
       onMicToggle={props.onMicToggle}
       tally={props.tally}
@@ -361,6 +362,35 @@ describe("CeoCardView with voice on", () => {
     await userEvent.keyboard(" ");
     expect(micToggles).toHaveBeenCalledTimes(2);
     await expect.element(reply).not.toBeInTheDocument();
+  });
+
+  it("wakes the voice on a plain key, but not on switching apps, a lone modifier, or typing a reply", async () => {
+    const server = new FakeCeoServer(
+      line([
+        card("thread-a", "Ship the login fix", {
+          brief: readyBrief("thread-a", "The login fix passed.", ["Ship it", "Hold it"]),
+        }),
+      ]),
+    );
+    const gestures = vi.fn<() => void>();
+    await using screen = await render(
+      <Harness server={server} onGesture={gestures} onMicToggle={() => undefined} />,
+    );
+    await expect.element(shownCardTitle()).toHaveTextContent("Ship the login fix");
+
+    await userEvent.keyboard("{Meta>}{Tab}{/Meta}");
+    await userEvent.keyboard("{Shift}");
+    await userEvent.keyboard("{Escape}");
+    expect(gestures).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("k");
+    expect(gestures).toHaveBeenCalledOnce();
+    await userEvent.keyboard("r");
+    await expect.element(screen.getByRole("textbox", { name: /Reply to Ship the login fix/ })).toHaveFocus();
+    expect(gestures).toHaveBeenCalledTimes(2);
+    await userEvent.keyboard("Looks good");
+    expect(gestures).toHaveBeenCalledTimes(2);
+    expect(server.acts).toEqual([]);
   });
 
   it("counts what the voice did in the session line once the cards run out", async () => {
