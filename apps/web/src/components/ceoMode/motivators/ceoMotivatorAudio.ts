@@ -33,6 +33,11 @@ export function useCeoSoundsMuted(): boolean {
   return useSyncExternalStore(subscribeMuted, () => muted);
 }
 
+/** The same mute outside React, for CEO mode sounds that are not cues, such as the chime. */
+export function ceoSoundsMuted(): boolean {
+  return muted;
+}
+
 export function setCeoSoundsMuted(next: boolean): void {
   muted = next;
   try {

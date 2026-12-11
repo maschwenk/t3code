@@ -31,6 +31,7 @@ import { armCeoChime, playCeoChime } from "./ceoChime";
 import { type CeoCallOutcome, CeoCardView, useCeoShownCard } from "./CeoCardView";
 import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
 import { CeoThreadPane } from "./CeoThreadPane";
+import { launchCardIntoFleet } from "./motivators/ceoFleetLaunch";
 import { CEO_VIEW_MODES_READY, type CeoViewMode, useCeoViewMode } from "./ceoViewMode";
 
 const isCeoModeError = Schema.is(CeoModeError);
@@ -242,6 +243,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 )
               }
               onOpenThread={openThread}
+              onWorkStarted={launchCardIntoFleet}
               onGesture={armCeoChime}
               chime={playCeoChime}
             />

@@ -13,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
 import { View, type ViewInstance } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -58,24 +58,7 @@ import { CeoStatusStrip } from "./CeoStatusStrip";
 import { CeoSummaryText } from "./CeoSummaryText";
 import { CeoSwipeCard } from "./CeoSwipeCard";
 import { showCeoWrapUp } from "./ceoWrapUp";
-
-/**
- * Flies an answered card into the header's fleet strip when the answer gives its thread work. A
- * stand-in until the strip lands; then it is `launchCardIntoFleet` from
- * `./motivators/ceoFleetLaunch`, which takes the same argument.
- */
-function launchCardIntoFleet(_launch: {
-  readonly threadId: CeoCard["threadId"];
-  readonly title: string;
-  readonly from: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  };
-}) {
-  // Nothing to fly into until the fleet strip is in the header.
-}
+import { launchCardIntoFleet } from "./motivators/ceoFleetLaunch";
 
 type CeoModeRouteScreenProps = StaticScreenProps<{ readonly environmentId: string }>;
 
@@ -135,9 +118,14 @@ function CeoModeScreen(props: {
     const next = ceoChimeStep(chimes, line);
     if (next !== chimes) setChimes(next);
   }
+  // The motivators' mute; until the saved choice loads, a phone muted earlier must not chime.
+  const soundsMuted = AsyncResult.isSuccess(preferences)
+    ? preferences.value.ceoSoundsMuted === true
+    : true;
+  const chime = useEffectEvent(() => playCeoChime(soundsMuted));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the chime, a native sound, each time a new card lands on the empty line
   useEffect(() => {
-    if (chimes.count > 0) playCeoChime();
+    if (chimes.count > 0) chime();
   }, [chimes.count]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the notification handler which machine's card view is open, until it closes
   useEffect(() => {

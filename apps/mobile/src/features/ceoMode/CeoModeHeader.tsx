@@ -7,6 +7,7 @@ import { AppText } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
 import { CEO_READY_VIEW_MODES, CEO_VIEW_MODES, type CeoViewMode } from "../../lib/ceoViewMode";
 import { cn } from "../../lib/cn";
+import { CeoMotivators } from "./motivators/CeoMotivators";
 
 const MODE_ICONS: Record<CeoViewMode, AppSymbolName> = {
   text: "textformat",
@@ -76,20 +77,9 @@ export function CeoModeHeader(props: {
         )}
       </View>
       <CeoModeSwitch mode={props.mode} onModeChange={props.onModeChange} />
-      <CeoMotivatorsSlot fleet={props.fleet} line={props.line} />
+      <CeoMotivators fleet={props.fleet} line={props.line} />
     </View>
   );
-}
-
-/**
- * Where the fleet strip and the burn gauge go. The motivators lane fills this slot from
- * `./motivators/` with the same props; until then it renders nothing.
- */
-function CeoMotivatorsSlot(_props: {
-  readonly fleet: CeoFleetStats | null;
-  readonly line: CeoLine | null;
-}) {
-  return null;
 }
 
 function CeoModeSwitch(props: {
