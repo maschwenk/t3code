@@ -40,45 +40,21 @@ enum VoiceCaptureFiles {
   }
 }
 
-/// Dev-only: a WAV file played in real time as the microphone, because simulators have none.
-/// Set with the launch argument `-T3VoiceReplayWav /path/to/file.wav`, or by leaving a file at
-/// Documents/voice-replay.wav. Never in a production build on a device.
-enum VoiceCaptureReplay {
-  static let defaultsKey = "T3VoiceReplayWav"
-
-  static var allowed: Bool {
-    #if targetEnvironment(simulator)
-      return true
-    #else
-      guard let variant = Bundle.main.object(forInfoDictionaryKey: "T3AppVariant") as? String else {
-        return false
-      }
-      return variant != "production"
-    #endif
-  }
-
-  static func file() -> URL? {
-    guard allowed else { return nil }
-    if let path = UserDefaults.standard.string(forKey: defaultsKey), !path.isEmpty {
-      let url = path.hasPrefix("file:") ? URL(string: path) : URL(fileURLWithPath: path)
-      if let url, FileManager.default.fileExists(atPath: url.path) { return url }
-    }
-    let dropped = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("voice-replay.wav")
-    return FileManager.default.fileExists(atPath: dropped.path) ? dropped : nil
-  }
-}
-
-/// What the recorder notes as it runs: the system log always, and in builds that allow the
-/// replay hook also Library/Caches/voice-capture.log, which a simulator on Linux can't show
-/// otherwise. Events and timings only, never words or audio.
+/// What dictation notes as it runs: the system log, and in simulator builds also
+/// Library/Caches/voice-capture.log, because a simulator on Linux can't show the system log.
+/// Events and timings only, never words or audio.
 enum VoiceLog {
   private static let logger = Logger(subsystem: "com.t3tools.t3code", category: "voice")
   private static let lock = Mutex(())
 
   static func note(_ message: String) {
     logger.notice("\(message, privacy: .public)")
-    guard VoiceCaptureReplay.allowed else { return }
+    #if targetEnvironment(simulator)
+      appendToFile(message)
+    #endif
+  }
+
+  private static func appendToFile(_ message: String) {
     let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("voice-capture.log")
     let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
@@ -135,7 +111,6 @@ final class VoiceCaptureRecorder: SharedObject {
   private var writer: WavWriter?
   private var url: URL?
   private var engine: AVAudioEngine?
-  private var replay: DispatchSourceTimer?
   private var converter: AVAudioConverter?
   private var listener: VoiceCaptureListener?
   private var observers: [NSObjectProtocol] = []
@@ -177,12 +152,7 @@ final class VoiceCaptureRecorder: SharedObject {
       limitFrames = max(1, Int(seconds * Double(WavWriter.sampleRate)))
       restarts = 0
       do {
-        if let file = VoiceCaptureReplay.file() {
-          try startReplay(file)
-          VoiceLog.note("capture: replaying \(file.lastPathComponent) as the microphone")
-        } else {
-          try startMicrophone()
-        }
+        try startMicrophone()
       } catch {
         VoiceLog.note("capture: start failed: \(error)")
         teardown()
@@ -270,31 +240,6 @@ final class VoiceCaptureRecorder: SharedObject {
     }
   }
 
-  private func startReplay(_ file: URL) throws {
-    let audio = try AVAudioFile(forReading: file)
-    let format = audio.processingFormat
-    let chunk = AVAudioFrameCount(format.sampleRate / 10)
-    let timer = DispatchSource.makeTimerSource(queue: queue)
-    timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(5))
-    timer.setEventHandler { [weak self] in
-      guard let self, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else {
-        return
-      }
-      // After the file ends, silence until the person stops, as a quiet microphone would.
-      if (try? audio.read(into: buffer, frameCount: chunk)) == nil || buffer.frameLength == 0 {
-        buffer.frameLength = chunk
-        for channel in 0..<Int(format.channelCount) {
-          if let data = buffer.floatChannelData?[channel] {
-            data.update(repeating: 0, count: Int(chunk))
-          }
-        }
-      }
-      self.process(buffer)
-    }
-    replay = timer
-    timer.resume()
-  }
-
   // MARK: - Samples
 
   private func process(_ buffer: AVAudioPCMBuffer) {
@@ -364,8 +309,6 @@ final class VoiceCaptureRecorder: SharedObject {
       engine.stop()
     }
     engine = nil
-    replay?.cancel()
-    replay = nil
     // The resampler holds a few milliseconds back until it is told the stream ended.
     if recording, let converter, let writer,
       let empty = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: 1),

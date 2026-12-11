@@ -347,8 +347,6 @@ const config: ExpoConfig = {
       // System picture in picture needs background audio to start and survive outside the app.
       // Dictation keeps recording through it when the app leaves the foreground or the screen locks.
       UIBackgroundModes: ["audio"],
-      // Native code reads it to keep dev-only hooks (a WAV file as the microphone) out of production.
-      T3AppVariant: APP_VARIANT,
       ITSAppUsesNonExemptEncryption: false,
       // Capture builds disable multitasking because iPadOS otherwise ignores orientation requests.
       ...(process.env.T3_SHOWCASE_CAPTURE_BUILD === "1"
