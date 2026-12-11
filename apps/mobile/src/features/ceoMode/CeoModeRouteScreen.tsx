@@ -312,15 +312,9 @@ function CeoModeScreen(props: {
       : undefined;
   const switchedOff = isCeoModeOff(view.failure);
   const undoable = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
-  // The voice panel shows its own actions with their Undo; the strip keeps the rest.
-  const voiceActionIds = new Set(
-    mode === "text"
-      ? []
-      : (voiceView?.actions ?? []).flatMap((action) =>
-          action.actionId === null ? [] : [action.actionId],
-        ),
-  );
-  const toasts = undoable.filter((action) => !voiceActionIds.has(action.actionId));
+  // The voice panel shows the voice's latest action with its Undo; the strip keeps every other one.
+  const panelActionId = mode === "text" ? null : (voiceView?.actions.at(-1)?.actionId ?? null);
+  const toasts = undoable.filter((action) => action.actionId !== panelActionId);
   const voiceCardTitle =
     voiceView?.card != null && current !== null && voiceView.card.threadId !== current.threadId
       ? (line?.cards.find((card) => card.threadId === voiceView.card?.threadId)?.title ?? null)
