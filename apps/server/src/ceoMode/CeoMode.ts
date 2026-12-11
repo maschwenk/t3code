@@ -89,8 +89,11 @@ const SNOOZE_TOMORROW: ReadonlyArray<SnoozePresetSetting> = [
 const CHANGE_BATCH = "250 millis";
 /** Briefs written at once. A strong model takes minutes per card, and the rest wait their turn. */
 const BRIEF_WRITES_AT_ONCE = 3;
-/** How long the quick summary stands in for a brief whose writer failed before it tries again. */
-const FALLBACK_RETRY_MS = 10 * 60_000;
+/**
+ * How long a fallback brief waits before each new try of its writer. After the last, the fallback
+ * stays until its thread changes.
+ */
+const FALLBACK_RETRY_WAITS_MS = [10, 30, 90].map((minutes) => minutes * 60_000);
 
 // A writer hands back decoded content (`after`, defaults filled), so the decoded side is what gets checked.
 const validateContent = Schema.decodeUnknownEffect(Schema.toType(CeoBriefContent));
@@ -143,17 +146,25 @@ interface BriefSlot {
   readonly state: CeoBriefState;
   /** Set while the writer tries again for the fallback brief, which stays on the card meanwhile. */
   readonly retrying?: boolean;
+  /** New tries of the writer for this key since its first fallback. */
+  readonly retries?: number;
+  /** The fallback's cause won't pass by itself, so the writer isn't tried again. */
+  readonly lasting?: boolean;
 }
 
 /** Taking one of the `BRIEF_WRITES_AT_ONCE` writers. */
 const isWriting = (slot: BriefSlot) => slot.state.status === "writing" || slot.retrying === true;
 
-/** A fallback brief old enough to ask the writer again. */
-const retryDue = (slot: BriefSlot, nowMs: number) =>
-  slot.state.status === "ready" &&
-  slot.state.brief.writer.fallback !== undefined &&
-  nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(slot.state.brief.writtenAt)) >=
-    FALLBACK_RETRY_MS;
+/** A fallback brief that has waited long enough for the next try of its writer, if one is left. */
+function retryDue(slot: BriefSlot, nowMs: number): boolean {
+  if (slot.state.status !== "ready" || slot.state.brief.writer.fallback === undefined) return false;
+  const wait = FALLBACK_RETRY_WAITS_MS[slot.retries ?? 0];
+  return (
+    slot.lasting !== true &&
+    wait !== undefined &&
+    nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(slot.state.brief.writtenAt)) >= wait
+  );
+}
 
 export class CeoMode extends Context.Service<
   CeoMode,
@@ -412,7 +423,13 @@ const make = Effect.gen(function* () {
             ...(written.value.fallback === undefined ? {} : { fallback: written.value.fallback }),
           },
         };
-        briefs.set(threadId, { briefKey: entry.briefKey, state: { status: "ready", brief } });
+        const retries = briefs.get(threadId)?.retries;
+        briefs.set(threadId, {
+          briefKey: entry.briefKey,
+          state: { status: "ready", brief },
+          ...(retries === undefined ? {} : { retries }),
+          ...(written.value.lasting === true ? { lasting: true } : {}),
+        });
         // A fallback is retried later, so only a writer's own brief outlives this process.
         if (brief.writer.fallback === undefined) yield* store.putBrief(brief);
       } else {
@@ -436,10 +453,9 @@ const make = Effect.gen(function* () {
             const slot = briefs.get(entry.shell.id);
             if (slot?.briefKey !== entry.briefKey) return;
             if (slot.state.status === "writing") briefs.delete(entry.shell.id);
-            // The fallback stays, and is tried again on a later pass.
-            else if (slot.retrying === true) {
-              briefs.set(entry.shell.id, { briefKey: slot.briefKey, state: slot.state });
-            }
+            // The fallback stays, and is tried again on a later pass if a try is left.
+            else if (slot.retrying === true)
+              briefs.set(entry.shell.id, { ...slot, retrying: false });
           }),
         ),
       ),
@@ -472,7 +488,7 @@ const make = Effect.gen(function* () {
       if (slot?.briefKey === entry.briefKey) {
         if (writing < BRIEF_WRITES_AT_ONCE && !isWriting(slot) && retryDue(slot, nowMs)) {
           writing += 1;
-          briefs.set(threadId, { ...slot, retrying: true });
+          briefs.set(threadId, { ...slot, retrying: true, retries: (slot.retries ?? 0) + 1 });
           yield* FiberMap.run(writes, threadId, writeBrief(entry));
         }
         continue;

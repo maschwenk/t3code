@@ -267,11 +267,12 @@ function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
 /**
  * A writer that answers at once, or once the thread's gate opens. It notes a cancelled write. Its
  * first `fallbacks` answers are the quick summary standing in, as the agent writer's are when it
- * fails.
+ * fails, and `lasting` when the failure won't pass by itself.
  */
 const layerWriter = (
   gateFor: (threadId: ThreadId) => Deferred.Deferred<void> | undefined,
   fallbacks = 0,
+  lasting = false,
 ) =>
   Layer.effect(
     BriefWriter.BriefWriter,
@@ -291,7 +292,10 @@ const layerWriter = (
                 writerKind: "test",
                 modelSelection: request.modelSelection,
                 ...(world.briefRequests.length <= fallbacks
-                  ? { fallback: { reason: "timed_out" as const } }
+                  ? {
+                      fallback: { reason: "timed_out" as const },
+                      ...(lasting ? { lasting: true as const } : {}),
+                    }
                   : {}),
               })),
             ),
@@ -377,11 +381,17 @@ function layerCeoMode(
     readonly fullRead?: Deferred.Deferred<void>;
     /** How many of the first brief writes fall back to the quick summary. */
     readonly fallbacks?: number;
+    /** Those fallbacks are for a failure that won't pass by itself. */
+    readonly lastingFallbacks?: boolean;
   } = {},
 ) {
   return CeoMode.layer.pipe(
     Layer.provide(
-      layerWriter((threadId) => options.gates?.get(threadId) ?? options.gate, options.fallbacks),
+      layerWriter(
+        (threadId) => options.gates?.get(threadId) ?? options.gate,
+        options.fallbacks,
+        options.lastingFallbacks,
+      ),
     ),
     Layer.provideMerge(
       Layer.mergeAll(
@@ -709,6 +719,56 @@ describe("CeoMode", () => {
       { readAheadDepth: 4, fallbacks: 4, gates },
     );
   });
+
+  it.effect(
+    "tries the writer for a fallback brief again after 10, 30 and 90 minutes, then keeps the fallback",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          yield* open(ceo);
+          yield* lineWhere(ceo, briefsReady(1));
+          const triesAfter = (wait: Parameters<typeof TestClock.adjust>[0]) =>
+            Effect.gen(function* () {
+              yield* TestClock.adjust(wait);
+              yield* deliverChanges;
+              return world.briefRequests.length;
+            });
+          // Each wait counts from the fallback the try before it left.
+          assert.strictEqual(yield* triesAfter("9 minutes"), 1);
+          assert.strictEqual(yield* triesAfter("1 minute"), 2);
+          assert.strictEqual(yield* triesAfter("29 minutes"), 2);
+          assert.strictEqual(yield* triesAfter("1 minute"), 3);
+          assert.strictEqual(yield* triesAfter("89 minutes"), 3);
+          assert.strictEqual(yield* triesAfter("1 minute"), 4);
+          assert.strictEqual(yield* triesAfter("1 day"), 4);
+          const line = yield* lineWhere(ceo, (next) => next.cards.length === 1);
+          const brief = line.cards[0]?.brief;
+          assert.deepStrictEqual(brief?.status === "ready" ? brief.brief.writer.fallback : null, {
+            reason: "timed_out",
+          });
+        }),
+        { readAheadDepth: 1, fallbacks: 4 },
+      ),
+  );
+
+  it.effect("never tries the writer again for a fallback whose cause won't pass by itself", () =>
+    withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        yield* open(ceo);
+        yield* lineWhere(ceo, briefsReady(1));
+        yield* TestClock.adjust("3 hours");
+        yield* deliverChanges;
+        assert.strictEqual(world.briefRequests.length, 1);
+      }),
+      { readAheadDepth: 1, fallbacks: 1, lastingFallbacks: true },
+    ),
+  );
 
   it.effect("writes three briefs at a time and keeps the rest of the cards queued", () =>
     Effect.gen(function* () {

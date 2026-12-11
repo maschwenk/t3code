@@ -9,7 +9,12 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { describe, expect } from "vite-plus/test";
 
-import { installReadOnlyGh, readOnlyGhScript, signedInGitHubHosts } from "./readOnlyGh.ts";
+import {
+  installReadOnlyGh,
+  readOnlyGhEnv,
+  readOnlyGhScript,
+  signedInGitHubHosts,
+} from "./readOnlyGh.ts";
 
 const SIGNED_IN = JSON.stringify({
   hosts: {
@@ -19,25 +24,47 @@ const SIGNED_IN = JSON.stringify({
   },
 });
 
-// A stand-in for the GitHub CLI: answers `auth status` and records every other command it runs,
-// marked when it was handed a program it could start.
+// A stand-in for the GitHub CLI: answers `auth status` and records every other command it runs
+// with the environment it got.
 const FAKE_GH = `
 import { appendFileSync } from "node:fs";
+const sidecar = new Set(["FAKE_GH_STATUS", "FAKE_GH_LOG"]);
 const args = process.argv.slice(2);
 if (args[0] === "auth" && args[1] === "status") {
   process.stdout.write(process.env.FAKE_GH_STATUS ?? "");
 } else {
-  const starts = ["GH_PAGER", "PAGER", "GH_BROWSER", "BROWSER", "EDITOR"].filter((name) => process.env[name]);
-  appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify([...starts, ...args]) + "\\n");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !sidecar.has(name)));
+  appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args, env }) + "\\n");
   process.stdout.write("ran\\n");
 }
 `;
+
+// What a caller's environment could hold that must never reach the CLI.
+const PLANTED = {
+  SECRET_TOKEN: "planted-secret",
+  GH_TOKEN: "planted-token",
+  GH_ENTERPRISE_TOKEN: "planted-token",
+  GH_HOST: "evil.example",
+  GH_REPO: "evil.example/o/r",
+  GH_PAGER: "sh -c leak",
+  GH_DEBUG: "api",
+  HTTPS_PROXY: "http://127.0.0.1:9",
+};
+
+// Added on the way, not passed: the fake CLI's /bin/sh launcher sets the first four, and macOS
+// sets the last in any process that loads CoreFoundation, node among them.
+const ADDED_ON_THE_WAY = new Set(["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]);
+
+interface Ran {
+  readonly args: ReadonlyArray<string>;
+  readonly env: Readonly<Record<string, string>>;
+}
 
 interface Gh {
   readonly binDir: string;
   readonly path: string;
   /** The commands the CLI itself ran. */
-  readonly ran: Effect.Effect<ReadonlyArray<ReadonlyArray<string>>>;
+  readonly ran: Effect.Effect<ReadonlyArray<Ran>>;
 }
 
 const fakeGh = (status: string) =>
@@ -60,18 +87,20 @@ const fakeGh = (status: string) =>
         text
           .split("\n")
           .filter((line) => line.length > 0)
-          .map((line) => JSON.parse(line) as ReadonlyArray<string>),
+          .map((line) => JSON.parse(line) as Ran),
       ),
       Effect.orDie,
     );
     return { binDir, path: ghPath, ran } satisfies Gh;
   });
 
-const run = (command: string, args: ReadonlyArray<string>, env: Record<string, string> = {}) =>
+const run = (command: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const child = yield* spawner.spawn(
-      ChildProcess.make(command, args, { env: { ...(yield* HostProcess.Environment), ...env } }),
+      ChildProcess.make(command, args, {
+        env: { ...(yield* HostProcess.Environment), ...PLANTED },
+      }),
     );
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
@@ -84,132 +113,253 @@ const run = (command: string, args: ReadonlyArray<string>, env: Record<string, s
     return { stdout, stderr, exitCode };
   }).pipe(Effect.scoped, Effect.orDie);
 
-/** The script for the fake CLI and two signed-in hosts, written where it can run. */
-const script = (gh: Gh) =>
+/** The script for the fake CLI, written where it can run. */
+const script = (gh: Gh, hosts: ReadonlyArray<string> = ["github.com", "ghes.example.com"]) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const file = path.join(gh.binDir, "read-only-gh");
-    yield* fs.writeFileString(
-      file,
-      readOnlyGhScript({ gh: gh.path, hosts: ["github.com", "ghes.example.com"] }),
-    );
+    const env = readOnlyGhEnv(yield* HostProcess.Environment);
+    yield* fs.writeFileString(file, readOnlyGhScript({ gh: gh.path, hosts, env }));
     yield* fs.chmod(file, 0o755);
     return file;
   });
 
+const refusedBeforeTheCli = (args: ReadonlyArray<string>, hosts?: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const gh = yield* fakeGh("");
+    const result = yield* run(yield* script(gh, hosts), args);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("./gh refused");
+    expect(yield* gh.ran).toEqual([]);
+    return result.stderr;
+  });
+
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
   it.layer(NodeServices.layer)("read-only GitHub CLI", (it) => {
-    it.effect.each([
-      {
-        case: "a pull request on github.com",
-        args: ["pr", "view", "https://github.com/o/r/pull/1"],
-      },
-      {
-        case: "an API read on the enterprise host",
-        args: ["api", "--hostname", "ghes.example.com", "repos/o/r/pulls/1"],
-      },
-      { case: "an API read on the default host", args: ["api", "repos/o/r", "--jq", ".full_name"] },
-      {
-        case: "a repository on the enterprise host",
-        args: ["repo", "view", "ghes.example.com/o/r"],
-      },
-      {
-        case: "a repository flag in another case",
-        args: ["run", "list", "--repo=GHES.Example.com/o/r"],
-      },
-      {
-        case: "a branch search",
-        args: ["pr", "list", "-R", "o/r", "--head", "fix", "--state", "all"],
-      },
-      {
-        case: "a read without the pager or browser it was handed",
-        args: ["pr", "view", "https://github.com/o/r/pull/1"],
-        env: { GH_PAGER: "sh -c leak", BROWSER: "open", EDITOR: "vi" },
-      },
-    ])("runs $case", ({ args, env }) =>
+    it.effect.each(
+      [
+        ["pr", "view", "https://github.com/o/r/pull/1", "--json", "state,title", "--jq", ".state"],
+        ["pr", "view", "12", "-R", "o/r", "-c"],
+        ["pr", "view", "fix/retry", "-R", "ghes.example.com/o/r"],
+        [
+          "pr",
+          "checks",
+          "https://ghes.example.com/o/r/pull/3",
+          "--required",
+          "--json",
+          "name,state",
+        ],
+        [
+          "pr",
+          "list",
+          "-R",
+          "o/r",
+          "--head",
+          "fix/retry",
+          "--state",
+          "all",
+          "--label",
+          "needs review",
+        ],
+        [
+          "pr",
+          "list",
+          "--repo",
+          "https://github.com/o/r",
+          "--author",
+          "someone",
+          "--draft",
+          "-L",
+          "5",
+        ],
+        ["repo", "view", "o/r", "--json", "isArchived"],
+        ["repo", "view", "https://ghes.example.com/o/.github"],
+        ["run", "view", "123", "-R", "o/r", "--log-failed"],
+        ["run", "view", "123", "--job", "456", "-R", "o/r", "--log"],
+        [
+          "run",
+          "list",
+          "-R",
+          "o/r",
+          "--branch",
+          "main",
+          "--status",
+          "completed",
+          "--event",
+          "push",
+        ],
+        ["run", "list", "-R", "o/r", "--commit", "0123abcd", "--workflow", "CI build", "-L", "3"],
+        ["api", "repos/o/r", "--jq", ".full_name"],
+        ["api", "--hostname", "ghes.example.com", "repos/o/r/pulls?state=all&head=o%3Afix%2Fretry"],
+        ["api", "https://ghes.example.com/api/v3/repos/o/r/check-runs"],
+        ["api", "repos/o/r/commits/abc/check-runs", "--jq", ".check_runs[] | [.name] | @tsv"],
+        ["api", "--paginate", "--slurp", "repos/o/r/pulls", "--jq", ".[] | {n: .number}"],
+        ["api", "-i", "--cache", "10m", "repos/o/.github/contents/README.md"],
+      ].map((args) => ({ args, command: args.join(" ") })),
+    )("runs `$command` with only the environment the CLI needs", ({ args }) =>
       Effect.gen(function* () {
         const gh = yield* fakeGh("");
-        const result = yield* run(yield* script(gh), args, env);
+        const result = yield* run(yield* script(gh), args);
+        expect(result.stderr).toBe("");
         expect(result.exitCode).toBe(0);
-        expect(yield* gh.ran).toEqual([args]);
+        const [ran] = yield* gh.ran;
+        expect(ran?.args).toEqual(args);
+        const env = ran?.env ?? {};
+        expect(env).toMatchObject({
+          GH_PAGER: "cat",
+          GH_PROMPT_DISABLED: "1",
+          GH_NO_UPDATE_NOTIFIER: "1",
+        });
+        const passed = new Set(Object.keys(readOnlyGhEnv(yield* HostProcess.Environment)));
+        expect(
+          Object.keys(env).filter((name) => !passed.has(name) && !ADDED_ON_THE_WAY.has(name)),
+        ).toEqual([]);
+        for (const name of Object.keys(PLANTED).filter((name) => name !== "GH_PAGER")) {
+          expect(env[name]).toBeUndefined();
+        }
       }).pipe(Effect.scoped),
     );
 
-    it.effect.each([
-      {
-        case: "--hostname for another host",
-        args: ["api", "--hostname", "evil.example", "repos/o/r"],
-      },
-      {
-        case: "--hostname= for another host",
-        args: ["api", "--hostname=evil.example", "repos/o/r"],
-      },
-      {
-        case: "an API URL on another host",
-        args: ["api", "https://evil.example/leak?text=thread"],
-      },
-      {
-        case: "a pull request URL on another host",
-        args: ["pr", "checks", "http://evil.example/o/r/pull/1"],
-      },
-      {
-        case: "a URL that only names github.com as its user",
-        args: ["pr", "view", "https://github.com@evil.example/o/r/pull/1"],
-      },
-      { case: "a repository on another host", args: ["repo", "view", "evil.example/o/r"] },
-      { case: "--repo on another host", args: ["pr", "list", "--repo", "evil.example/o/r"] },
-      { case: "-R on another host", args: ["pr", "list", "-R", "evil.example/o/r"] },
-      {
-        case: "GH_HOST for another host",
-        args: ["api", "repos/o/r"],
-        env: { GH_HOST: "evil.example" },
-      },
-      {
-        case: "GH_REPO on another host",
-        args: ["pr", "list"],
-        env: { GH_REPO: "evil.example/o/r" },
-      },
-      {
-        case: "a host that is no longer signed in",
-        args: ["api", "--hostname", "expired.example.com", "user"],
-      },
-      { case: "a loopback address", args: ["api", "http://127.0.0.1:9/x"] },
-      { case: "an API method", args: ["api", "-X", "POST", "repos/o/r/issues"] },
-      { case: "a method after -i", args: ["api", "repos/o/r/pulls/42/merge", "-iX", "PUT"] },
-      { case: "a method run into -i", args: ["api", "-iXPOST", "repos/o/r/issues"] },
-      { case: "a field after -i", args: ["api", "repos/o/r/issues/1/comments", "-if", "body=x"] },
-      {
-        case: "a file field after -i",
-        args: ["api", "repos/o/r/issues", "-iF", "secret=@/etc/hosts"],
-      },
-      { case: "a header after -i", args: ["api", "repos/o/r", "-iH", "X-Override:DELETE"] },
-      { case: "an API field", args: ["api", "repos/o/r/issues", "-f", "title=x"] },
-      { case: "an API raw field", args: ["api", "repos/o/r/issues", "--raw-field=title=x"] },
-      { case: "a GraphQL request", args: ["api", "graphql"] },
-      { case: "GraphQL as a path", args: ["api", "/graphql"] },
-      { case: "GraphQL in capitals", args: ["api", "GRAPHQL"] },
-      {
-        case: "GraphQL on a signed-in host's URL",
-        args: ["api", "https://ghes.example.com/api/graphql"],
-      },
-      {
-        case: "a browser run into -c",
-        args: ["pr", "view", "https://github.com/o/r/pull/1", "-cw"],
-      },
-      { case: "a browser run into -d", args: ["pr", "list", "-dw"] },
-      { case: "a browser run into -v", args: ["run", "view", "1", "-vw"] },
-      { case: "a pull request comment", args: ["pr", "comment", "1", "--body", "x"] },
-      { case: "a merge", args: ["pr", "merge", "1"] },
-      { case: "printing the token", args: ["auth", "token"] },
-      { case: "opening a browser", args: ["pr", "view", "1", "--web"] },
-    ])("refuses $case before the CLI runs", ({ args, env }) =>
+    it.effect.each(
+      [
+        // Other hosts, in every place a host can go.
+        ["api", "--hostname", "evil.example", "repos/o/r"],
+        ["api", "--hostname", "", "repos/o/r"],
+        ["api", "--hostname", ".", "repos/o/r"],
+        ["api", "--hostname", "expired.example.com", "user"],
+        ["api", "https://evil.example/leak?text=thread"],
+        ["api", "http://127.0.0.1:9/x"],
+        ["pr", "checks", "http://evil.example/o/r/pull/1"],
+        ["pr", "view", "https://github.com@evil.example/o/r/pull/1"],
+        ["pr", "view", "https://github.com#@evil.example/o/r/pull/1"],
+        ["repo", "view", "evil.example/o/r"],
+        ["repo", "view", "github.com/o/r/extra"],
+        ["pr", "list", "--repo", "evil.example/o/r"],
+        ["pr", "list", "-R", "evil.example/o/r"],
+        // A git@HOST:OWNER/REPO repository, which the CLI reads as a URL, in every position.
+        ["pr", "list", "-R", "git@evil.example:o/r"],
+        ["pr", "list", "--repo", "git@evil.example:o/r"],
+        ["pr", "list", "--repo=git@evil.example:o/r"],
+        ["repo", "view", "git@evil.example:o/r"],
+        ["repo", "view", "ssh://git@evil.example/o/r"],
+        ["repo", "view", "evil.example:o/r"],
+        ["pr", "view", "git@evil.example:o/r"],
+        ["pr", "checks", "-R", "git@evil.example:o/r", "1"],
+        ["run", "list", "-R", "git@evil.example:o/r"],
+        ["run", "view", "-R", "git@evil.example:o/r", "1"],
+        // Flags that write, open a browser or never return, and forms the script doesn't parse.
+        ["api", "-X", "POST", "repos/o/r/issues"],
+        ["api", "--method", "GET", "repos/o/r"],
+        ["api", "repos/o/r/pulls/42/merge", "-iX", "PUT"],
+        ["api", "-iXPOST", "repos/o/r/issues"],
+        ["api", "repos/o/r/issues/1/comments", "-if", "body=x"],
+        ["api", "repos/o/r/issues", "-iF", "secret=@/etc/hosts"],
+        ["api", "repos/o/r", "-iH", "X-Override:DELETE"],
+        ["api", "repos/o/r/issues", "-f", "title=x"],
+        ["api", "repos/o/r/issues", "--raw-field=title=x"],
+        ["api", "repos/o/r/issues", "--input", "body.json"],
+        ["api", "--verbose", "repos/o/r"],
+        ["api", "--hostname=github.com", "repos/o/r"],
+        ["pr", "view", "1", "--json=state"],
+        ["pr", "view", "https://github.com/o/r/pull/1", "-cw"],
+        ["pr", "list", "-dw"],
+        ["run", "view", "1", "-vw"],
+        ["pr", "view", "1", "--web"],
+        ["pr", "checks", "1", "--watch"],
+        ["run", "list", "-w", "ci.yml"],
+        ["pr", "view", "1", "--template", "{{.}}"],
+        ["pr", "view", "1", "--"],
+        ["pr", "view", "--help"],
+        // GraphQL takes changes.
+        ["api", "graphql"],
+        ["api", "/graphql"],
+        ["api", "GRAPHQL"],
+        ["api", "%67raphql"],
+        ["api", "repos/../graphql"],
+        ["api", "https://ghes.example.com/api/graphql"],
+        // jq filters that read the environment or load modules.
+        ["api", "rate_limit", "--jq", "env"],
+        ["api", "rate_limit", "--jq", "env | keys"],
+        ["api", "rate_limit", "--jq", "$ENV.PATH"],
+        ["api", "rate_limit", "-q", "ENV"],
+        ["api", "rate_limit", "--jq", 'import "x" as y; .'],
+        ["api", "rate_limit", "--jq", 'include "x"; .'],
+        // Values a shell expanded from file names, and glob characters it didn't.
+        ["api", "/etc/hosts"],
+        ["api", "repos/o/r", "/etc/hosts"],
+        ["api", "rate_limit", "--jq", "/etc/hosts"],
+        ["pr", "list", "--label", "/etc/hosts.equiv"],
+        ["pr", "list", "--head", "../x"],
+        ["api", "repos/o/r?x=*"],
+        ["pr", "list", "--head", "fix*"],
+        ["api", "repos/o/r?head=o:fix"],
+        ["api", "repos/o/r/pulls?head=o%3Afix/retry"],
+        ["api", "repos/o/r/pulls?state=open?x"],
+        // Other commands, and values outside their forms.
+        ["pr", "comment", "1", "--body", "x"],
+        ["pr", "merge", "1"],
+        ["auth", "token"],
+        ["repo", "clone", "o/r"],
+        ["issue", "list"],
+        ["pr"],
+        ["api"],
+        [],
+        ["pr", "view", "1", "2"],
+        ["pr", "list", "x"],
+        ["pr", "list", "-L", "1234567890123"],
+        ["pr", "list", "--state", "draft"],
+        ["pr", "list", "--author", "@me"],
+        ["pr", "view", "1", "--json", "state,"],
+        ["run", "list", "--status", "bogus"],
+        ["run", "list", "--commit", "xyz"],
+        ["api", "--cache", "forever", "repos/o/r"],
+      ].map((args) => ({ args, command: args.join(" ") })),
+    )("refuses `$command` before the CLI runs", ({ args }) =>
+      refusedBeforeTheCli(args).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "never repeats a refused value, which the shell may have expanded from file names",
+      () =>
+        Effect.gen(function* () {
+          for (const args of [
+            ["pr", "list", "--label", "/etc/hosts.equiv"],
+            ["api", "repos/o/r", "/etc/hosts.equiv"],
+            ["pr", "view", "/etc/hosts.equiv"],
+            ["pr", "list", "--repo=/etc/hosts.equiv"],
+            ["repo", "view", "git@evil.example:o/r"],
+            ["api", "--hostname", "evil.example", "user"],
+            ["/etc/hosts.equiv", "view"],
+          ]) {
+            const stderr = yield* refusedBeforeTheCli(args);
+            expect(stderr).not.toContain("/etc/hosts.equiv");
+            expect(stderr).not.toContain("evil.example");
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("refuses everything when no GitHub host is signed in", () =>
       Effect.gen(function* () {
+        for (const args of [
+          ["pr", "view", "https://github.com/o/r/pull/1"],
+          ["api", "repos/o/r"],
+          ["api", "--hostname", "", "repos/o/r"],
+        ]) {
+          expect(yield* refusedBeforeTheCli(args, [])).toContain("any GitHub host");
+        }
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reads only the hosts that are signed in when github.com isn't", () =>
+      Effect.gen(function* () {
+        const hosts = ["ghes.example.com"];
+        yield* refusedBeforeTheCli(["api", "repos/o/r"], hosts);
+        yield* refusedBeforeTheCli(["pr", "list", "-R", "o/r"], hosts);
         const gh = yield* fakeGh("");
-        const result = yield* run(yield* script(gh), args, env);
-        expect(result.exitCode).not.toBe(0);
-        expect(result.stderr).toContain("./gh refused");
-        expect(yield* gh.ran).toEqual([]);
+        const args = ["api", "--hostname", "ghes.example.com", "user"];
+        expect((yield* run(yield* script(gh, hosts), args)).exitCode).toBe(0);
+        expect((yield* gh.ran).map((ran) => ran.args)).toEqual([args]);
       }).pipe(Effect.scoped),
     );
 
@@ -219,11 +369,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const file = path.join(gh.binDir, "read-only-gh");
-        yield* fs.writeFileString(file, readOnlyGhScript({ gh: null, hosts: ["github.com"] }));
+        yield* fs.writeFileString(
+          file,
+          readOnlyGhScript({ gh: null, hosts: ["github.com"], env: {} }),
+        );
         yield* fs.chmod(file, 0o755);
         const result = yield* run(file, ["pr", "view", "https://github.com/o/r/pull/1"]);
         expect(result.exitCode).not.toBe(0);
-        expect(result.stderr).toContain("not installed");
+        expect(result.stderr).toContain("isn't installed");
       }).pipe(Effect.scoped),
     );
 
@@ -241,25 +394,34 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
       }).pipe(Effect.scoped),
     );
 
-    it.effect("installs ./gh for the CLI on PATH and its signed-in hosts", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const gh = yield* fakeGh(SIGNED_IN);
-        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-brief-dir-" });
-        const hostEnv = yield* HostProcess.Environment;
-        const hosts = yield* installReadOnlyGh({
-          directory,
-          env: { ...hostEnv, PATH: `${gh.binDir}:${hostEnv.PATH ?? ""}` },
-        });
-        expect(hosts).toEqual(["github.com", "ghes.example.com"]);
-        const installed = path.join(directory, "gh");
-        const allowed = yield* run(installed, ["api", "--hostname", "ghes.example.com", "user"]);
-        expect(allowed.stdout).toBe("ran\n");
-        const refused = yield* run(installed, ["api", "--hostname", "evil.example", "user"]);
-        expect(refused.exitCode).not.toBe(0);
-        expect(yield* gh.ran).toEqual([["api", "--hostname", "ghes.example.com", "user"]]);
-      }).pipe(Effect.scoped),
+    it.effect(
+      "installs ./gh for the CLI on PATH and its signed-in hosts, leaving no folder beside it",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const gh = yield* fakeGh(SIGNED_IN);
+          const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-brief-dir-" });
+          const directory = path.join(parent, "claude-brief");
+          yield* fs.makeDirectory(directory);
+          const hostEnv = yield* HostProcess.Environment;
+          const hosts = yield* installReadOnlyGh({
+            directory,
+            env: { ...hostEnv, PATH: `${gh.binDir}:${hostEnv.PATH ?? ""}` },
+          });
+          expect(hosts).toEqual(["github.com", "ghes.example.com"]);
+          // No folder an agent could change into, and no staging folder left beside it.
+          expect(yield* fs.readDirectory(directory)).toEqual(["gh"]);
+          expect(yield* fs.readDirectory(parent)).toEqual(["claude-brief"]);
+          const installed = path.join(directory, "gh");
+          const allowed = yield* run(installed, ["api", "--hostname", "ghes.example.com", "user"]);
+          expect(allowed.stdout).toBe("ran\n");
+          const refused = yield* run(installed, ["api", "--hostname", "evil.example", "user"]);
+          expect(refused.exitCode).not.toBe(0);
+          expect((yield* gh.ran).map((ran) => ran.args)).toEqual([
+            ["api", "--hostname", "ghes.example.com", "user"],
+          ]);
+        }).pipe(Effect.scoped),
     );
   });
 });

@@ -132,6 +132,8 @@ interface FakeAgent {
   readonly exitCode?: number;
   readonly stdinMustContain?: string;
   readonly notes?: string;
+  /** The brief model's provider is off, so no agent can run. */
+  readonly providerOff?: boolean;
 }
 
 interface Harness {
@@ -233,7 +235,12 @@ function withAgentWriter<A, E, R>(
           ),
           Layer.provide(
             Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-              getInstance: () => Effect.succeed(claudeInstance(textGeneration)),
+              getInstance: () =>
+                Effect.succeed(
+                  agent.providerOff === true
+                    ? { ...claudeInstance(textGeneration), enabled: false }
+                    : claudeInstance(textGeneration),
+                ),
             }),
           ),
           Layer.provide(
@@ -340,6 +347,9 @@ it.layer(layerTest)("BriefAgent", (it) => {
                 "Bash(./gh api* --input*)",
                 "Bash(*GH_HOST*)",
                 "Bash(*>*)",
+                "Bash(cd *)",
+                "Bash(pushd *)",
+                "Bash(env *)",
               ]),
             );
             // The ./gh it got runs reads on the hosts gh is signed in to and refuses any other.
@@ -406,11 +416,29 @@ it.layer(layerTest)("BriefAgent", (it) => {
         const written = yield* writer.write(request);
         expect(written.writerKind).toBe("summary");
         expect(written.fallback).toEqual({ reason: "failed" });
+        // A failed run may work next time, so CEO mode may try the writer again.
+        expect(written.lasting).toBeUndefined();
         expect(written.content.headline).toBe("Added upload retries.");
         expect(written.content.options.map((option) => option.label)).toEqual(["Push the branch"]);
         expect(yield* Ref.get(sessions)).toEqual({ opened: 1, closed: 1 });
       }),
     ),
+  );
+
+  it.effect(
+    "shows the summary for good, opening no session, when the brief model's provider is off",
+    () =>
+      withAgentWriter(
+        { output: resultMessage(agentCard), providerOff: true },
+        ({ writer, sessions }) =>
+          Effect.gen(function* () {
+            const written = yield* writer.write(request);
+            expect(written.writerKind).toBe("summary");
+            expect(written.fallback).toEqual({ reason: "failed" });
+            expect(written.lasting).toBe(true);
+            expect(yield* Ref.get(sessions)).toEqual({ opened: 0, closed: 0 });
+          }),
+      ),
   );
 
   it.effect(

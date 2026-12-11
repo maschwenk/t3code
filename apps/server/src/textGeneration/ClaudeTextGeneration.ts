@@ -77,10 +77,10 @@ const CLAUDE_BRIEF_ALLOWED: ReadonlyArray<string> = [
   ),
 ];
 /**
- * Denies override allows. `gh api` sends a POST once given a field or input and any method when
- * asked, quoting or escaping can hide such a flag from a pattern, `--web` opens a browser and
- * `--watch` never returns, `GH_HOST` and `GH_REPO` pick the server, and a redirect or substitution
- * would let an allowed command write.
+ * Denies override allows, and back up `./gh`'s own checks: `gh api` writes when given a field,
+ * input or method, `--web` opens a browser and `--watch` never returns, `GH_HOST` and `GH_REPO`
+ * pick the server, a redirect or substitution would let an allowed command write, and a changed
+ * directory would give `./gh` another meaning.
  */
 const CLAUDE_BRIEF_DENIED: ReadonlyArray<string> = [
   ...[
@@ -106,6 +106,10 @@ const CLAUDE_BRIEF_DENIED: ReadonlyArray<string> = [
   "Bash(*$(*)",
   "Bash(*`*)",
   "Bash(*<(*)",
+  ...["cd", "pushd", "popd", "env"].flatMap((command) => [
+    `Bash(${command})`,
+    `Bash(${command} *)`,
+  ]),
 ];
 
 /**

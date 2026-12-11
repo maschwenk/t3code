@@ -8,12 +8,25 @@ import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 /**
- * How a brief agent runs the GitHub CLI: `./gh`, a script that passes on only read commands for
- * the hosts `gh auth status` reports as signed in. It checks the real arguments and environment,
- * which a pattern on the command text can't: a URL, `HOST/OWNER/REPO`, `--hostname` or `GH_HOST`
- * can point the CLI at another server, and a GET to one can carry thread text out.
+ * How a brief agent runs the GitHub CLI: `./gh`, a script that accepts only listed read commands,
+ * flags and value forms, for the hosts `gh auth status` reports as signed in, and runs the CLI
+ * with none of the agent's environment. A refusal never repeats the refused value: the shell may
+ * have expanded it from file names.
  */
 export const READ_ONLY_GH = "./gh";
+
+/** What the CLI needs to find its stored sign-in, taken from the server's environment. */
+const PASSED_ENV = ["PATH", "HOME", "TMPDIR", "LANG", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"] as const;
+const FIXED_ENV = { GH_PAGER: "cat", GH_NO_UPDATE_NOTIFIER: "1", GH_PROMPT_DISABLED: "1" };
+
+/** The environment `./gh` gives the CLI: the sign-in variables above and nothing else. */
+export function readOnlyGhEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const passed = PASSED_ENV.flatMap((name) => {
+    const value = env[name];
+    return value === undefined || value.length === 0 ? [] : [[name, value] as const];
+  });
+  return { ...Object.fromEntries(passed), ...FIXED_ENV };
+}
 
 const GhAuthStatus = Schema.Struct({
   hosts: Schema.Record(Schema.String, Schema.Array(Schema.Struct({ state: Schema.String }))),
@@ -50,103 +63,357 @@ export const signedInGitHubHosts = Effect.fn("readOnlyGh.signedInGitHubHosts")(f
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-/** The `./gh` script: the CLI at `gh`, for read commands on `hosts` only. */
+const LOWER = "abcdefghijklmnopqrstuvwxyz";
+const LETTERS = `${LOWER}${LOWER.toUpperCase()}`;
+const DIGITS = "0123456789";
+// What each kind of value may hold, spelled out so no locale widens a range, as the inside of a
+// shell bracket expression: a final `-` is literal, and `&` and space are escaped.
+const CHARS = {
+  host: `${LOWER}${DIGITS}.:-`,
+  name: `${LETTERS}${DIGITS}_.-`,
+  branch: `${LETTERS}${DIGITS}_./-`,
+  path: `${LETTERS}${DIGITS}_.~/-`,
+  query: `${LETTERS}${DIGITS}_.~=\\&%,+-`,
+  login: `${LETTERS}${DIGITS}-`,
+  label: `${LETTERS}${DIGITS}_.\\ -`,
+  fields: `${LETTERS}${DIGITS},`,
+  event: `${LOWER}_`,
+  hex: `${DIGITS}abcdef`,
+  flag: `${LETTERS}${DIGITS}-`,
+};
+
+type Kind =
+  | "bool"
+  | "fields"
+  | "jq"
+  | "repo"
+  | "host"
+  | "pr"
+  | "number"
+  | "branch"
+  | "state"
+  | "run-status"
+  | "login"
+  | "label"
+  | "event"
+  | "sha"
+  | "duration"
+  | "endpoint";
+
+interface Command {
+  readonly flags: Readonly<Record<string, Kind>>;
+  /** The one argument besides the flags, if the command takes one. */
+  readonly argument?: Kind;
+  readonly argumentRequired?: boolean;
+}
+
+const OUTPUT: Readonly<Record<string, Kind>> = { "--json": "fields", "-q": "jq", "--jq": "jq" };
+const REPO: Readonly<Record<string, Kind>> = { "-R": "repo", "--repo": "repo" };
+
+/** Every command, flag and value form `./gh` accepts. */
+const COMMANDS: Readonly<Record<string, Command>> = {
+  "pr view": { flags: { ...OUTPUT, ...REPO, "-c": "bool", "--comments": "bool" }, argument: "pr" },
+  "pr checks": { flags: { ...OUTPUT, ...REPO, "--required": "bool" }, argument: "pr" },
+  "pr list": {
+    flags: {
+      ...OUTPUT,
+      ...REPO,
+      "-s": "state",
+      "--state": "state",
+      "-H": "branch",
+      "--head": "branch",
+      "-B": "branch",
+      "--base": "branch",
+      "-L": "number",
+      "--limit": "number",
+      "-A": "login",
+      "--author": "login",
+      "-l": "label",
+      "--label": "label",
+      "-d": "bool",
+      "--draft": "bool",
+    },
+  },
+  "repo view": { flags: OUTPUT, argument: "repo" },
+  "run view": {
+    flags: {
+      ...OUTPUT,
+      ...REPO,
+      "-j": "number",
+      "--job": "number",
+      "-a": "number",
+      "--attempt": "number",
+      "--log": "bool",
+      "--log-failed": "bool",
+      "-v": "bool",
+      "--verbose": "bool",
+    },
+    argument: "number",
+  },
+  "run list": {
+    flags: {
+      ...OUTPUT,
+      ...REPO,
+      "-b": "branch",
+      "--branch": "branch",
+      "-L": "number",
+      "--limit": "number",
+      "-s": "run-status",
+      "--status": "run-status",
+      "-e": "event",
+      "--event": "event",
+      "-c": "sha",
+      "--commit": "sha",
+      "-u": "login",
+      "--user": "login",
+      "--workflow": "label",
+    },
+  },
+  api: {
+    flags: {
+      "-q": "jq",
+      "--jq": "jq",
+      "--hostname": "host",
+      "--paginate": "bool",
+      "--slurp": "bool",
+      "-i": "bool",
+      "--include": "bool",
+      "--cache": "duration",
+    },
+    argument: "endpoint",
+    argumentRequired: true,
+  },
+};
+
+const commandCases = Object.entries(COMMANDS)
+  .map(([name, command]) => {
+    const flags = Object.entries(command.flags)
+      .map(([flag, kind]) => `${flag}:${kind}`)
+      .join(" ");
+    return `    "${name}") flags='${flags}'; most=${command.argument === undefined ? 0 : 1}; least=${command.argumentRequired === true ? 1 : 0}; argument=${command.argument ?? "none"} ;;`;
+  })
+  .join("\n");
+
+/**
+ * The `./gh` script: the CLI at `gh`, for read commands on `hosts` only, run with `env` (from
+ * `readOnlyGhEnv`) as its whole environment.
+ */
 export function readOnlyGhScript(input: {
   readonly gh: string | null;
   readonly hosts: ReadonlyArray<string>;
+  readonly env: Readonly<Record<string, string>>;
 }): string {
   const hosts = input.hosts.filter((host) => HOST.test(host));
+  const env = Object.entries(input.env)
+    .filter(([name]) => /^[A-Z_][A-Z0-9_]*$/.test(name))
+    .map(([name, value]) => `${name}=${shellQuote(value)}`)
+    .join(" ");
   return `#!/bin/sh
-# Written by T3 Code for a CEO mode brief agent: the GitHub CLI's read commands, for the GitHub
-# hosts this machine is signed in to. Anything else is refused before the CLI runs.
+# Written by T3 Code for a CEO mode brief agent: the GitHub CLI's read commands, in forms checked
+# one by one, for the GitHub hosts this machine is signed in to. Anything else is refused before
+# the CLI runs, and the CLI gets none of the agent's environment.
+set -f
 gh=${shellQuote(input.gh ?? "")}
 hosts=' ${hosts.join(" ")} '
+host_count=${hosts.length}
 
 refuse() {
   echo "./gh refused: $*" >&2
   exit 1
 }
 
-check_host() {
-  host=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  host=\${host%.}
-  case "$hosts" in
-    *" $host "*) ;;
-    *) refuse "$1 is not a GitHub host this machine is signed in to." ;;
-  esac
+is_host() {
+  case "$1" in "" | *[!${CHARS.host}]*) return 1 ;; esac
+  case "$hosts" in *" $1 "*) return 0 ;; esac
+  return 1
 }
 
-check_url() {
-  rest=\${1#*://}
-  authority=\${rest%%[/?#]*}
-  check_host "\${authority##*@}"
+is_name() {
+  case "$1" in "" | . | .. | -* | *[!${CHARS.name}]*) return 1 ;; esac
 }
 
-# A repository given as OWNER/REPO, HOST/OWNER/REPO or a URL.
-check_repo() {
+is_owner_repo() {
+  case "$1" in */*/* | */ | /*) return 1 ;; */*) ;; *) return 1 ;; esac
+  is_name "\${1%/*}" && is_name "\${1#*/}"
+}
+
+# GraphQL takes changes, so its endpoint is refused under any spelling.
+not_graphql() {
+  case "/$1/" in */[gG][rR][aA][pP][hH][qQ][lL]/*) return 1 ;; esac
+}
+
+# An https URL on a signed-in host with a plain path: no user part, query or fragment.
+is_url() {
+  rest=\${1#https://}
+  [ "$rest" != "$1" ] || return 1
+  authority=\${rest%%/*}
+  is_host "$authority" || return 1
+  path=\${rest#"$authority"}
+  case "$path" in "") return 0 ;; /*) ;; *) return 1 ;; esac
+  case "$path" in *//* | *..* | *[!${CHARS.path}]*) return 1 ;; esac
+  not_graphql "$path"
+}
+
+# OWNER/REPO on github.com, HOST/OWNER/REPO, or an https URL, on a signed-in host.
+is_repo() {
   case "$1" in
-    *://*) check_url "$1" ;;
-    */*/*) check_host "\${1%%/*}" ;;
+    https://*) is_url "$1" ;;
+    */*/*) is_host "\${1%%/*}" && is_owner_repo "\${1#*/}" ;;
+    */*) is_host github.com && is_owner_repo "$1" ;;
+    *) return 1 ;;
   esac
 }
 
-[ -n "$gh" ] || refuse "the GitHub CLI is not installed."
-case "$1 $2" in
-  "pr view" | "pr checks" | "pr list" | "repo view" | "run view" | "run list" | "api "*) ;;
-  *) refuse "gh $1 $2 is not one of the read commands this agent may run." ;;
-esac
-[ -z "\${GH_HOST-}" ] || check_host "$GH_HOST"
-[ -z "\${GH_REPO-}" ] || check_repo "$GH_REPO"
-# Programs the CLI could start besides itself.
-unset GH_PAGER PAGER GH_BROWSER BROWSER GH_EDITOR EDITOR VISUAL
+is_number() {
+  case "$1" in "" | *[!0123456789]*) return 1 ;; esac
+  [ \${#1} -le 12 ]
+}
 
-command="$1 $2"
-expect=
-for arg in "$@"; do
-  case "$expect" in
-    host) check_host "$arg" ;;
-    repo) check_repo "$arg" ;;
+is_branch() {
+  case "$1" in "" | -* | /* | .* | */ | *//* | *..* | *[!${CHARS.branch}]*) return 1 ;; esac
+}
+
+is_login() {
+  case "$1" in "" | -* | *[!${CHARS.login}]*) return 1 ;; esac
+}
+
+is_label() {
+  case "$1" in "" | -* | " "* | *[!${CHARS.label}]*) return 1 ;; esac
+}
+
+is_fields() {
+  case "$1" in "" | ,* | *, | *,,* | *[!${CHARS.fields}]*) return 1 ;; esac
+}
+
+is_sha() {
+  case "$1" in "" | *[!${CHARS.hex}]*) return 1 ;; esac
+  [ \${#1} -ge 7 ] && [ \${#1} -le 40 ]
+}
+
+# jq could otherwise read the environment (env, $ENV) or load modules.
+is_jq() {
+  case "$1" in "" | -* | /* | "~"* | *../*) return 1 ;; esac
+  case "$1" in *[eE][nN][vV]* | *[iI][mM][pP][oO][rR][tT]* | *[iI][nN][cC][lL][uU][dD][eE]*) return 1 ;; esac
+}
+
+# A path on the API, or an https URL on a signed-in host, with an optional query string.
+is_endpoint() {
+  base=\${1%%\\?*}
+  query=\${1#"$base"}
+  case "\${query#?}" in *[!${CHARS.query}]*) return 1 ;; esac
+  case "$base" in
+    https://*) is_url "$base" ;;
+    "" | /* | *//* | *..* | *[!${CHARS.path}]*) return 1 ;;
+    *) not_graphql "$base" ;;
   esac
-  expect=
-  case "$arg" in
-    *://*) check_url "$arg" ;;
+}
+
+check() {
+  case "$1" in
+    fields) is_fields "$2" ;;
+    jq) is_jq "$2" ;;
+    repo) is_repo "$2" ;;
+    host) is_host "$2" ;;
+    pr) is_number "$2" || is_url "$2" || is_branch "$2" ;;
+    number) is_number "$2" ;;
+    branch) is_branch "$2" ;;
+    login) is_login "$2" ;;
+    label) is_label "$2" ;;
+    sha) is_sha "$2" ;;
+    endpoint) is_endpoint "$2" ;;
+    state) case "$2" in open | closed | merged | all) ;; *) return 1 ;; esac ;;
+    run-status)
+      case "$2" in
+        queued | completed | in_progress | requested | waiting | pending | action_required | \\
+          cancelled | failure | neutral | skipped | stale | startup_failure | success | timed_out) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    event) case "$2" in "" | *[!${CHARS.event}]*) return 1 ;; esac ;;
+    duration) case "$2" in *[smh]) is_number "\${2%?}" ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
   esac
-  case "$arg" in
-    --hostname) expect=host ;;
-    --hostname=*) check_host "\${arg#--hostname=}" ;;
-    -R | --repo) expect=repo ;;
-    --repo=*) check_repo "\${arg#--repo=}" ;;
-    -w | --web | --web=* | --watch | --watch=*) refuse "$arg opens a browser or never returns." ;;
-    -[!-]?*) refuse "give short flags one at a time, each value as its own argument: $arg" ;;
+}
+
+describe() {
+  case "$1" in
+    fields) echo "field names separated by commas" ;;
+    jq) echo "a jq filter that doesn't read the environment or load modules" ;;
+    repo) echo "OWNER/REPO, HOST/OWNER/REPO or an https URL, on a signed-in host" ;;
+    host) echo "a signed-in host:$hosts" ;;
+    pr) echo "a number, a branch name, or an https URL on a signed-in host" ;;
+    endpoint) echo "an API path with no leading / (in a query, write : as %3A and / as %2F), or an https URL on a signed-in host" ;;
+    *) echo "a plain $1" ;;
+  esac
+}
+
+# Names a refused flag only when it can't be a file name the shell expanded.
+shown() {
+  case "$1" in *[!${CHARS.flag}]*) echo "That flag" ;; *) echo "$1" ;; esac
+}
+
+names() {
+  list=
+  for spec in $flags; do list="$list \${spec%%:*}"; done
+  echo "$list"
+}
+
+validate() {
+  command=
+  case "$1" in
+    api) command=api; shift ;;
+    pr | repo | run) [ $# -ge 2 ] && command="$1 $2" && shift 2 ;;
   esac
   case "$command" in
-    "repo view")
-      case "$arg" in
-        -*) ;;
-        */*/*) check_repo "$arg" ;;
-      esac
-      ;;
-    "api "*)
-      case "$arg" in
-        -X | --method | --method=* | -f | -F | --field | --field=* | --raw-field | --raw-field=* | \\
-          --input | --input=* | -H | --header | --header=*)
-          refuse "gh api $arg can send a request that changes something." ;;
-      esac
-      # GraphQL takes mutations under any spelling of its endpoint.
-      case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
-        graphql | graphql[/?#]* | */graphql | */graphql[/?#]*)
-          refuse "gh api $arg reaches GraphQL, which can change things." ;;
-      esac
-      ;;
+${commandCases}
+    *) refuse "it runs only gh pr view, pr checks, pr list, repo view, run view, run list and api." ;;
   esac
-done
-exec "$gh" "$@"
+  count=0
+  hostname=
+  endpoint=
+  while [ $# -gt 0 ]; do
+    arg=$1
+    shift
+    case "$arg" in
+      -*)
+        kind=
+        for spec in $flags; do
+          [ "\${spec%%:*}" != "$arg" ] || kind=\${spec#*:}
+        done
+        [ -n "$kind" ] || refuse "$(shown "$arg") isn't one of the flags ./gh allows for gh $command:$(names). Give one flag per argument, and each value as the next argument, not after =."
+        [ "$kind" != bool ] || continue
+        [ $# -gt 0 ] || refuse "$arg needs a value."
+        check "$kind" "$1" || refuse "the value after $arg must be $(describe "$kind")."
+        [ "$arg" != --hostname ] || hostname=$1
+        shift
+        ;;
+      *)
+        count=$((count + 1))
+        [ "$count" -le "$most" ] || refuse "gh $command takes no more than $most argument besides its flags."
+        check "$argument" "$arg" || refuse "the argument to gh $command must be $(describe "$argument")."
+        endpoint=$arg
+        ;;
+    esac
+  done
+  [ "$count" -ge "$least" ] || refuse "gh $command needs $(describe "$argument")."
+  # Without --hostname, gh api asks github.com.
+  case "$command:$hostname:$endpoint" in
+    api::https://*) ;;
+    api::*) is_host github.com || refuse "this machine isn't signed in to github.com; name a host with --hostname." ;;
+  esac
+}
+
+[ -n "$gh" ] || refuse "the GitHub CLI isn't installed."
+[ "$host_count" -gt 0 ] || refuse "this machine isn't signed in to any GitHub host, so GitHub can't be read."
+validate "$@"
+exec /usr/bin/env -i ${env} "$gh" "$@"
 `;
 }
 
 /**
  * Writes `./gh` into `directory` for the CLI found on `env`'s PATH and the hosts it is signed in
- * to. Returns those hosts. A copy left by an earlier write stays if this one fails.
+ * to with the environment `./gh` gives it. Returns those hosts. A copy left by an earlier write
+ * stays if this one fails.
  */
 export const installReadOnlyGh = Effect.fn("readOnlyGh.install")(function* (input: {
   readonly directory: string;
@@ -155,15 +422,17 @@ export const installReadOnlyGh = Effect.fn("readOnlyGh.install")(function* (inpu
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const gh = yield* resolveCommandPath("gh", { env: input.env });
-  const hosts = gh === null ? [] : yield* signedInGitHubHosts(gh, input.env);
-  // Several briefs share the directory: each writes a whole script and renames it into place.
+  const env = readOnlyGhEnv(input.env);
+  const hosts = gh === null ? [] : yield* signedInGitHubHosts(gh, env);
+  // Several briefs share the directory: each writes a whole script and renames it into place. It
+  // is written beside the directory, which so holds no folder an agent could change into.
   yield* Effect.gen(function* () {
     const staging = yield* fileSystem.makeTempDirectoryScoped({
-      directory: input.directory,
-      prefix: "gh-",
+      directory: path.dirname(input.directory),
+      prefix: `${path.basename(input.directory)}-gh-`,
     });
     const staged = path.join(staging, "gh");
-    yield* fileSystem.writeFileString(staged, readOnlyGhScript({ gh, hosts }));
+    yield* fileSystem.writeFileString(staged, readOnlyGhScript({ gh, hosts, env }));
     yield* fileSystem.chmod(staged, 0o755);
     yield* fileSystem.rename(staged, path.join(input.directory, "gh"));
   }).pipe(

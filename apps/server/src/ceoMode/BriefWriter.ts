@@ -47,6 +47,11 @@ export interface WrittenBrief {
   readonly modelSelection: ModelSelection | null;
   /** Set when the agent writer failed or ran out of time and the summary stands in for it. */
   readonly fallback?: { readonly reason: CeoBriefFallbackReason };
+  /**
+   * Set with a fallback whose cause won't pass by itself, such as a brief model that can't run a
+   * read-only agent, so CEO mode doesn't ask the writer again until the thread changes.
+   */
+  readonly lasting?: true;
 }
 
 /**

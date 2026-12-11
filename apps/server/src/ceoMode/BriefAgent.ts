@@ -5,7 +5,10 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import type { ReadOnlyThreadTools } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderTextGeneration,
+  ReadOnlyThreadTools,
+} from "@t3tools/provider-core/server/textGeneration";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
@@ -50,6 +53,8 @@ export function briefTimeLimit(modelSelection: ModelSelection): Duration.Duratio
 // always told apart from a failure.
 const PROVIDER_STOP_GRACE = Duration.seconds(30);
 const SESSION_TTL = Duration.minutes(15);
+
+type WriteCeoBrief = NonNullable<ProviderTextGeneration["writeCeoBrief"]>;
 
 /** Opens the agent's way into this server's thread tools. */
 export class BriefThreadTools extends Context.Service<
@@ -171,18 +176,10 @@ export const layerAgent = Layer.effect(
 
     const attempt = Effect.fn("BriefWriter.agent.attempt")(function* (
       request: BriefRequest,
+      writeCeoBrief: WriteCeoBrief,
       limit: Duration.Duration,
     ) {
       const threadId = request.thread.id;
-      const instance = yield* instances.getInstance(request.modelSelection.instanceId);
-      const writeCeoBrief =
-        instance?.enabled === true ? instance.textGeneration.writeCeoBrief : undefined;
-      if (writeCeoBrief === undefined) {
-        return yield* new BriefWriteError({
-          threadId,
-          cause: `Provider ${request.modelSelection.instanceId} is off, missing, or cannot run a read-only agent.`,
-        });
-      }
       const settledAt =
         request.reason === "settled_too_early" && request.thread.settledAt !== null
           ? DateTime.toEpochMillis(request.thread.settledAt)
@@ -227,8 +224,19 @@ export const layerAgent = Layer.effect(
 
     const write: BriefWriter["Service"]["write"] = Effect.fn("BriefWriter.agent")(
       function* (request) {
+        const instance = yield* instances.getInstance(request.modelSelection.instanceId);
+        const writeCeoBrief =
+          instance?.enabled === true ? instance.textGeneration.writeCeoBrief : undefined;
+        if (writeCeoBrief === undefined) {
+          yield* Effect.logWarning("CEO mode's brief model can't run a read-only agent", {
+            threadId: request.thread.id,
+            instanceId: request.modelSelection.instanceId,
+          });
+          const stand = yield* summary(request);
+          return { ...stand, fallback: { reason: "failed" }, lasting: true } satisfies WrittenBrief;
+        }
         const limit = briefTimeLimit(request.modelSelection);
-        const outcome = yield* attempt(request, limit).pipe(
+        const outcome = yield* attempt(request, writeCeoBrief, limit).pipe(
           Effect.timeoutOption(limit),
           Effect.map(
             Option.match({
