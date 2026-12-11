@@ -416,6 +416,52 @@ export function priceUsage(
   };
 }
 
+interface ListPriceInput {
+  readonly driver: string;
+  readonly model: string;
+  readonly totals: UsageTokenTotals;
+  readonly cacheCreation1hTokens?: number;
+  readonly speed: UsageSpeed;
+  /** Requests summed into `totals`; context tiers apply per request. */
+  readonly modelCalls?: number;
+}
+
+/** List price in USD; 0 for a model with no known rate. */
+export type ListPricer = (input: ListPriceInput) => number;
+
+/** Prices like the usage summary: an alias swaps the model, an override replaces its rates. */
+export function makeListPricer(input: {
+  readonly rates: RateTable;
+  readonly priceOverrides: RateTable;
+  readonly modelAliases: ReadonlyMap<string, string>;
+  /** A driver's own name for a model in the rate table, as its usage reader records it. */
+  readonly rateModel: (driver: string, model: string) => string | undefined;
+}): ListPricer {
+  return (usage) => {
+    const alias = input.modelAliases.get(usage.model);
+    const model = alias ?? usage.model;
+    const rateModel =
+      alias !== undefined && lookupRate(input.rates, alias) !== null
+        ? undefined
+        : input.rateModel(usage.driver, model);
+    return priceUsage(
+      input.rates,
+      {
+        model,
+        ...(rateModel === undefined || rateModel === model ? {} : { rateModel }),
+        totals: usage.totals,
+        ...(usage.cacheCreation1hTokens === undefined
+          ? {}
+          : { cacheCreation1hTokens: usage.cacheCreation1hTokens }),
+        speed: usage.speed,
+        ...(usage.modelCalls === undefined ? {} : { modelCalls: usage.modelCalls }),
+        reportedCostUsd: null,
+      },
+      input.priceOverrides,
+    ).costUsd;
+  };
+}
+
 export function cacheSavingsUsd(
   table: RateTable,
   record: PricedRecord,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  ClaudeProcessSpend,
   claudeLedgerDelta,
   claudeModelLedger,
   normalizeClaudeTurnTokenUsage,
@@ -131,6 +132,26 @@ describe("billable native turn usage", () => {
     expect(claudeLedgerDelta(ledger(25), ledger(10))).toBeUndefined();
     expect(claudeLedgerDelta(undefined, ledger(10))).toBeUndefined();
     expect(claudeModelLedger({})).toBeUndefined();
+  });
+
+  it("fills Claude's ledger beyond reported requests once, even under another model name", () => {
+    const spend = new ClaudeProcessSpend();
+    const tokens = (input: number, cacheRead: number, output: number) => ({
+      input,
+      cacheRead,
+      cacheWrite: 0,
+      output,
+    });
+    spend.request("msg_1", "claude-opus-5-5", tokens(3, 1_000, 1));
+    // A restated snapshot merges into the same request.
+    spend.request("msg_1", "claude-opus-5-5", tokens(3, 1_000, 40));
+    expect(
+      spend.settle(new Map([["claude-opus-5-5", tokens(5, 1_400, 60)]])).get("claude-opus-5-5"),
+    ).toEqual(tokens(2, 400, 20));
+    expect(spend.settle(new Map()).size).toBe(0);
+    // The ledger names a request differently from its message; it is not counted twice.
+    spend.request("msg_2", "claude-opus-5-5[1m]", tokens(1, 500, 10));
+    expect([...spend.settle(new Map([["claude-opus-5-5", tokens(1, 500, 10)]]))]).toEqual([]);
   });
 
   it("adds Claude steering segments to the final measured result once", () => {

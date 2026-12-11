@@ -17,6 +17,8 @@ import {
   makeCodexTurnTokenUsageState,
   getCodexTurnAccumulator,
   accumulateCodexTurnTokenUsage,
+  codexResponseTokens,
+  codexSpeed,
   completeCodexTurnTokenUsage,
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
@@ -2515,6 +2517,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // A reroute names one turn; until new settings arrive, the thread's model is unknown.
         const reroutedTurnModels = new Map<string, string>();
         const reroutedThreads = new Set<string>();
+        // Names each counted response for live spend; Codex reports responses without ids.
+        let codexRequestSequence = 0;
         const reportedTurnModel = (nativeThreadId: string, nativeTurnId: string) => {
           const rerouted = reroutedTurnModels.get(nativeTurnId);
           reroutedTurnModels.delete(nativeTurnId);
@@ -5623,7 +5627,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
-            accumulateCodexTurnTokenUsage(
+            // Counted exactly as the turn's total is, so the two always agree.
+            const response = accumulateCodexTurnTokenUsage(
               usageStateForThread(payload.threadId),
               payload.turnId,
               payload.tokenUsage,
@@ -5631,6 +5636,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
+            }
+            if (response !== undefined) {
+              const subagentSelection =
+                context.subagent === null ? undefined : subagentSelections.get(payload.threadId);
+              const tier =
+                subagentSelection === undefined
+                  ? (context.appliedServiceTier ??
+                    getCodexServiceTierOptionValue(context.input.modelSelection))
+                  : subagentSelection.options?.find((option) => option.id === "serviceTier")?.value;
+              codexRequestSequence += 1;
+              yield* emitProviderEvent({
+                type: "model_request.updated",
+                driver: CODEX_PROVIDER,
+                threadId: context.projectionThreadId,
+                providerTurnId: context.providerTurnId,
+                requestId: `${payload.turnId}:${codexRequestSequence}`,
+                model:
+                  reroutedTurnModels.get(payload.turnId) ??
+                  subagentSelection?.model ??
+                  context.input.modelSelection.model,
+                tokens: codexResponseTokens(response),
+                // Shared ChatGPT subscriptions reject service tiers, so their turns run standard.
+                speed: adapterOptions.resolveRuntime === undefined ? codexSpeed(tier) : "standard",
+              });
             }
             const now = yield* DateTime.now;
             yield* emitProviderEvent({
