@@ -62,6 +62,7 @@ import {
   resultReadContent,
   resumeMessage,
   spokenCard,
+  STOP_READING_INSTRUCTION,
   startedSaying,
   type VoiceActionTally,
 } from "./voicePrompts.ts";
@@ -85,6 +86,7 @@ import {
   pcmDurationMs,
   pcmLevel,
   QUIET,
+  silencePcm,
 } from "./voiceProtocol.ts";
 import { makeResultRelay, type RelayDecision, type RelayStep } from "./voiceRelay.ts";
 import { runVoiceTurn, SOMETHING_WENT_WRONG, type VoiceTurnResult } from "./voiceTurn.ts";
@@ -165,6 +167,13 @@ const ANSWER_WAIT_MS = 10_000;
 const RESULT_ASK_AGAIN_MS = 4_000;
 /** ...when the voice has been quiet this long, so a slow start is not asked over. */
 const RESULT_ASK_QUIET_MS = 1_000;
+/**
+ * The endpoint starts a session only once input audio arrives (with none it never reads, and ends
+ * it after 30 s), and wants that input continuous: while the mic is muted, silence goes in instead.
+ */
+const MUTED_SILENCE_START_MS = 200;
+/** The most silence sent at once, after a stall. */
+const MUTED_SILENCE_MAX_MS = 1_000;
 
 const REPLACED: CeoActResult = { outcome: "stale", reason: "A newer request replaced it." };
 const CARD_MOVED: CeoActResult = {
@@ -406,6 +415,7 @@ const make = Effect.gen(function* () {
     let closing = false;
     let shutDown = false;
     let muted = init.muted;
+    let silenceSentAt = 0;
     let note: string | null = null;
     let generation = 0;
     let everOpened = false;
@@ -572,7 +582,8 @@ const make = Effect.gen(function* () {
         } else {
           release(nowMs);
         }
-        if (READ_RESULT_AT_ONCE) return yield* readAnswer(nowMs);
+        // A typed request has no guess of the voice's to wait out, so its result is read at once.
+        if (READ_RESULT_AT_ONCE || delegationId === null) return yield* readAnswer(nowMs);
       }
       yield* sendLive({
         type: "session.commentary.append",
@@ -617,6 +628,30 @@ const make = Effect.gen(function* () {
       relay.stop();
       return emit({ type: "audio.drop" });
     };
+
+    /**
+     * Typing over a read stops it like talking over it: the client drops what is queued, the voice
+     * is told to stop, and what it still says is held until Claude's result.
+     */
+    const typedOver = Effect.fn("CeoVoice.typedOver")(function* (nowMs: number) {
+      if (answerHeld) release(nowMs);
+      yield* bargeIn(nowMs);
+      if (HOLD_VOICE_UNTIL_RESULT) output = outputHold(output, nowMs);
+      yield* sendLive({
+        type: "session.instructions.append",
+        event_id: nextId("stop"),
+        delegation_id: null,
+        content: STOP_READING_INSTRUCTION,
+      });
+    });
+
+    /** Keeps the endpoint's input going while muted: silence for the time since the last batch. */
+    const feedSilence = Effect.fn("CeoVoice.feedSilence")(function* (nowMs: number) {
+      const ms = Math.min(nowMs - silenceSentAt, MUTED_SILENCE_MAX_MS);
+      if (ms <= 0) return;
+      silenceSentAt = nowMs;
+      yield* sendLive({ type: "session.input_audio.append", audio: silencePcm(ms) });
+    });
 
     const quiet = (nowMs: number) =>
       activeTurns.size === 0 &&
@@ -1062,6 +1097,7 @@ const make = Effect.gen(function* () {
         case "mute":
         case "unmute": {
           muted = event.type === "mute";
+          if (muted) silenceSentAt = nowMs;
           lastActivity = nowMs;
           if (muted) speech = QUIET;
           yield* sendLive({
@@ -1075,6 +1111,9 @@ const make = Effect.gen(function* () {
         case "typed": {
           lastActivity = nowMs;
           yield* addTranscript("user", "typed", event.text);
+          if (phase === "live" && nowMs < outputTalkingUntil(output) + QUIET_GAP_MS) {
+            yield* typedOver(nowMs);
+          }
           yield* startTurn({ kind: "typed", text: event.text }, null, nowMs);
           yield* reconnect("typed");
           return;
@@ -1258,6 +1297,7 @@ const make = Effect.gen(function* () {
           yield* readAnswer(nowMs);
         }
       }
+      if (phase === "live" && muted) yield* feedSilence(nowMs);
       yield* present(nowMs);
       if (phase === "live" && nowMs - lastUsageEmit >= USAGE_EVERY_MS) yield* emitUsage(nowMs);
     });
@@ -1295,6 +1335,8 @@ const make = Effect.gen(function* () {
             }
             if (muted) {
               yield* sendLive({ type: "session.input_audio.mute", event_id: nextId("mute") });
+              silenceSentAt = nowMs - MUTED_SILENCE_START_MS;
+              yield* feedSilence(nowMs);
             } else {
               for (const chunk of buffered) {
                 yield* sendLive({ type: "session.input_audio.append", audio: chunk.pcm });

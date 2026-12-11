@@ -31,7 +31,7 @@ import {
 import * as CeoVoiceStore from "./CeoVoiceStore.ts";
 import { type LiveEnd, type LiveOpenInput, LiveVoiceTransport } from "./LiveVoiceLink.ts";
 import type { VoiceToolCall } from "./voiceActions.ts";
-import type { LiveServerEvent } from "./voiceProtocol.ts";
+import { type LiveServerEvent, pcmDurationMs } from "./voiceProtocol.ts";
 import { voiceCard } from "./voiceTestCards.ts";
 
 /** One session the fake endpoint opened: what it was sent, and how often it was closed. */
@@ -331,6 +331,12 @@ const heard = (events: ReadonlyArray<CeoVoiceServerEvent>) => ({
     )
     .join(""),
 });
+
+/** 100 ms of the voice's speech from the endpoint. */
+const OUTPUT_SPEECH: LiveServerEvent = {
+  type: "session.output_audio.delta",
+  delta: Buffer.alloc(4_800, 0x40).toString("base64"),
+};
 
 describe("CEO mode voice session", () => {
   it.effect("acts only on the newer request when the user talks over one still in flight", () => {
@@ -636,4 +642,57 @@ describe("CEO mode voice while Claude's result is read", () => {
       assert.include(words, "Monday at9 AM.");
     }).pipe(Effect.provide(layerVoice(world)));
   });
+
+  it.effect(
+    "streams silence to the endpoint while the mic is muted, since a session without input audio never starts",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const reader = yield* client("voice-j", "read");
+        const live = yield* linkAt(world, 0);
+        // The muted mic hears something; none of it may reach the endpoint.
+        yield* reader.send({ type: "audio", pcm: Buffer.alloc(4_800, 0x40).toString("base64") });
+        yield* advance(2_000);
+
+        const fed = live.sent.flatMap((event) =>
+          event.type === "session.input_audio.append"
+            ? [Buffer.from(String(event.audio), "base64")]
+            : [],
+        );
+        const fedMs = pcmDurationMs(fed.reduce((sum, chunk) => sum + chunk.length, 0));
+        assert.isAtLeast(fedMs, 1_800);
+        assert.isAtMost(fedMs, 2_700);
+        assert.isTrue(fed.every((chunk) => chunk.every((byte) => byte === 0)));
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect(
+    "stops a card read when the user types a request, like talking over it, and reads the result at once",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        world.replies.push({
+          calls: [toolCall("option", { number: 1, readback: "Merging the fix." })],
+        });
+        const user = yield* client("voice-k");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card to be read", () => cardRead(live));
+        yield* live.push(OUTPUT_SPEECH);
+        yield* live.push(OUTPUT_SPEECH);
+        yield* advance(100);
+        yield* user.send({ type: "typed", text: "Go with option one." });
+        yield* until("the client to drop the read", () =>
+          user.events().some((event) => event.type === "audio.drop"),
+        );
+        assert.strictEqual(sentOf(live, "stop").length, 1);
+
+        const heard = user.events().filter((event) => event.type === "audio").length;
+        yield* live.push(OUTPUT_SPEECH);
+        yield* until("the result to be read", () => sentOf(live, "result").length > 0);
+        assert.strictEqual(user.events().filter((event) => event.type === "audio").length, heard);
+        assert.deepStrictEqual(sentOf(live, "commentary"), []);
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
 });

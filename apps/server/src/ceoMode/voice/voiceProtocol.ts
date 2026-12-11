@@ -20,6 +20,10 @@ export function decodeClientPcm(base64: string): Uint8Array | null {
 
 export const pcmDurationMs = (byteLength: number) => byteLength / CEO_VOICE_BYTES_PER_MS;
 
+/** `ms` of silence as base64 PCM16, the format the endpoint takes. */
+export const silencePcm = (ms: number): string =>
+  Buffer.alloc(Math.max(0, Math.floor(ms)) * CEO_VOICE_BYTES_PER_MS).toString("base64");
+
 /** Root mean square of 16-bit little-endian samples: about 30 in a quiet room, thousands in speech. */
 export function pcmLevel(bytes: Uint8Array): number {
   const samples = bytes.length >> 1;
