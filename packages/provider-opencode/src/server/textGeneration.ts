@@ -32,6 +32,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "suggestNextPrompt",
   "summarizeNextStepProfile",
   "generateTranscriptionPostProcessing",
+  "writeCeoBrief",
 ]);
 
 const openCodeTextGenerationErrorContext = {

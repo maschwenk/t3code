@@ -1,11 +1,16 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  CeoBriefCardJson,
+  type ChatAttachment,
+  type ModelSelection,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ProviderTextGeneration, ReadOnlyThreadTools } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
@@ -44,6 +49,16 @@ export interface Request<S extends Schema.Top> {
         readonly projectCwd: string;
       }
     | undefined;
+  /**
+   * Read threads through `threadTools` and pull requests with read-only commands, across turns;
+   * fail if the runner cannot hold the agent to exactly those tools.
+   */
+  readonly readThreads?:
+    | {
+        readonly timeoutMs: number;
+        readonly threadTools: ReadOnlyThreadTools;
+      }
+    | undefined;
 }
 
 const INVESTIGATION_TIMEOUT_MS = 15 * 60_000;
@@ -54,16 +69,30 @@ export const investigationUnsupported = (operation: Operation, provider: string)
     detail: `${provider} cannot investigate a checkout read-only. Choose another review guide model, or source control writer model when none is set.`,
   });
 
+const threadReadingUnsupported = (operation: Operation, provider: string) =>
+  new TextGenerationError({
+    operation,
+    detail: `${provider} cannot limit an agent to reading threads. Choose another CEO mode brief model.`,
+  });
+
 export type Runner = <S extends Schema.Top>(
   request: Request<S>,
 ) => Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]>;
+
+/** For a runner that can investigate a checkout but cannot hold an agent to thread reads. */
+export const withoutThreadReading =
+  (provider: string, run: Runner): Runner =>
+  (request) =>
+    request.readThreads
+      ? Effect.fail(threadReadingUnsupported(request.operation, provider))
+      : run(request);
 
 export const withoutInvestigation =
   (provider: string, run: Runner): Runner =>
   (request) =>
     request.investigate
       ? Effect.fail(investigationUnsupported(request.operation, provider))
-      : run(request);
+      : withoutThreadReading(provider, run)(request);
 
 export const decodeJsonReply = <S extends Schema.Top>(
   request: Pick<Request<S>, "operation" | "outputSchema">,
@@ -273,6 +302,19 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     });
   });
 
+  const writeCeoBrief: NonNullable<ProviderTextGeneration["writeCeoBrief"]> = Effect.fn(
+    `${name}.writeCeoBrief`,
+  )(function* (input) {
+    return yield* run({
+      operation: "writeCeoBrief",
+      cwd: input.cwd,
+      prompt: input.prompt,
+      outputSchema: CeoBriefCardJson,
+      modelSelection: input.modelSelection,
+      readThreads: { timeoutMs: input.timeoutMs, threadTools: input.threadTools },
+    });
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -286,5 +328,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     suggestNextPrompt,
     summarizeNextStepProfile,
     generateTranscriptionPostProcessing,
+    writeCeoBrief,
   } satisfies ProviderTextGeneration;
 }

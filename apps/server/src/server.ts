@@ -259,7 +259,7 @@ import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
 import * as NextStepProfile from "./orchestration-v2/NextStepProfile.ts";
 import * as NextStepOffers from "./persistence/NextStepOffers.ts";
-import * as BriefWriter from "./ceoMode/BriefWriter.ts";
+import * as BriefAgent from "./ceoMode/BriefAgent.ts";
 import * as CeoMode from "./ceoMode/CeoMode.ts";
 import * as CeoStore from "./ceoMode/CeoStore.ts";
 import * as CeoThreadSource from "./ceoMode/CeoThreadSource.ts";
@@ -721,7 +721,11 @@ const layerAlertText = AlertText.layer.pipe(Layer.provide(ProjectionStoreV2.laye
 
 const layerCeoMode = CeoMode.layer.pipe(
   Layer.provide(
-    BriefWriter.layerSummary.pipe(Layer.provide(layerAlertText), Layer.provide(layerNextStepPills)),
+    BriefAgent.layerAgent.pipe(
+      Layer.provide(BriefAgent.layerThreadTools),
+      Layer.provide(layerAlertText),
+      Layer.provide(layerNextStepPills),
+    ),
   ),
   Layer.provide(CeoThreadSource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   Layer.provide(CeoStore.layer),

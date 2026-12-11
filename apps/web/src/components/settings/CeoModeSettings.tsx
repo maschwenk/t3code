@@ -74,6 +74,7 @@ export function CeoModeRow() {
         <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
           <CeoBriefModelRow />
           <CeoReadAheadRow />
+          <CeoBriefNotesRow />
           <CeoVoiceEndpointRow />
           <CeoVoiceApiKeyRow />
           <CeoVoiceNameRow />
@@ -217,6 +218,38 @@ function CeoReadAheadRow() {
             </NumberFieldGroup>
           </NumberField>
         </div>
+      }
+    />
+  );
+}
+
+function CeoBriefNotesRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("ceo-brief-notes")}
+      settingKeys={["ceoBriefNotesPath"]}
+      description={gt`A text file on this machine that every brief writer reads before the thread, for context only you have, such as where repositories moved. Leave it empty for none.`}
+      control={
+        <DraftInput
+          size="sm"
+          className="w-full min-w-0 @min-[32rem]/settings-row:w-56"
+          aria-label={gt`Brief writer notes file`}
+          placeholder="~/ceo-brief-notes.md"
+          spellCheck={false}
+          autoComplete="off"
+          value={settings.ceoBriefNotesPath}
+          onCommit={(next) => {
+            const notesPath = next.trim();
+            if (notesPath !== settings.ceoBriefNotesPath) {
+              updateSettings({ ceoBriefNotesPath: notesPath });
+            }
+          }}
+        />
       }
     />
   );

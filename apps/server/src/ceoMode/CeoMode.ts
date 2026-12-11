@@ -364,6 +364,7 @@ const make = Effect.gen(function* () {
             kind: written.value.writerKind,
             modelSelection: written.value.modelSelection,
             durationMs: Math.max(0, endedAtMs - startedAtMs),
+            ...(written.value.fallback === undefined ? {} : { fallback: written.value.fallback }),
           },
         };
         briefs.set(threadId, { briefKey: entry.briefKey, state: { status: "ready", brief } });

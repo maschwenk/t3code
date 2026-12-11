@@ -1645,6 +1645,11 @@ export const ServerSettings = Schema.Struct({
   ceoReadAheadDepth: CeoReadAheadDepth.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CEO_READ_AHEAD_DEPTH)),
   ),
+  /**
+   * A text file on this machine added to every brief writer's instructions, for context only the
+   * user has, such as where repositories moved or which hosts need other commands. Empty: none.
+   */
+  ceoBriefNotesPath: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   ceoVoice: CeoVoiceSettings.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({
@@ -2132,6 +2137,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ceoModeEnabled: Schema.optionalKey(Schema.Boolean),
   ceoBriefModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   ceoReadAheadDepth: Schema.optionalKey(CeoReadAheadDepth),
+  ceoBriefNotesPath: Schema.optionalKey(TrimmedString),
   ceoVoice: Schema.optionalKey(
     Schema.Struct({
       endpointUrl: Schema.optionalKey(TrimmedString),

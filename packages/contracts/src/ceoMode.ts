@@ -112,6 +112,17 @@ export const CeoBriefContent = Schema.Struct({
 });
 export type CeoBriefContent = typeof CeoBriefContent.Type;
 
+/**
+ * The card JSON as a writer agent returns it, with `then` and without the label limit, so labels
+ * can be clipped before it is decoded with `CeoBriefContent`.
+ */
+export const CeoBriefCardJson = Schema.toEncoded(CeoBriefContent);
+export type CeoBriefCardJson = typeof CeoBriefCardJson.Type;
+
+/** Why a brief is the quick summary instead of the agent's: the agent failed or ran out of time. */
+export const CeoBriefFallbackReason = Schema.Literals(["failed", "timed_out"]);
+export type CeoBriefFallbackReason = typeof CeoBriefFallbackReason.Type;
+
 /** A brief, with the thread state it was written for, when, and by which writer. */
 export const CeoBrief = Schema.Struct({
   ...CeoBriefContent.fields,
@@ -126,6 +137,8 @@ export const CeoBrief = Schema.Struct({
     kind: TrimmedNonEmptyString,
     modelSelection: Schema.NullOr(ModelSelection),
     durationMs: NonNegativeInt,
+    /** Set when the agent writer failed or ran out of time and this brief is the quick summary. */
+    fallback: Schema.optionalKey(Schema.Struct({ reason: CeoBriefFallbackReason })),
   }),
 });
 export type CeoBrief = typeof CeoBrief.Type;
