@@ -280,12 +280,24 @@ describe("settled too early", () => {
     );
   });
 
-  it("never flags a settle by the user or an auto-settle rule, or one older than a week", () => {
+  it("flags an auto-settle rule's settle like an agent's, since the user did not make it", () => {
+    const reply = "Should I also update the docs?";
+    for (const settlementSource of ["auto_inactivity", "auto_pull_request_merged"] as const) {
+      const shell = agentSettled(settlementSource, 1, { settlementSource });
+      assert.strictEqual(
+        settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: reply }),
+        "asks",
+        settlementSource,
+      );
+    }
+  });
+
+  it("never flags the user's own settle, one with no recorded source, or one older than a week", () => {
     const reply = "Should I also update the docs?";
     const byUser = agentSettled("user", 1, { settlementSource: "user" });
-    const byRule = agentSettled("rule", 1, { settlementSource: "auto_inactivity" });
+    const unknown = agentSettled("unknown", 1, { settlementSource: null });
     const old = agentSettled("old", SETTLED_TOO_EARLY_DAYS + 1);
-    for (const shell of [byUser, byRule, old]) {
+    for (const shell of [byUser, unknown, old]) {
       assert.strictEqual(settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: reply }), null);
     }
   });

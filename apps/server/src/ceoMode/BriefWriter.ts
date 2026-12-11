@@ -70,9 +70,9 @@ const SUMMARY_WAIT = "20 seconds";
 const PILL_WAIT = "30 seconds";
 
 const SETTLED_NEEDS: Record<SettledTooEarlySignal, string> = {
-  open_pull_request: "An agent settled it with a pull request still open. Leave it settled?",
-  asks: "An agent settled it right after asking you something. Leave it settled?",
-  promises: "An agent settled it after promising a follow-up. Leave it settled?",
+  open_pull_request: "Settled with a pull request still open. Leave it settled?",
+  asks: "Settled right after asking you something. Leave it settled?",
+  promises: "Settled after a follow-up was promised. Leave it settled?",
 };
 
 /**

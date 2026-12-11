@@ -20,7 +20,7 @@ export interface CeoCardContext {
   readonly runId: RunId | null;
   readonly question: CeoPendingQuestion | null;
   readonly options: ReadonlyArray<CeoBriefOption>;
-  /** The thread is already settled: an agent settled it, maybe too early. */
+  /** The thread is already settled, by an agent or an auto-settle rule, maybe too early. */
   readonly settled: boolean;
 }
 

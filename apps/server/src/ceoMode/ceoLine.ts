@@ -1,6 +1,7 @@
 import {
   type CeoLineReason,
   isListedThreadLineage,
+  OrchestrationV2AutoSettlementSource,
   type OrchestrationV2ThreadShell,
   type RunId,
   type ThreadId,
@@ -9,8 +10,13 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
-/** How far back an agent's settle can still be too early. */
+/** How far back a settle the user did not make can still be too early. */
 export const SETTLED_TOO_EARLY_DAYS = 7;
+/** Settles the user did not make: an agent's, or an auto-settle rule's. */
+const NOT_THE_USERS_SETTLE: ReadonlySet<string> = new Set([
+  "agent",
+  ...OrchestrationV2AutoSettlementSource.literals,
+]);
 /** New cards between two older ones, so the backlog drains while fresh work goes first. */
 const NEW_CARDS_PER_OLDER = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -236,10 +242,10 @@ const PROMISE_PATTERNS: ReadonlyArray<RegExp> = [
 
 const CODE_OR_LINK = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/\S+/g;
 
-/** Why the quick check thinks an agent settled a thread too early. */
+/** Why the quick check thinks a thread was settled too early. */
 export type SettledTooEarlySignal = "open_pull_request" | "asks" | "promises";
 
-/** Why the quick check thinks an agent settled the thread too early, from its last reply alone. */
+/** Why the quick check thinks the thread was settled too early, from its last reply alone. */
 export function replySignal(reply: string | undefined): "asks" | "promises" | null {
   if (reply === undefined) return null;
   const prose = reply.replace(CODE_OR_LINK, " ");
@@ -248,30 +254,34 @@ export function replySignal(reply: string | undefined): "asks" | "promises" | nu
   return PROMISE_PATTERNS.some((pattern) => pattern.test(prose)) ? "promises" : null;
 }
 
-/** Whether a settled thread is one the quick check looks at: an agent settled it in the last week. */
-export function isRecentAgentSettle(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
+/**
+ * Whether a settled thread is one the quick check looks at: an agent or an auto-settle rule settled
+ * it in the last week. The user's own settles, and ones with no recorded source, never count.
+ */
+export function isRecentSettleNotByUser(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
   const settledAt = millis(shell.settledAt);
   return (
     isUserThread(shell) &&
     shell.latestRunId !== null &&
     shell.settledOverride === "settled" &&
-    shell.settlementSource === "agent" &&
+    shell.settlementSource != null &&
+    NOT_THE_USERS_SETTLE.has(shell.settlementSource) &&
     settledAt !== null &&
     nowMs - settledAt <= SETTLED_TOO_EARLY_DAYS * DAY_MS
   );
 }
 
 /**
- * The quick check for a settled thread: an agent settled it in the last week, and it still has an
- * open pull request, or its last reply asks something or promises a follow-up. Settles by the user
- * or by an auto-settle rule never count. The brief writer's read decides the rest.
+ * The quick check for a settled thread: an agent or an auto-settle rule settled it in the last
+ * week, and it still has an open pull request, or its last reply asks something or promises a
+ * follow-up. The brief writer's read decides the rest.
  */
 export function settledTooEarlySignal(input: {
   readonly shell: OrchestrationV2ThreadShell;
   readonly nowMs: number;
   readonly lastReply: string | undefined;
 }): SettledTooEarlySignal | null {
-  if (!isRecentAgentSettle(input.shell, input.nowMs)) return null;
+  if (!isRecentSettleNotByUser(input.shell, input.nowMs)) return null;
   const openPullRequest = (input.shell.pullRequests ?? []).some(
     (link) => link.source !== "stack-dismissed" && link.snapshot?.state === "open",
   );

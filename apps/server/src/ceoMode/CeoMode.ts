@@ -55,7 +55,7 @@ import {
 import {
   buildLine,
   ceoBriefKey,
-  isRecentAgentSettle,
+  isRecentSettleNotByUser,
   isUserThread,
   isWorkingShell,
   type LineCard,
@@ -96,7 +96,7 @@ function tracked(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
     (shell.settledOverride !== "settled" ||
       shell.pendingRuntimeRequest !== null ||
       isWorkingShell(shell) ||
-      isRecentAgentSettle(shell, nowMs))
+      isRecentSettleNotByUser(shell, nowMs))
   );
 }
 
@@ -297,7 +297,7 @@ const make = Effect.gen(function* () {
   });
 
   // Each read runs once per key and records its answer, failure included, then rebuilds. A few at
-  // a time: the first pass reads every thread an agent settled in the last week.
+  // a time: the first pass reads every thread an agent or a rule settled in the last week.
   const fill = (key: string, effect: Effect.Effect<void>) =>
     FiberMap.run(
       fills,
@@ -317,7 +317,7 @@ const make = Effect.gen(function* () {
       const runId = shell.latestRunId;
       if (
         runId !== null &&
-        isRecentAgentSettle(shell, nowMs) &&
+        isRecentSettleNotByUser(shell, nowMs) &&
         settleChecks.get(shell.id)?.runId !== runId
       ) {
         yield* fill(`settle:${shell.id}:${runId}`, checkSettle(shell, runId, nowMs));

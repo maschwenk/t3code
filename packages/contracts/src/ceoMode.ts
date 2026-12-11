@@ -27,7 +27,7 @@ export const CeoLineReason = Schema.Literals([
   "finished",
   /** Still active and not running, and the user has seen its latest run. */
   "idle",
-  /** An agent settled it in the last week, but it has an open pull request or a question or promise left. */
+  /** An agent or an auto-settle rule settled it in the last week, with a pull request, question or promise left. */
   "settled_too_early",
 ]);
 export type CeoLineReason = typeof CeoLineReason.Type;
@@ -160,7 +160,7 @@ export const CeoCard = Schema.Struct({
   projectId: ProjectId,
   title: Schema.String,
   reason: CeoLineReason,
-  /** When it stalled: the question was asked, the run ended, or the agent settled it. */
+  /** When it stalled: the question was asked, the run ended, or it was settled. */
   since: IsoDateTime,
   /** The run the card is about. Actions are refused once a newer run starts. */
   runId: Schema.NullOr(RunId),
