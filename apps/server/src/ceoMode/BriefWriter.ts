@@ -2,6 +2,7 @@ import {
   CEO_BRIEF_MAX_OPTIONS,
   CEO_OPTION_LABEL_MAX_LENGTH,
   type CeoBriefContent,
+  type CeoBriefFallbackReason,
   type CeoLineReason,
   type CeoPendingQuestion,
   type ModelSelection,
@@ -10,7 +11,6 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as NextStepPills from "../orchestration-v2/NextStepPills.ts";
@@ -45,6 +45,13 @@ export interface WrittenBrief {
   readonly writerKind: string;
   /** The model that wrote it, when one model did. */
   readonly modelSelection: ModelSelection | null;
+  /** Set when the agent writer failed or ran out of time and the summary stands in for it. */
+  readonly fallback?: { readonly reason: CeoBriefFallbackReason };
+  /**
+   * Set with a fallback whose cause won't pass by itself, such as a brief model that can't run a
+   * read-only agent, so CEO mode doesn't ask the writer again until the thread changes.
+   */
+  readonly lasting?: true;
 }
 
 /**
@@ -76,89 +83,87 @@ const SETTLED_NEEDS: Record<SettledTooEarlySignal, string> = {
 };
 
 /**
- * The built-in writer: the run's one-sentence completion summary as the headline and its
- * next-step pills as the options. It checks nothing, so its briefs are low confidence.
+ * The quick writer: the run's one-sentence completion summary as the headline and its next-step
+ * pills as the options. It checks nothing, so its briefs are low confidence. The agent writer
+ * falls back to it.
  */
-export const layerSummary = Layer.effect(
-  BriefWriter,
-  Effect.gen(function* () {
-    const alertText = yield* AlertText.AlertText;
-    const pills = yield* NextStepPills.NextStepPills;
+export const makeSummaryWriter: Effect.Effect<
+  BriefWriter["Service"]["write"],
+  never,
+  AlertText.AlertText | NextStepPills.NextStepPills
+> = Effect.gen(function* () {
+  const alertText = yield* AlertText.AlertText;
+  const pills = yield* NextStepPills.NextStepPills;
 
-    const write: BriefWriter["Service"]["write"] = Effect.fn("BriefWriter.summary")(
-      function* (request) {
-        const { thread, question } = request;
-        if (request.reason === "waiting") {
-          const asked = question?.text ?? "The agent is waiting on you.";
-          return {
-            content: {
-              verdict: "decide",
-              confidence: "low",
-              headline: asked,
-              needs:
-                question?.kind === "approval"
-                  ? "Your approval, in the thread."
-                  : "An answer to its question.",
-              pendingQuestion: question?.text ?? null,
-              options: [],
-              recommended: null,
-              spokenText: `${thread.title} is waiting on you. ${asked}`,
-              snoozeUntil: null,
-              wakeReason: null,
-              looseEnds: [],
-              factsDigest: "",
-              unverified: [],
-            },
-            writerKind: "summary",
-            modelSelection: null,
-          } satisfies WrittenBrief;
-        }
-        const runId = request.runId;
-        const [summary, offered] =
-          runId === null
-            ? [undefined, []]
-            : yield* Effect.all(
-                [
-                  alertText.completionSummary(thread.id, runId, SUMMARY_WAIT),
-                  pills.awaitPills(thread.id, runId, PILL_WAIT),
-                ],
-                { concurrency: 2 },
-              );
-        const options = offered.slice(0, CEO_BRIEF_MAX_OPTIONS).map((pill) => ({
-          label: clipOptionLabel(pill.label),
-          messageToThread: pill.message,
-          after: "keep" as const,
+  return Effect.fn("BriefWriter.summary")(function* (request) {
+    const { thread, question } = request;
+    if (request.reason === "waiting") {
+      const asked = question?.text ?? "The agent is waiting on you.";
+      return {
+        content: {
+          verdict: "decide",
+          confidence: "low",
+          headline: asked,
+          needs:
+            question?.kind === "approval"
+              ? "Your approval, in the thread."
+              : "An answer to its question.",
+          pendingQuestion: question?.text ?? null,
+          options: [],
+          recommended: null,
+          spokenText: `${thread.title} is waiting on you. ${asked}`,
           snoozeUntil: null,
-        }));
-        const headline = summary ?? thread.title;
-        const needs =
-          request.settledSignal !== null
-            ? SETTLED_NEEDS[request.settledSignal]
-            : options.length > 0
-              ? "Pick the next step, or settle it."
-              : "nothing";
-        return {
-          content: {
-            verdict: options.length > 0 || request.settledSignal !== null ? "decide" : "settle",
-            confidence: "low",
-            headline,
-            needs,
-            pendingQuestion: null,
-            options,
-            recommended: options.length > 0 ? 0 : null,
-            spokenText: headline,
-            snoozeUntil: null,
-            wakeReason: null,
-            looseEnds: [],
-            factsDigest: "",
-            unverified: ["Written from the run summary and next-step pills. Nothing was checked."],
-          },
-          writerKind: "summary",
-          modelSelection: null,
-        } satisfies WrittenBrief;
+          wakeReason: null,
+          looseEnds: [],
+          factsDigest: "",
+          unverified: [],
+        },
+        writerKind: "summary",
+        modelSelection: null,
+      } satisfies WrittenBrief;
+    }
+    const runId = request.runId;
+    const [summary, offered] =
+      runId === null
+        ? [undefined, []]
+        : yield* Effect.all(
+            [
+              alertText.completionSummary(thread.id, runId, SUMMARY_WAIT),
+              pills.awaitPills(thread.id, runId, PILL_WAIT),
+            ],
+            { concurrency: 2 },
+          );
+    const options = offered.slice(0, CEO_BRIEF_MAX_OPTIONS).map((pill) => ({
+      label: clipOptionLabel(pill.label),
+      messageToThread: pill.message,
+      after: "keep" as const,
+      snoozeUntil: null,
+    }));
+    const headline = summary ?? thread.title;
+    const needs =
+      request.settledSignal !== null
+        ? SETTLED_NEEDS[request.settledSignal]
+        : options.length > 0
+          ? "Pick the next step, or settle it."
+          : "nothing";
+    return {
+      content: {
+        verdict: options.length > 0 || request.settledSignal !== null ? "decide" : "settle",
+        confidence: "low",
+        headline,
+        needs,
+        pendingQuestion: null,
+        options,
+        recommended: options.length > 0 ? 0 : null,
+        spokenText: headline,
+        snoozeUntil: null,
+        wakeReason: null,
+        looseEnds: [],
+        factsDigest: "",
+        unverified: ["Written from the run summary and next-step pills. Nothing was checked."],
       },
-    );
-
-    return BriefWriter.of({ write });
-  }),
-);
+      writerKind: "summary",
+      modelSelection: null,
+    } satisfies WrittenBrief;
+  });
+});

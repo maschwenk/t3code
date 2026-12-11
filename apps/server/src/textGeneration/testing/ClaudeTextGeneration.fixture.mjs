@@ -47,6 +47,18 @@ if (JSON.parse(settingsText).disableAllHooks !== true) {
 if (process.env.T3_FAKE_CLAUDE_SETTINGS_LOG) {
   NodeFS.writeFileSync(process.env.T3_FAKE_CLAUDE_SETTINGS_LOG, settingsText);
 }
+// The MCP config file is gone once the run ends, so its contents are logged with the arguments.
+if (process.env.T3_FAKE_CLAUDE_ARGS_LOG) {
+  const mcpIndex = argv.indexOf("--mcp-config");
+  NodeFS.writeFileSync(
+    process.env.T3_FAKE_CLAUDE_ARGS_LOG,
+    JSON.stringify({
+      argv,
+      mcpConfig:
+        mcpIndex === -1 ? null : JSON.parse(NodeFS.readFileSync(argv[mcpIndex + 1], "utf8")),
+    }),
+  );
+}
 const cwdMustNotBe = process.env.T3_FAKE_CLAUDE_CWD_MUST_NOT_BE;
 if (cwdMustNotBe && NodeFS.realpathSync(process.cwd()) === NodeFS.realpathSync(cwdMustNotBe)) {
   fail("text generation ran in the project directory", 11);

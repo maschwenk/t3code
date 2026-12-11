@@ -264,8 +264,16 @@ function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
   };
 }
 
-/** A writer that answers at once, or once the thread's gate opens. It notes a cancelled write. */
-const layerWriter = (gateFor: (threadId: ThreadId) => Deferred.Deferred<void> | undefined) =>
+/**
+ * A writer that answers at once, or once the thread's gate opens. It notes a cancelled write. Its
+ * first `fallbacks` answers are the quick summary standing in, as the agent writer's are when it
+ * fails, and `lasting` when the failure won't pass by itself.
+ */
+const layerWriter = (
+  gateFor: (threadId: ThreadId) => Deferred.Deferred<void> | undefined,
+  fallbacks = 0,
+  lasting = false,
+) =>
   Layer.effect(
     BriefWriter.BriefWriter,
     Effect.gen(function* () {
@@ -277,11 +285,20 @@ const layerWriter = (gateFor: (threadId: ThreadId) => Deferred.Deferred<void> | 
             Effect.andThen(Queue.offer(world.requests, request)),
             Effect.andThen(gate === undefined ? Effect.void : Deferred.await(gate)),
             Effect.onInterrupt(() => Effect.sync(() => world.cancelled.push(request.thread.id))),
-            Effect.as({
-              content: briefFor(request),
-              writerKind: "test",
-              modelSelection: request.modelSelection,
-            }),
+            // Counted once this request is recorded, so each write gets its own answer.
+            Effect.andThen(
+              Effect.sync(() => ({
+                content: briefFor(request),
+                writerKind: "test",
+                modelSelection: request.modelSelection,
+                ...(world.briefRequests.length <= fallbacks
+                  ? {
+                      fallback: { reason: "timed_out" as const },
+                      ...(lasting ? { lasting: true as const } : {}),
+                    }
+                  : {}),
+              })),
+            ),
           );
         },
       });
@@ -362,10 +379,20 @@ function layerCeoMode(
     readonly sendDelay?: Parameters<typeof Effect.sleep>[0];
     /** Every read of all the threads waits for this gate. */
     readonly fullRead?: Deferred.Deferred<void>;
+    /** How many of the first brief writes fall back to the quick summary. */
+    readonly fallbacks?: number;
+    /** Those fallbacks are for a failure that won't pass by itself. */
+    readonly lastingFallbacks?: boolean;
   } = {},
 ) {
   return CeoMode.layer.pipe(
-    Layer.provide(layerWriter((threadId) => options.gates?.get(threadId) ?? options.gate)),
+    Layer.provide(
+      layerWriter(
+        (threadId) => options.gates?.get(threadId) ?? options.gate,
+        options.fallbacks,
+        options.lastingFallbacks,
+      ),
+    ),
     Layer.provideMerge(
       Layer.mergeAll(
         CeoStore.layer,
@@ -614,6 +641,133 @@ describe("CeoMode", () => {
           assert.isTrue(Option.isSome(cached));
         }),
       ),
+  );
+
+  it.effect(
+    "shows a fallback brief without keeping it, and after 10 minutes tries the writer again with the fallback still on the card",
+    () => {
+      // Filled in once the first write is done, so only the retry waits.
+      const gates = new Map<string, Deferred.Deferred<void>>();
+      const fallbackOf = (line: CeoLine) => {
+        const brief = line.cards[0]?.brief;
+        return brief?.status === "ready" ? brief.brief.writer.fallback : undefined;
+      };
+      return withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          const store = yield* CeoStore.CeoStore;
+          yield* open(ceo);
+          const first = yield* lineWhere(ceo, briefsReady(1));
+          const card = first.cards[0]!;
+          assert.deepStrictEqual(fallbackOf(first), { reason: "timed_out" });
+          // Shown, but not stored, so a restart doesn't keep it either.
+          assert.isTrue(Option.isNone(yield* store.getBrief(card.threadId, card.briefKey)));
+
+          const retry = yield* Deferred.make<void>();
+          gates.set(card.threadId, retry);
+          yield* TestClock.adjust("9 minutes");
+          assert.strictEqual(world.briefRequests.length, 1);
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(world.requests);
+          assert.strictEqual((yield* Queue.take(world.requests)).briefKey, card.briefKey);
+          const during = yield* lineWhere(ceo, (line) => line.cards.length === 1);
+          assert.deepStrictEqual(fallbackOf(during), { reason: "timed_out" });
+
+          yield* Deferred.succeed(retry, undefined);
+          const retried = yield* lineWhere(
+            ceo,
+            (line) => line.cards[0]?.brief.status === "ready" && fallbackOf(line) === undefined,
+          );
+          assert.strictEqual(world.briefRequests.length, 2);
+          assert.strictEqual(retried.cards[0]?.briefKey, card.briefKey);
+          assert.isTrue(Option.isSome(yield* store.getBrief(card.threadId, card.briefKey)));
+        }),
+        { readAheadDepth: 1, fallbacks: 1, gates },
+      );
+    },
+  );
+
+  it.effect("counts retries of fallback briefs among the three writes at a time", () => {
+    const gates = new Map<string, Deferred.Deferred<void>>();
+    return withCeoMode(
+      ["a", "b", "c", "d"].map((id, index) => finished(id, index + 1)),
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        const startedFor = Queue.take(world.requests).pipe(
+          Effect.map((request) => request.thread.id),
+        );
+        yield* open(ceo);
+        yield* lineWhere(ceo, briefsReady(4));
+        for (const id of ["a", "b", "c", "d"]) gates.set(id, yield* Deferred.make<void>());
+        for (let first = 0; first < 4; first++) yield* startedFor;
+
+        yield* TestClock.adjust("10 minutes");
+        assert.deepStrictEqual([yield* startedFor, yield* startedFor, yield* startedFor].sort(), [
+          "a",
+          "b",
+          "c",
+        ]);
+        yield* deliverChanges;
+        assert.strictEqual(world.briefRequests.length, 7);
+
+        yield* Deferred.succeed(gates.get("a")!, undefined);
+        assert.strictEqual(yield* startedFor, "d");
+      }),
+      { readAheadDepth: 4, fallbacks: 4, gates },
+    );
+  });
+
+  it.effect(
+    "tries the writer for a fallback brief again after 10, 30 and 90 minutes, then keeps the fallback",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          yield* open(ceo);
+          yield* lineWhere(ceo, briefsReady(1));
+          const triesAfter = (wait: Parameters<typeof TestClock.adjust>[0]) =>
+            Effect.gen(function* () {
+              yield* TestClock.adjust(wait);
+              yield* deliverChanges;
+              return world.briefRequests.length;
+            });
+          // Each wait counts from the fallback the try before it left.
+          assert.strictEqual(yield* triesAfter("9 minutes"), 1);
+          assert.strictEqual(yield* triesAfter("1 minute"), 2);
+          assert.strictEqual(yield* triesAfter("29 minutes"), 2);
+          assert.strictEqual(yield* triesAfter("1 minute"), 3);
+          assert.strictEqual(yield* triesAfter("89 minutes"), 3);
+          assert.strictEqual(yield* triesAfter("1 minute"), 4);
+          assert.strictEqual(yield* triesAfter("1 day"), 4);
+          const line = yield* lineWhere(ceo, (next) => next.cards.length === 1);
+          const brief = line.cards[0]?.brief;
+          assert.deepStrictEqual(brief?.status === "ready" ? brief.brief.writer.fallback : null, {
+            reason: "timed_out",
+          });
+        }),
+        { readAheadDepth: 1, fallbacks: 4 },
+      ),
+  );
+
+  it.effect("never tries the writer again for a fallback whose cause won't pass by itself", () =>
+    withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        yield* open(ceo);
+        yield* lineWhere(ceo, briefsReady(1));
+        yield* TestClock.adjust("3 hours");
+        yield* deliverChanges;
+        assert.strictEqual(world.briefRequests.length, 1);
+      }),
+      { readAheadDepth: 1, fallbacks: 1, lastingFallbacks: true },
+    ),
   );
 
   it.effect("writes three briefs at a time and keeps the rest of the cards queued", () =>

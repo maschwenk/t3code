@@ -1,5 +1,6 @@
 import type {
   BranchNamingOptions,
+  CeoBriefCardJson,
   ChatAttachment,
   ModelSelection,
   NextStepPill,
@@ -263,6 +264,24 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+/** A session on this server's MCP endpoint that can only read. */
+export interface ReadOnlyThreadTools {
+  readonly url: string;
+  /** The `Authorization` header value. */
+  readonly authorization: string;
+}
+
+export interface CeoBriefInput {
+  cwd: string;
+  /** The writer's instructions, any notes of the user's, and the thread to read. */
+  prompt: string;
+  /** The only T3 tools the agent gets: thread reads through a read-only session. */
+  threadTools: ReadOnlyThreadTools;
+  /** The agent is stopped after this long. */
+  timeoutMs: number;
+  modelSelection: ModelSelection;
+}
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -316,4 +335,13 @@ export interface ProviderTextGeneration {
   readonly summarizeNextStepProfile: (
     input: NextStepProfileInput,
   ) => Effect.Effect<NextStepProfileResult, TextGenerationError>;
+
+  /**
+   * Runs an agent that reads one thread through `threadTools` and checks pull requests with
+   * read-only commands, and returns its CEO mode card. Fails when the provider cannot hold the
+   * agent to read-only tools.
+   */
+  readonly writeCeoBrief?: (
+    input: CeoBriefInput,
+  ) => Effect.Effect<CeoBriefCardJson, TextGenerationError>;
 }
