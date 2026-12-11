@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   type OrchestrationV2ThreadShell,
   RunId,
   RuntimeRequestId,
@@ -118,6 +119,19 @@ describe("the line", () => {
     assert.strictEqual(line([plan])[0]?.reason, "waiting");
   });
 
+  it("lets a settle pass on a plan: the thread leaves the line unless the settle looks too early", () => {
+    const plan = { interactionMode: "plan", hasActionableProposedPlan: true } as const;
+    const byUser = agentSettled("user-plan", 1, { ...plan, settlementSource: "user" });
+    const byAgent = agentSettled("agent-plan", 1, plan);
+    assert.isFalse(isWaitingOnUser(byUser));
+    assert.deepStrictEqual(ids(line([byUser, byAgent])), []);
+    const flagged = line([byUser, byAgent], { settledTooEarly: new Set([byAgent.id]) });
+    assert.deepStrictEqual(
+      flagged.map((card) => [card.shell.id, card.reason]),
+      [["agent-plan", "settled_too_early"]],
+    );
+  });
+
   it("leaves skipped threads at the end in skip order until the thread changes", () => {
     const a = finished("a", 1);
     const b = finished("b", 2);
@@ -215,6 +229,21 @@ describe("what the line hides", () => {
     assert.deepStrictEqual(ids(line([subagent, archived, settled])), []);
   });
 
+  it("hides a thread handed off to another machine, which runs it and takes its messages", () => {
+    const handoff = {
+      handoffId: "handoff-1",
+      environmentId: EnvironmentId.make("environment:laptop"),
+      label: "Laptop",
+    };
+    const departing = threadShell("departing", { handoff: { state: "departing", ...handoff } });
+    const departed = threadShell("departed", {
+      handoff: { state: "departed", ...handoff, threadId: ThreadId.make("remote") },
+    });
+    // A handoff still waiting for the thread's turn to end leaves it here until then.
+    const waiting = threadShell("waiting", { handoff: { state: "pending", ...handoff } });
+    assert.deepStrictEqual(ids(line([departing, departed, waiting])), ["waiting"]);
+  });
+
   it("hides a thread that never ran", () => {
     assert.strictEqual(
       stalledThread(threadShell("new", { latestRunId: null }), NOW_MS, false),
@@ -248,7 +277,7 @@ describe("settled too early", () => {
       ],
     });
     assert.strictEqual(
-      settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: "Done." }),
+      settledTooEarlySignal({ shell, nowMs: NOW_MS, reply: replySignal("Done.") }),
       "open_pull_request",
     );
   });
@@ -256,19 +285,23 @@ describe("settled too early", () => {
   it("flags an agent's settle whose last reply asks something or promises a follow-up", () => {
     const shell = agentSettled("asks", 2);
     assert.strictEqual(
-      settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: "Pushed it. Want me to merge?" }),
+      settledTooEarlySignal({
+        shell,
+        nowMs: NOW_MS,
+        reply: replySignal("Pushed it. Want me to merge?"),
+      }),
       "asks",
     );
     assert.strictEqual(
       settledTooEarlySignal({
         shell,
         nowMs: NOW_MS,
-        lastReply: "Opened the PR. I'll check CI once it merges.",
+        reply: replySignal("Opened the PR. I'll check CI once it merges."),
       }),
       "promises",
     );
     assert.strictEqual(
-      settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: "All done, tests pass." }),
+      settledTooEarlySignal({ shell, nowMs: NOW_MS, reply: replySignal("All done, tests pass.") }),
       null,
     );
   });
@@ -285,7 +318,7 @@ describe("settled too early", () => {
     for (const settlementSource of ["auto_inactivity", "auto_pull_request_merged"] as const) {
       const shell = agentSettled(settlementSource, 1, { settlementSource });
       assert.strictEqual(
-        settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: reply }),
+        settledTooEarlySignal({ shell, nowMs: NOW_MS, reply: replySignal(reply) }),
         "asks",
         settlementSource,
       );
@@ -298,8 +331,25 @@ describe("settled too early", () => {
     const unknown = agentSettled("unknown", 1, { settlementSource: null });
     const old = agentSettled("old", SETTLED_TOO_EARLY_DAYS + 1);
     for (const shell of [byUser, unknown, old]) {
-      assert.strictEqual(settledTooEarlySignal({ shell, nowMs: NOW_MS, lastReply: reply }), null);
+      assert.strictEqual(
+        settledTooEarlySignal({ shell, nowMs: NOW_MS, reply: replySignal(reply) }),
+        null,
+      );
     }
+  });
+
+  it("dates a flagged settled thread by when its work finished, so a batch of settles can't jump ahead", () => {
+    const fresh = finished("fresh", 1);
+    // An auto-settle rule settled it five minutes ago, three days after its run finished.
+    const batch = agentSettled("batch", 0, {
+      settledAt: minutesAgo(5),
+      settlementSource: "auto_inactivity",
+      latestRunCompletedAt: minutesAgo(3 * 24 * 60),
+      updatedAt: minutesAgo(5),
+    });
+    const cards = line([batch, fresh], { settledTooEarly: new Set([batch.id]) });
+    assert.deepStrictEqual(ids(cards), ["fresh", "batch"]);
+    assert.strictEqual(cards[1]?.sinceMs, NOW_MS - 3 * 24 * 60 * 60_000);
   });
 
   it("puts a flagged settled thread in the line and leaves other settled threads out", () => {

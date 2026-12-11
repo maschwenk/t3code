@@ -171,6 +171,12 @@ export const CeoPendingQuestion = Schema.Struct({
   choices: Schema.Array(Schema.Struct({ label: Schema.String })),
   /** A typed or spoken reply, or an option's message, answers the question itself. */
   acceptsTypedAnswer: Schema.Boolean,
+  /**
+   * Where the user can answer it: on the card (a choice or a typed answer), with their next
+   * message, or only in the thread (approvals, questions with several parts). A question can be
+   * snoozed but an approval cannot; only one answered by message can be settled unanswered.
+   */
+  answeredBy: Schema.Literals(["card", "message", "thread"]),
 });
 export type CeoPendingQuestion = typeof CeoPendingQuestion.Type;
 

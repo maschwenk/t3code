@@ -1,4 +1,5 @@
 import {
+  type CeoCardAction,
   type CeoPendingQuestion,
   type OrchestrationV2Command,
   RunId,
@@ -25,6 +26,7 @@ const card = (overrides: Partial<CeoCardContext> = {}): CeoCardContext => ({
   threadId: THREAD,
   runId: RUN,
   question: null,
+  questionUnread: false,
   options: [
     { label: "Merge it", messageToThread: "merge the PR", after: "keep", snoozeUntil: null },
     {
@@ -47,6 +49,26 @@ const question: CeoPendingQuestion = {
   questionId: "q1",
   choices: [{ label: "Staging" }, { label: "Production" }],
   acceptsTypedAnswer: true,
+  answeredBy: "card",
+};
+
+/** A question with several parts: only the thread's own form can answer it. */
+const severalParts: CeoPendingQuestion = {
+  ...question,
+  questionId: null,
+  choices: [],
+  acceptsTypedAnswer: false,
+  answeredBy: "thread",
+};
+
+const approval: CeoPendingQuestion = {
+  requestId: RuntimeRequestId.make("request:approval"),
+  kind: "approval",
+  text: "Run the migration on production?",
+  questionId: null,
+  choices: [],
+  acceptsTypedAnswer: false,
+  answeredBy: "thread",
 };
 
 const pendingQuestion = {
@@ -69,6 +91,10 @@ const ended: ReadonlyArray<CeoRunSummary> = [
 ];
 const stillRunning: ReadonlyArray<CeoRunSummary> = [
   { id: RUN, ordinal: 1, status: "running", startedAt: started },
+];
+/** The run that asked the question, waiting for the answer. */
+const waitingOnUser: ReadonlyArray<CeoRunSummary> = [
+  { id: RUN, ordinal: 1, status: "waiting", startedAt: started },
 ];
 const newerRunStarted: ReadonlyArray<CeoRunSummary> = [
   ...ended,
@@ -199,6 +225,57 @@ describe("card actions", () => {
     });
 
     assert.isNull(command(choice, 0, { question: { ...pendingQuestion, pending: false } }));
+  });
+
+  it("snoozes a thread while it waits on its question, and not once it was answered or a newer run started", () => {
+    for (const asked of [question, severalParts]) {
+      const plan = planCeoAction({ kind: "snooze" }, card({ question: asked }));
+      const snooze = command(plan, 0, { runs: waitingOnUser, question: pendingQuestion });
+      if (snooze?.type !== "thread.snooze")
+        throw new Error(`expected a snooze, got ${snooze?.type}`);
+      assert.strictEqual(snooze.snoozedUntil, TOMORROW_8AM);
+      const answered = { ...pendingQuestion, pending: false };
+      assert.isNull(command(plan, 0, { runs: waitingOnUser, question: answered }));
+      assert.isNull(command(plan, 0, { runs: newerRunStarted, question: pendingQuestion }));
+    }
+  });
+
+  it("turns down at once what a waiting thread can't take, instead of failing after the undo window", () => {
+    const actions: ReadonlyArray<CeoCardAction> = [
+      { kind: "settle" },
+      { kind: "snooze" },
+      { kind: "reply", text: "yes, go ahead" },
+      { kind: "option", index: 0 },
+      { kind: "choice", index: 0 },
+    ];
+    for (const action of actions) {
+      // An approval is answered in the thread, and one CEO mode has not read could be one.
+      assert.strictEqual(planCeoAction(action, card({ question: approval })).kind, "refused");
+      assert.strictEqual(planCeoAction(action, card({ questionUnread: true })).kind, "refused");
+    }
+    // Settling a thread whose run waits for an answer would leave the question hanging.
+    assert.strictEqual(planCeoAction({ kind: "settle" }, card({ question })).kind, "refused");
+    assert.strictEqual(
+      planCeoAction({ kind: "option", index: 2 }, card({ question })).kind,
+      "refused",
+    );
+    const choicesOnly = card({ question: { ...question, acceptsTypedAnswer: false } });
+    assert.strictEqual(
+      planCeoAction({ kind: "reply", text: "Staging" }, choicesOnly).kind,
+      "refused",
+    );
+    const inThread = card({ question: severalParts });
+    assert.strictEqual(planCeoAction({ kind: "reply", text: "Staging" }, inThread).kind, "refused");
+    assert.strictEqual(planCeoAction({ kind: "option", index: 0 }, inThread).kind, "refused");
+  });
+
+  it("answers a question that takes the user's next message with a message, and lets it be settled", () => {
+    const byMessage = card({ question: { ...severalParts, answeredBy: "message" } });
+    const reply = planCeoAction({ kind: "reply", text: "Use staging" }, byMessage);
+    assert.strictEqual(committed(reply).summary, "Sent: Use staging");
+    assert.strictEqual(command(reply, 0, { runs: ended })?.type, "message.dispatch");
+    const settle = command(planCeoAction({ kind: "settle" }, byMessage), 0, { runs: ended });
+    assert.strictEqual(settle?.type, "thread.settle");
   });
 
   it("never signs a provider out", () => {

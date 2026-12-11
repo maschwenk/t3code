@@ -53,8 +53,11 @@ export class CeoCommandSendError extends Schema.TaggedError<CeoCommandSendError>
 /** A pending request and the card it shows, as a tap reads it. */
 export interface CeoRequestView {
   readonly pending: boolean;
-  /** Answerable from a card: a live response, not one given by sending a message. */
-  readonly live: boolean;
+  /**
+   * How it is answered: `live` while its turn waits for the answer, `message` by the user's next
+   * message, `none` when it can no longer be answered (its provider session is gone).
+   */
+  readonly answer: "live" | "message" | "none";
   readonly item: OrchestrationV2TurnItem | null;
   readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion> | null;
 }
@@ -75,19 +78,28 @@ const STALE_DISPATCH_ERRORS: ReadonlySet<string> = new Set([
   "OrchestratorCommandPreviouslyRejectedError",
 ]);
 
+/** Besides `thread.*`: a thread's runs, questions and plan, and the background work it waits on. */
+const SHELL_EVENTS: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
+  "run.created",
+  "run.updated",
+  "runtime-request.updated",
+  "plan.updated",
+  "run.background-work-cancelled",
+  "subagent.updated",
+  "provider-thread.updated",
+]);
+
+/** Whether an event of this type can change what the thread's shell says. */
+export function changesShell(type: OrchestrationV2DomainEvent["type"]): boolean {
+  return type.startsWith("thread.") || SHELL_EVENTS.has(type);
+}
+
 function toChange(event: OrchestrationV2DomainEvent): CeoThreadChange | null {
   if (event.type === "provider-turn.updated") {
     const sample = turnTokenSample(event.payload);
     return sample === null ? null : { kind: "tokens", turnId: event.payload.id, sample };
   }
-  const changesShell =
-    event.type.startsWith("thread.") ||
-    event.type === "run.created" ||
-    event.type === "run.updated" ||
-    event.type === "runtime-request.updated" ||
-    event.type === "plan.updated" ||
-    event.type === "run.background-work-cancelled";
-  return changesShell ? { kind: "thread", threadId: event.threadId } : null;
+  return changesShell(event.type) ? { kind: "thread", threadId: event.threadId } : null;
 }
 
 /** What CEO mode reads from the threads and sends into them. */
@@ -171,14 +183,16 @@ export const layer = Layer.effect(
         const { request, item } = yield* awaitRequestCard(
           projections.getRuntimeResponseContext(threadId, requestId),
         ).pipe(Effect.mapError(readFailed));
+        const capability = request?.responseCapability.type;
+        const byMessage =
+          capability === "message" ||
+          (item?.type === "user_input_request" && item.responseMode === "message");
         return {
           pending: request?.status === "pending",
-          live:
-            request?.responseCapability.type === "live" &&
-            !(item?.type === "user_input_request" && item.responseMode === "message"),
+          answer: byMessage ? "message" : capability === "live" ? "live" : "none",
           item: item ?? null,
           questions: item?.type === "user_input_request" ? item.questions : null,
-        };
+        } satisfies CeoRequestView;
       }),
       lastReply: Effect.fn("CeoThreadSource.lastReply")(function* (
         threadId: ThreadId,

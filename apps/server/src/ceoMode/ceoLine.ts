@@ -35,12 +35,16 @@ const millis = (value: DateTime.Utc | null | undefined) =>
 const isoMillis = (value: string | null | undefined) =>
   value == null ? null : Option.getOrNull(Option.map(DateTime.make(value), DateTime.toEpochMillis));
 
-/** An open question, approval or plan to approve that only the user can move. */
+/**
+ * An open question, approval or plan to approve that only the user can move. Settling a thread
+ * passes on its plan, so a settled thread waits on nothing but an open question or approval.
+ */
 export function isWaitingOnUser(shell: OrchestrationV2ThreadShell): boolean {
   if (shell.pendingRuntimeRequest !== null) return true;
   return (
     shell.interactionMode === "plan" &&
     shell.hasActionableProposedPlan &&
+    shell.settledOverride !== "settled" &&
     !ACTIVE_STATUSES.has(shell.activityRunStatus ?? shell.status)
   );
 }
@@ -58,12 +62,18 @@ export function isWorkingShell(shell: OrchestrationV2ThreadShell): boolean {
   return ACTIVE_STATUSES.has(shell.activityRunStatus ?? shell.status);
 }
 
-/** A top-level thread the user drives: no subagent, side chat, workflow step or delegated task. */
+/**
+ * A top-level thread the user drives on this machine: no subagent, side chat, workflow step or
+ * delegated task, and not handed off to another machine, where it runs and takes messages.
+ */
 export function isUserThread(shell: OrchestrationV2ThreadShell): boolean {
+  const handoff = shell.handoff?.state;
   return (
     isListedThreadLineage(shell.lineage) &&
     shell.delegatedFrom == null &&
     shell.workflowRun == null &&
+    handoff !== "departing" &&
+    handoff !== "departed" &&
     shell.archivedAt === null &&
     shell.deletedAt === null
   );
@@ -132,11 +142,12 @@ export function stalledThread(
   }
   if (isWorkingShell(shell)) return null;
   if (shell.settledOverride === "settled") {
+    // Dated by its work, not the settle, so a batch of settles can't jump ahead of fresh work.
     return settledTooEarly
       ? {
           shell,
           reason: "settled_too_early",
-          sinceMs: millis(shell.settledAt) ?? millis(shell.updatedAt) ?? nowMs,
+          sinceMs: shownRun(shell).completedAtMs ?? millis(shell.updatedAt) ?? nowMs,
           runId: shell.latestRunId,
           briefKey,
         }
@@ -245,8 +256,11 @@ const CODE_OR_LINK = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/\S+/g;
 /** Why the quick check thinks a thread was settled too early. */
 export type SettledTooEarlySignal = "open_pull_request" | "asks" | "promises";
 
+/** What a thread's last reply says to the quick check: it asks something, or promises more. */
+export type ReplySignal = "asks" | "promises" | null;
+
 /** Why the quick check thinks the thread was settled too early, from its last reply alone. */
-export function replySignal(reply: string | undefined): "asks" | "promises" | null {
+export function replySignal(reply: string | undefined): ReplySignal {
   if (reply === undefined) return null;
   const prose = reply.replace(CODE_OR_LINK, " ");
   // A question to the user is near the end of the reply.
@@ -274,16 +288,17 @@ export function isRecentSettleNotByUser(shell: OrchestrationV2ThreadShell, nowMs
 /**
  * The quick check for a settled thread: an agent or an auto-settle rule settled it in the last
  * week, and it still has an open pull request, or its last reply asks something or promises a
- * follow-up. The brief writer's read decides the rest.
+ * follow-up. It reads the thread as it is, so a pull request that merges changes the answer.
  */
 export function settledTooEarlySignal(input: {
   readonly shell: OrchestrationV2ThreadShell;
   readonly nowMs: number;
-  readonly lastReply: string | undefined;
+  /** `replySignal` of the latest run's last reply. */
+  readonly reply: ReplySignal;
 }): SettledTooEarlySignal | null {
   if (!isRecentSettleNotByUser(input.shell, input.nowMs)) return null;
   const openPullRequest = (input.shell.pullRequests ?? []).some(
     (link) => link.source !== "stack-dismissed" && link.snapshot?.state === "open",
   );
-  return openPullRequest ? "open_pull_request" : replySignal(input.lastReply);
+  return openPullRequest ? "open_pull_request" : input.reply;
 }
