@@ -58,6 +58,7 @@ import {
   cardReadContent,
   EMPTY_TALLY,
   followLine,
+  HANDED_OFF_INSTRUCTION,
   lineEmptyText,
   resultReadContent,
   resumeMessage,
@@ -1195,6 +1196,14 @@ const make = Effect.gen(function* () {
             delegation_id: event.delegation.id,
             content: "",
           });
+          if (HOLD_VOICE_UNTIL_RESULT && MATCH_RESULT_SPEECH && timedTranscript) {
+            yield* sendLive({
+              type: "session.instructions.append",
+              event_id: nextId("wait"),
+              delegation_id: null,
+              content: HANDED_OFF_INSTRUCTION,
+            });
+          }
           yield* startTurn({ kind: "voice" }, event.delegation.id, nowMs);
           return;
         }

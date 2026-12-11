@@ -587,6 +587,8 @@ describe("CEO mode voice while Claude's result is read", () => {
       const { live } = yield* pickUntilRead(world, "voice-h", MERGE);
       assert.deepStrictEqual(sentOf(live, "commentary"), []);
       assert.include(String(sentOf(live, "result")[0]?.content), MERGE);
+      // Told at the hand-off to stop guessing: after a guess it often skips the read.
+      assert.strictEqual(sentOf(live, "wait").length, 1);
     }).pipe(Effect.provide(layerVoice(world)));
   });
 

@@ -11,11 +11,11 @@ const WORD_AHEAD_MS = 700;
 /** ...and may come this long after it; a stretch is judged only this long after its last sound. */
 const WORD_BEHIND_MS = 300;
 /**
- * A stretch's audio ran 0 to 300 ms longer than its words' span on the timeline in testing. Off by
- * more, the audio holds a word the transcript does not, and none of it plays.
+ * A stretch's audio ran 100 to 500 ms longer than its words' span on the timeline in testing. Off
+ * by more, the audio holds a word the transcript does not, and none of it plays.
  */
 const SPAN_SHORT_MS = 200;
-const SPAN_LONG_MS = 400;
+const SPAN_LONG_MS = 700;
 /** The word after a result may start this soon before the result's audio ends on the timeline. */
 const NEXT_WORD_MARGIN_MS = 100;
 /** Silence played after a result, so its last sound is not clipped. */
@@ -187,7 +187,8 @@ interface Match {
   /** The words that played, and windows of words already turned down. */
   span: readonly [number, number] | null;
   readonly rejected: Set<string>;
-  why: string | null;
+  /** Why each saying of it was turned down, in order. */
+  readonly whys: Array<string>;
 }
 
 export interface ResultRelay {
@@ -325,6 +326,17 @@ export function makeResultRelay(): ResultRelay {
     if (opening === undefined || closing === undefined) return "no stretch of audio starts with it";
     if (opening.stretch.startPos < current.fromPos) return "it started before the result went in";
     if (!closing.stretch.closed || nowMs - closing.stretch.lastLoudAt < WORD_BEHIND_MS) return null;
+    // A word transcribed after the stretch before had ended is in this one, ahead of the result.
+    const before = word(from - 1);
+    const prior = paired[firstIndex - 1]?.stretch;
+    if (
+      before !== undefined &&
+      (prior === undefined || before.firstAt > prior.lastLoudAt + WORD_BEHIND_MS)
+    ) {
+      return "the word before it may be in its audio";
+    }
+    // The word after it has a stretch of its own, so it is not in the result's.
+    const afterOwn = paired[lastIndex + 1]?.utterance === to + 1;
     let previous = from - 1;
     for (let index = firstIndex; index <= lastIndex; index += 1) {
       const entry = paired[index];
@@ -346,6 +358,7 @@ export function makeResultRelay(): ResultRelay {
       if (
         index === lastIndex &&
         after !== undefined &&
+        !afterOwn &&
         after.start + NEXT_WORD_MARGIN_MS < entry.stretch.endPos - offset
       ) {
         return "the next word is in its audio";
@@ -378,7 +391,7 @@ export function makeResultRelay(): ResultRelay {
       if (found === null) continue;
       if (typeof found === "string") {
         current.rejected.add(key);
-        current.why = found;
+        current.whys.push(found);
         continue;
       }
       const play = chunks
@@ -386,7 +399,6 @@ export function makeResultRelay(): ResultRelay {
         .map(({ pcm, durationMs, level }) => ({ pcm, durationMs, level }));
       current.played = true;
       current.span = [from, to];
-      current.why = null;
       chunks = [];
       bufferedMs = 0;
       const shown = words
@@ -448,7 +460,7 @@ export function makeResultRelay(): ResultRelay {
                 .slice(span[0] - base, span[1] - base + 1)
                 .map((said) => said.raw)
                 .join(" "),
-        notPlayed: current?.why ?? null,
+        notPlayed: current === null ? null : current.whys.join("; "),
         quietMs,
       };
     },
@@ -466,7 +478,7 @@ export function makeResultRelay(): ResultRelay {
               played: false,
               span: null,
               rejected: new Set(),
-              why: null,
+              whys: [],
             };
       return match !== null;
     },
