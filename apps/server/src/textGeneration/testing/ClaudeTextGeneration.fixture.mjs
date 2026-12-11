@@ -56,6 +56,7 @@ if (process.env.T3_FAKE_CLAUDE_ARGS_LOG) {
       argv,
       mcpConfig:
         mcpIndex === -1 ? null : JSON.parse(NodeFS.readFileSync(argv[mcpIndex + 1], "utf8")),
+      shell: process.env.CLAUDE_CODE_SHELL ?? null,
     }),
   );
 }
