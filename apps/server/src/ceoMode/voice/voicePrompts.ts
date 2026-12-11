@@ -131,6 +131,13 @@ export function cardReadContent(
   return `${lead} Read it to the user now, word for word, exactly as written, adding and dropping nothing: ${text}`;
 }
 
+/**
+ * Sent when the user types over a read. A read request alone waited for the whole card in
+ * testing (16 s); with this the voice stopped within a few words.
+ */
+export const STOP_READING_INSTRUCTION =
+  "The user typed a request, so stop reading the current card now, mid-sentence, and do not finish it. Read later cards and results as usual.";
+
 /** Claude's result, sent the same way when the voice does not start saying it on its own. */
 export function resultReadContent(result: string): string {
   return `The result of the user's last request. Read it to the user now, word for word, exactly as written, adding and dropping nothing: ${result}`;
