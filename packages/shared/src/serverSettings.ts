@@ -175,29 +175,41 @@ export function resolveSpeechPostProcessingModelSelection(
     : settings.textGenerationModelSelection;
 }
 
-const NEXT_STEP_PILLS_DRIVER = ProviderDriverKind.make("claudeAgent");
+const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const NEXT_STEP_PILLS_MODEL = "claude-sonnet-5-5";
+const CEO_BRIEF_MODEL = "claude-opus-5-5";
 
 /**
- * The pill model a server saves the first time it starts with next-step pills, so the setting is
- * its own from then on: Claude Sonnet on the Claude instance thread titles use, else on the first
- * enabled Claude instance, else the thread title model itself.
+ * `model` on the Claude instance thread titles use, else on the first enabled Claude instance,
+ * else the thread title model itself.
  */
-export function defaultNextStepPillsModelSelection(settings: ServerSettings): ModelSelection {
+function claudeModelSelection(settings: ServerSettings, model: string): ModelSelection {
   const shared = settings.textGenerationModelSelection;
   const sharedDriver = Object.hasOwn(settings.providerInstances, shared.instanceId)
     ? settings.providerInstances[shared.instanceId]?.driver
     : shared.instanceId;
-  if (sharedDriver === NEXT_STEP_PILLS_DRIVER) {
-    return createModelSelection(shared.instanceId, NEXT_STEP_PILLS_MODEL);
+  if (sharedDriver === CLAUDE_DRIVER) {
+    return createModelSelection(shared.instanceId, model);
   }
   const claude = Object.entries(settings.providerInstances).find(
-    ([, instance]) =>
-      instance.driver === NEXT_STEP_PILLS_DRIVER && resolveProviderInstanceEnabled(instance),
+    ([, instance]) => instance.driver === CLAUDE_DRIVER && resolveProviderInstanceEnabled(instance),
   );
   return claude === undefined
     ? shared
-    : createModelSelection(ProviderInstanceId.make(claude[0]), NEXT_STEP_PILLS_MODEL);
+    : createModelSelection(ProviderInstanceId.make(claude[0]), model);
+}
+
+/**
+ * The pill model a server saves the first time it starts with next-step pills, so the setting is
+ * its own from then on: Claude Sonnet, placed as `claudeModelSelection` places it.
+ */
+export function defaultNextStepPillsModelSelection(settings: ServerSettings): ModelSelection {
+  return claudeModelSelection(settings, NEXT_STEP_PILLS_MODEL);
+}
+
+/** The CEO mode brief model until one is picked: Claude Opus, placed as `claudeModelSelection` places it. */
+export function defaultCeoBriefModelSelection(settings: ServerSettings): ModelSelection {
+  return claudeModelSelection(settings, CEO_BRIEF_MODEL);
 }
 
 export interface PersistedServerObservabilitySettings {
@@ -641,6 +653,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.watchReviewModelSelection !== undefined
       ? { watchReviewModelSelection: patch.watchReviewModelSelection }
+      : {}),
+    ...(patch.ceoBriefModelSelection !== undefined
+      ? { ceoBriefModelSelection: patch.ceoBriefModelSelection }
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }

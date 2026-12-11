@@ -919,6 +919,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           provider: SecretProviderId.make("personal"),
           reference: "op://Private/OpenCode/password",
         };
+        const voiceReference = {
+          provider: SecretProviderId.make("personal"),
+          reference: "op://Private/Voice/key",
+        };
         const antigravity = ProviderInstanceId.make("antigravity");
         const openCode = ProviderInstanceId.make("opencode");
         const hub = UsageLimitSourceId.make("hub");
@@ -980,6 +984,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               config: { serverUrl: "http://127.0.0.1:4096", serverPassword: openCodeReference },
             },
           },
+          ceoVoice: { endpointUrl: "https://voice.test/v1", apiKey: voiceReference },
         });
         const legacy = ServerSettingsModule.redactServerSettingsForClient(withUsage, {
           secretReferences: false,
@@ -1013,6 +1018,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           settings.providerInstances[id]?.config as Record<string, unknown> | undefined;
         assert.equal(configOf(legacy, antigravity)?.apiKey, SECRET_REDACTED);
         assert.equal(configOf(legacy, openCode)?.serverPassword, SECRET_REDACTED);
+        assert.equal(legacy.ceoVoice.apiKey, SECRET_REDACTED);
         const echoed = yield* serverSettings.updateSettings({
           cloudSpeechCredentials: legacy.cloudSpeechCredentials,
           sourceControlHosts: legacy.sourceControlHosts,
@@ -1021,6 +1027,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           easDeviceHosts: legacy.easDeviceHosts,
           simlockDeviceHosts: legacy.simlockDeviceHosts,
           providerInstances: legacy.providerInstances,
+          ceoVoice: legacy.ceoVoice,
         });
         assert.deepEqual(echoed.sourceControlHosts.bitbucket?.accessToken, reference);
         assert.deepEqual(echoed.sourceControlHosts.github?.tokens, {
@@ -1040,6 +1047,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(echoed.simlockDeviceHosts[0]?.agentToken, simlockReference);
         assert.deepEqual(configOf(echoed, antigravity)?.apiKey, antigravityReference);
         assert.deepEqual(configOf(echoed, openCode)?.serverPassword, openCodeReference);
+        assert.deepEqual(echoed.ceoVoice.apiKey, voiceReference);
         assert.isTrue(Option.isSome(yield* stored("github", "tokens", "ghe.acme.test")));
         // A saved token goes only to the gateway it was saved for, however it is echoed.
         const moved = (agentToken: SimlockDeviceHostConfig["agentToken"]) =>
@@ -1076,8 +1084,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         readonly serverUrl: string;
         readonly hubUrl: string;
         readonly baseUrl: string;
+        readonly voiceUrl: string;
         readonly secret: SettingsSecretValue;
       }) => ({
+        ceoVoice: { endpointUrl: input.voiceUrl, apiKey: input.secret },
         providerInstances: {
           [openCode]: {
             driver: ProviderDriverKind.make("opencode"),
@@ -1105,19 +1115,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         serverUrl: "http://127.0.0.1:4096",
         hubUrl: "https://hub.test",
         baseUrl: "https://router.test/v1",
+        voiceUrl: "https://voice.test/v1",
       };
       const elsewhere = {
         serverUrl: "http://elsewhere.test:4096",
         hubUrl: "https://elsewhere.test",
         baseUrl: "https://elsewhere.test/v1",
+        voiceUrl: "https://elsewhere.test/voice",
       };
       const secrets = (settings: ServerSettings) => [
         (settings.providerInstances[openCode]?.config as { serverPassword?: unknown } | undefined)
           ?.serverPassword,
         settings.usageLimitSources[hub]?.managementKey,
         settings.textGenerators[router]?.apiKey,
+        settings.ceoVoice.apiKey,
       ];
-      const kept = (secret: SettingsSecretValue) => [secret, secret, secret];
+      const kept = (secret: SettingsSecretValue) => [secret, secret, secret, secret];
       yield* decodeServerSettingsPatch({
         secretProviders: {
           personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
@@ -1149,11 +1162,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           serverUrl: "http://127.0.0.1:4096/",
           hubUrl: "https://hub.test//",
           baseUrl: "https://router.test/v1/",
+          voiceUrl: "https://voice.test/v1/",
         },
         {
           serverUrl: "HTTP://127.0.0.1:4096",
           hubUrl: "https://HUB.test:443",
           baseUrl: "https://Router.test/v1//",
+          voiceUrl: "https://VOICE.test:443/v1",
         },
       ];
       const otherAddress = [
@@ -1161,21 +1176,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           serverUrl: "http://127.0.0.1:4097",
           hubUrl: "https://hub.test:8443",
           baseUrl: "https://router.test:8443/v1",
+          voiceUrl: "https://voice.test:8443/v1",
         },
         {
           serverUrl: "https://127.0.0.1:4096",
           hubUrl: "http://hub.test",
           baseUrl: "http://router.test/v1",
+          voiceUrl: "http://voice.test/v1",
         },
         {
           serverUrl: "http://127.0.0.1:4096/api",
           hubUrl: "https://hub.test/api/",
           baseUrl: "https://router.test/V1",
+          voiceUrl: "https://voice.test/V1",
         },
         {
           serverUrl: "http://127.0.0.1:4096/?team=a",
           hubUrl: "https://hub.test?team=a",
           baseUrl: "https://router.test/v1/v1/",
+          voiceUrl: "https://voice.test/v1?team=a",
         },
       ];
       for (const [addresses, expected] of [
@@ -1291,6 +1310,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.elevenlabs",
         "easDeviceHosts.[].accessToken",
         "simlockDeviceHosts.[].agentToken",
+        "ceoVoice.apiKey",
         "usageLimitSources.*.managementKey",
         "textGenerators.*.apiKey",
       ]);

@@ -1,0 +1,279 @@
+import {
+  type CeoLineReason,
+  isListedThreadLineage,
+  type OrchestrationV2ThreadShell,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+
+/** How far back an agent's settle can still be too early. */
+export const SETTLED_TOO_EARLY_DAYS = 7;
+/** New cards between two older ones, so the backlog drains while fresh work goes first. */
+const NEW_CARDS_PER_OLDER = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+const millis = (value: DateTime.Utc | null | undefined) =>
+  value == null ? null : DateTime.toEpochMillis(value);
+
+const isoMillis = (value: string | null | undefined) =>
+  value == null ? null : Option.getOrNull(Option.map(DateTime.make(value), DateTime.toEpochMillis));
+
+/** An open question, approval or plan to approve that only the user can move. */
+export function isWaitingOnUser(shell: OrchestrationV2ThreadShell): boolean {
+  if (shell.pendingRuntimeRequest !== null) return true;
+  return (
+    shell.interactionMode === "plan" &&
+    shell.hasActionableProposedPlan &&
+    !ACTIVE_STATUSES.has(shell.activityRunStatus ?? shell.status)
+  );
+}
+
+/**
+ * Whether the thread reads as Working, the rule the clients' thread lists use: an active run, or
+ * background work it waits on, and nothing waiting on the user.
+ */
+export function isWorkingShell(shell: OrchestrationV2ThreadShell): boolean {
+  if (isWaitingOnUser(shell)) return false;
+  const parkedOnBackgroundWork =
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) && shell.status !== "failed";
+  if (parkedOnBackgroundWork) return true;
+  if (shell.latestRunId === null) return false;
+  return ACTIVE_STATUSES.has(shell.activityRunStatus ?? shell.status);
+}
+
+/** A top-level thread the user drives: no subagent, side chat, workflow step or delegated task. */
+export function isUserThread(shell: OrchestrationV2ThreadShell): boolean {
+  return (
+    isListedThreadLineage(shell.lineage) &&
+    shell.delegatedFrom == null &&
+    shell.workflowRun == null &&
+    shell.archivedAt === null &&
+    shell.deletedAt === null
+  );
+}
+
+/** The latest run the user would count: a quiet check-in stands in for the run before it. */
+function shownRun(shell: OrchestrationV2ThreadShell): {
+  readonly runId: RunId | null;
+  readonly completedAtMs: number | null;
+} {
+  const quiet = shell.quietRun;
+  if (quiet != null && quiet.runId === shell.latestRunId) {
+    const shown = quiet.shownRun;
+    return { runId: shown?.runId ?? null, completedAtMs: isoMillis(shown?.completedAt) };
+  }
+  return {
+    runId: shell.latestRunId,
+    completedAtMs: millis(shell.latestRunCompletedAt) ?? millis(shell.updatedAt),
+  };
+}
+
+/** The thread state a brief describes. A new run, question, plan or settle changes it. */
+export function ceoBriefKey(shell: OrchestrationV2ThreadShell): string {
+  return [
+    shell.latestRunId ?? "none",
+    shell.pendingRuntimeRequest?.id ?? "-",
+    shell.hasActionableProposedPlan ? "plan" : "-",
+    shell.settledOverride === "settled" ? "settled" : "active",
+  ].join("|");
+}
+
+export interface StalledThread {
+  readonly shell: OrchestrationV2ThreadShell;
+  readonly reason: CeoLineReason;
+  readonly sinceMs: number;
+  readonly runId: RunId | null;
+  readonly briefKey: string;
+}
+
+/**
+ * Why the thread is stalled, or null when it is not: hidden while running, snoozed until it wakes,
+ * resuming on its own after a usage limit, or when its latest run was a quiet check-in with
+ * nothing unseen before it. `settledTooEarly` says whether the quick check flagged a settled one.
+ */
+export function stalledThread(
+  shell: OrchestrationV2ThreadShell,
+  nowMs: number,
+  settledTooEarly: boolean,
+): StalledThread | null {
+  if (!isUserThread(shell) || shell.latestRunId === null) return null;
+  const snoozedUntil = millis(shell.snoozedUntil);
+  if (snoozedUntil !== null && snoozedUntil > nowMs) return null;
+  const briefKey = ceoBriefKey(shell);
+  if (isWaitingOnUser(shell)) {
+    return {
+      shell,
+      reason: "waiting",
+      sinceMs:
+        millis(shell.pendingRuntimeRequest?.createdAt) ??
+        millis(shell.latestRunCompletedAt) ??
+        millis(shell.updatedAt) ??
+        nowMs,
+      runId: shell.latestRunId,
+      briefKey,
+    };
+  }
+  if (isWorkingShell(shell)) return null;
+  if (shell.settledOverride === "settled") {
+    return settledTooEarly
+      ? {
+          shell,
+          reason: "settled_too_early",
+          sinceMs: millis(shell.settledAt) ?? millis(shell.updatedAt) ?? nowMs,
+          runId: shell.latestRunId,
+          briefKey,
+        }
+      : null;
+  }
+  if (shell.limitRecovery?.autoResume === true) return null;
+  const shown = shownRun(shell);
+  const visitedAt = millis(shell.lastVisitedAt);
+  const unseen =
+    shown.completedAtMs !== null && (visitedAt === null || shown.completedAtMs > visitedAt);
+  const quietLatest = shell.quietRun != null && shell.quietRun.runId === shell.latestRunId;
+  if (quietLatest && !unseen) return null;
+  return {
+    shell,
+    reason: unseen ? "finished" : "idle",
+    sinceMs: shown.completedAtMs ?? millis(shell.updatedAt) ?? nowMs,
+    runId: shell.latestRunId,
+    briefKey,
+  };
+}
+
+/**
+ * Newest first, then one from the oldest end after every three, so the oldest stalled threads
+ * drain while the user still remembers the new ones.
+ */
+export function interleaveBacklog<T>(newestFirst: ReadonlyArray<T>): Array<T> {
+  const ordered: Array<T> = [];
+  let front = 0;
+  let back = newestFirst.length - 1;
+  while (front <= back) {
+    for (let taken = 0; taken < NEW_CARDS_PER_OLDER && front <= back; taken++) {
+      ordered.push(newestFirst[front++]!);
+    }
+    if (front <= back) ordered.push(newestFirst[back--]!);
+  }
+  return ordered;
+}
+
+export interface LineInput {
+  readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly nowMs: number;
+  /** Settled threads the quick check flagged. */
+  readonly settledTooEarly: ReadonlySet<ThreadId>;
+  /** Skipped threads, in skip order, with the brief key they were skipped at. */
+  readonly skipped: ReadonlyMap<ThreadId, string>;
+  /** Threads with an action in its undo window stay off the line. */
+  readonly held: ReadonlySet<ThreadId>;
+}
+
+export interface LineCard extends StalledThread {
+  readonly skipped: boolean;
+}
+
+const byThreadId = (left: StalledThread, right: StalledThread) =>
+  left.shell.id.localeCompare(right.shell.id);
+
+/**
+ * The line: threads waiting on the user first, oldest question first; then the rest newest first
+ * with the backlog interleaved; then skipped threads in the order they were skipped. A skip lasts
+ * until the thread changes.
+ */
+export function buildLine(input: LineInput): ReadonlyArray<LineCard> {
+  const stalled = input.threads.flatMap((shell) => {
+    if (input.held.has(shell.id)) return [];
+    const entry = stalledThread(shell, input.nowMs, input.settledTooEarly.has(shell.id));
+    return entry === null ? [] : [entry];
+  });
+  const skippedAt = new Map([...input.skipped.keys()].map((threadId, index) => [threadId, index]));
+  const isSkipped = (entry: StalledThread) => input.skipped.get(entry.shell.id) === entry.briefKey;
+  const waiting = stalled
+    .filter((entry) => !isSkipped(entry) && entry.reason === "waiting")
+    .sort((left, right) => left.sinceMs - right.sinceMs || byThreadId(left, right));
+  const rest = stalled
+    .filter((entry) => !isSkipped(entry) && entry.reason !== "waiting")
+    .sort((left, right) => right.sinceMs - left.sinceMs || byThreadId(left, right));
+  const skipped = stalled
+    .filter(isSkipped)
+    .sort(
+      (left, right) =>
+        (skippedAt.get(left.shell.id) ?? 0) - (skippedAt.get(right.shell.id) ?? 0) ||
+        byThreadId(left, right),
+    );
+  return [
+    ...waiting.map((entry) => ({ ...entry, skipped: false })),
+    ...interleaveBacklog(rest).map((entry) => ({ ...entry, skipped: false })),
+    ...skipped.map((entry) => ({ ...entry, skipped: true })),
+  ];
+}
+
+const PROMISE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bI['’]ll (?:check|follow up|look|report|ping|update|verify|confirm|watch|keep an eye|let you know|circle back)\b/i,
+  /\bfollow[- ]?up\b/i,
+  /\bnext steps?\b/i,
+  /\bonce (?:it|this|that|the (?:pr|pull request|fix|change|deploy)) (?:merges|is merged|lands|deploys|ships|is deployed|goes out)\b/i,
+  /\bafter (?:the |it )?(?:deploy|merge|release|rollout)s?\b/i,
+  /\bscheduled an? (?:reminder|check|follow)/i,
+  /\bleft (?:it )?for later\b/i,
+  /\bnot (?:yet )?installed\b/i,
+  /\b(?:on hold|held)\b/i,
+  /\bdraft\b/i,
+  /\bTODO\b/,
+];
+
+const CODE_OR_LINK = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/\S+/g;
+
+/** Why the quick check thinks an agent settled a thread too early. */
+export type SettledTooEarlySignal = "open_pull_request" | "asks" | "promises";
+
+/** Why the quick check thinks an agent settled the thread too early, from its last reply alone. */
+export function replySignal(reply: string | undefined): "asks" | "promises" | null {
+  if (reply === undefined) return null;
+  const prose = reply.replace(CODE_OR_LINK, " ");
+  // A question to the user is near the end of the reply.
+  if (prose.slice(-600).includes("?")) return "asks";
+  return PROMISE_PATTERNS.some((pattern) => pattern.test(prose)) ? "promises" : null;
+}
+
+/** Whether a settled thread is one the quick check looks at: an agent settled it in the last week. */
+export function isRecentAgentSettle(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
+  const settledAt = millis(shell.settledAt);
+  return (
+    isUserThread(shell) &&
+    shell.latestRunId !== null &&
+    shell.settledOverride === "settled" &&
+    shell.settlementSource === "agent" &&
+    settledAt !== null &&
+    nowMs - settledAt <= SETTLED_TOO_EARLY_DAYS * DAY_MS
+  );
+}
+
+/**
+ * The quick check for a settled thread: an agent settled it in the last week, and it still has an
+ * open pull request, or its last reply asks something or promises a follow-up. Settles by the user
+ * or by an auto-settle rule never count. The brief writer's read decides the rest.
+ */
+export function settledTooEarlySignal(input: {
+  readonly shell: OrchestrationV2ThreadShell;
+  readonly nowMs: number;
+  readonly lastReply: string | undefined;
+}): SettledTooEarlySignal | null {
+  if (!isRecentAgentSettle(input.shell, input.nowMs)) return null;
+  const openPullRequest = (input.shell.pullRequests ?? []).some(
+    (link) => link.source !== "stack-dismissed" && link.snapshot?.state === "open",
+  );
+  return openPullRequest ? "open_pull_request" : replySignal(input.lastReply);
+}

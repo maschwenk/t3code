@@ -251,6 +251,7 @@ export const make = Effect.gen(function* () {
       ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true } : {}),
       promptSuggestions: true,
       nextStepPills: true,
+      ceoMode: true,
       threadAutoSettlementScope: true,
       threadRestartContinuation: true,
       projectSettingsOverrides: true,

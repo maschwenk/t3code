@@ -1,0 +1,360 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+
+/**
+ * CEO mode walks the user through stalled threads one card at a time: the server keeps the line
+ * (the stalled threads, in order), writes each card's brief a few cards ahead, and turns a card
+ * action into the commands a notification quick reply sends.
+ */
+
+/** Why a stalled thread is in the line. */
+export const CeoLineReason = Schema.Literals([
+  /** An open question or approval waits on the user. */
+  "waiting",
+  /** Its latest run ended after the user last looked at the thread. */
+  "finished",
+  /** Still active and not running, and the user has seen its latest run. */
+  "idle",
+  /** An agent settled it in the last week, but it has an open pull request or a question or promise left. */
+  "settled_too_early",
+]);
+export type CeoLineReason = typeof CeoLineReason.Type;
+
+/** What CEO mode does to the thread after a picked option's message, if any, is sent. */
+export const CeoOptionThen = Schema.Literals(["keep", "snooze", "settle"]);
+export type CeoOptionThen = typeof CeoOptionThen.Type;
+
+export const CEO_OPTION_LABEL_MAX_LENGTH = 48;
+export const CEO_BRIEF_MAX_OPTIONS = 4;
+
+// The card JSON calls `after` "then"; in code that name would make every option look like a promise.
+export const CeoBriefOption = Schema.Struct({
+  /** Button text, starting with a verb. */
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(CEO_OPTION_LABEL_MAX_LENGTH)),
+  /** Sent to the thread's agent as the user's message; null when the option needs no work from it. */
+  messageToThread: Schema.NullOr(Schema.String),
+  after: CeoOptionThen,
+  /** With `after: "snooze"`: when the thread wakes. Null snoozes to 8 AM tomorrow. */
+  snoozeUntil: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+}).pipe(Schema.encodeKeys({ after: "then" }));
+export type CeoBriefOption = typeof CeoBriefOption.Type;
+
+export const CeoLooseEnd = Schema.Struct({
+  kind: Schema.Literals([
+    "pr",
+    "flag",
+    "deploy",
+    "followup",
+    "question",
+    "resource",
+    "branch",
+    "other",
+  ]),
+  /** One line the user can act on. */
+  what: Schema.String,
+  /** What the writer checked and what it said. */
+  evidence: Schema.String,
+  /** The schedule or other thread that already owns it, if any. */
+  coveredBy: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+});
+export type CeoLooseEnd = typeof CeoLooseEnd.Type;
+
+export const CeoBriefVerdict = Schema.Literals([
+  "decide",
+  "snooze",
+  "settle",
+  "leave_active",
+  "unsettle",
+]);
+export type CeoBriefVerdict = typeof CeoBriefVerdict.Type;
+
+/**
+ * What a brief writer produces for one thread. It decodes the card JSON a writer agent emits as
+ * is; extra keys such as `title`, `link` and `mode` are ignored. `headline` and `needs` are about
+ * 160 characters, `spokenText` one or two sentences with no links or Markdown.
+ */
+export const CeoBriefContent = Schema.Struct({
+  verdict: CeoBriefVerdict,
+  confidence: Schema.Literals(["high", "medium", "low"]),
+  /** What the thread set out to do and where it ended, in one sentence. */
+  headline: Schema.String,
+  /** What it needs from the user, or `nothing`. */
+  needs: Schema.String,
+  /** The open question the options answer, when the thread asked one. */
+  pendingQuestion: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Two to four options, best first. A failed or empty brief still shows the fixed actions. */
+  options: Schema.Array(CeoBriefOption).check(Schema.isMaxLength(CEO_BRIEF_MAX_OPTIONS)),
+  /** Index into `options` of the writer's pick. */
+  recommended: Schema.NullOr(NonNegativeInt),
+  /** What the voice says for this card. */
+  spokenText: Schema.String,
+  /** With verdict `snooze`: when to look again, and why. */
+  snoozeUntil: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  wakeReason: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  looseEnds: Schema.Array(CeoLooseEnd).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Sorted, `;`-joined facts the writer checked; equal digests mean nothing it checked changed. */
+  factsDigest: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  unverified: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+});
+export type CeoBriefContent = typeof CeoBriefContent.Type;
+
+/** A written brief, with when, for which thread state and by what it was written. */
+export const CeoBrief = Schema.Struct({
+  ...CeoBriefContent.fields,
+  threadId: ThreadId,
+  /** The thread state it was written for. A new run, question or settle gives a new key. */
+  briefKey: TrimmedNonEmptyString,
+  /** The latest run when it was written; null for a thread without one. */
+  fromRunId: Schema.NullOr(RunId),
+  writtenAt: IsoDateTime,
+  writer: Schema.Struct({
+    /** `summary` is the built-in writer that reuses the completion summary and next-step pills. */
+    kind: TrimmedNonEmptyString,
+    modelSelection: Schema.NullOr(ModelSelection),
+    durationMs: NonNegativeInt,
+  }),
+});
+export type CeoBrief = typeof CeoBrief.Type;
+
+/** The open question or approval of a waiting thread, read from the thread itself. */
+export const CeoPendingQuestion = Schema.Struct({
+  requestId: RuntimeRequestId,
+  kind: Schema.Literals(["question", "approval"]),
+  /** The question, or what the agent wants approved. */
+  text: Schema.String,
+  /** Set when one single-choice question can be answered from the card. */
+  questionId: Schema.NullOr(Schema.String),
+  /** That question's choices; a `choice` action answers with one directly. */
+  choices: Schema.Array(Schema.Struct({ label: Schema.String })),
+  /** A typed or spoken reply, or an option's message, answers the question itself. */
+  acceptsTypedAnswer: Schema.Boolean,
+});
+export type CeoPendingQuestion = typeof CeoPendingQuestion.Type;
+
+/** Read-ahead state of a card's brief. Cards past the read-ahead depth stay `queued`. */
+export const CeoBriefState = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("queued") }),
+  Schema.Struct({ status: Schema.Literal("writing"), startedAt: IsoDateTime }),
+  Schema.Struct({ status: Schema.Literal("ready"), brief: CeoBrief }),
+  Schema.Struct({ status: Schema.Literal("failed"), message: Schema.String, at: IsoDateTime }),
+]);
+export type CeoBriefState = typeof CeoBriefState.Type;
+
+/** One stalled thread as CEO mode shows it. */
+export const CeoCard = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: Schema.String,
+  reason: CeoLineReason,
+  /** When it stalled: the question was asked, the run ended, or the agent settled it. */
+  since: IsoDateTime,
+  /** The run the card is about. Actions are refused once a newer run starts. */
+  runId: Schema.NullOr(RunId),
+  /** The thread state the card shows; actions name it so a changed thread refuses them. */
+  briefKey: TrimmedNonEmptyString,
+  /** Skipped this session: it waits at the back of the line until the thread changes. */
+  skipped: Schema.Boolean,
+  question: Schema.NullOr(CeoPendingQuestion),
+  brief: CeoBriefState,
+});
+export type CeoCard = typeof CeoCard.Type;
+
+/** An action inside its undo window. Every client shows it until it commits or is undone. */
+export const CeoPendingAction = Schema.Struct({
+  actionId: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  title: Schema.String,
+  /** A few words for the undo toast and the voice, such as "Sent: Merge the fix". */
+  summary: Schema.String,
+  commitsAt: IsoDateTime,
+});
+export type CeoPendingAction = typeof CeoPendingAction.Type;
+
+/** A one-line note about the line, kept for a few minutes. */
+export const CeoNote = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  at: IsoDateTime,
+  threadId: ThreadId,
+  title: Schema.String,
+  kind: Schema.Literals([
+    /** The thread started running on its own, such as a scheduled wake, and left the line. */
+    "started_running",
+    /** An action committed. */
+    "sent",
+    /** The thread moved on before the action committed, so nothing was done. */
+    "stale",
+    "failed",
+    "undone",
+  ]),
+  text: Schema.String,
+});
+export type CeoNote = typeof CeoNote.Type;
+
+export const CeoLine = Schema.Struct({
+  asOf: IsoDateTime,
+  /** In order; the first is the current card. */
+  cards: Schema.Array(CeoCard),
+  /** Cards in the line, the "7 to go" of the header. */
+  toGo: NonNegativeInt,
+  /** Threads working now, the "18 working" of the header. */
+  working: NonNegativeInt,
+  pending: Schema.Array(CeoPendingAction),
+  notes: Schema.Array(CeoNote),
+});
+export type CeoLine = typeof CeoLine.Type;
+
+export const CeoFleetThread = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: Schema.String,
+  /** When its current work started; null when unknown. */
+  startedAt: Schema.NullOr(IsoDateTime),
+});
+export type CeoFleetThread = typeof CeoFleetThread.Type;
+
+/** Burn pace of one plan window: how much of it the user is on track to use before it resets. */
+export const CeoPlanBurn = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  /** The provider driver whose accounts share the window, such as `claudeAgent` or `codex`. */
+  driver: TrimmedNonEmptyString,
+  label: Schema.String,
+  windowKind: Schema.Literals(["session", "weekly", "monthly", "other"]),
+  accounts: PositiveInt,
+  usedPercent: Schema.Number,
+  /** How much of the window has passed, 0 to 100; null without a reset clock. */
+  elapsedPercent: Schema.NullOr(Schema.Number),
+  /** Where use lands at the reset if it continues at the window's average rate so far. */
+  projectedPercent: Schema.NullOr(Schema.Number),
+  /** `under` means allowance will be left unused at the reset. */
+  pace: Schema.NullOr(Schema.Literals(["ahead", "on", "under"])),
+  resetsAt: Schema.NullOr(IsoDateTime),
+});
+export type CeoPlanBurn = typeof CeoPlanBurn.Type;
+
+export const CeoDay = Schema.Struct({
+  /** Local date on the server, YYYY-MM-DD. */
+  day: Schema.String,
+  /** Most threads working at once. */
+  peakWorking: NonNegativeInt,
+  /** Working time summed over every thread. */
+  workingHours: Schema.Number,
+  cardsAnswered: NonNegativeInt,
+  bestStreak: NonNegativeInt,
+});
+export type CeoDay = typeof CeoDay.Type;
+
+export const CeoRecord = Schema.Struct({ value: Schema.Number, day: Schema.String });
+export type CeoRecord = typeof CeoRecord.Type;
+
+export const CeoFleetStats = Schema.Struct({
+  asOf: IsoDateTime,
+  /** The fleet: every top-level thread working now. */
+  working: Schema.Array(CeoFleetThread),
+  /**
+   * Input (cache reads included) and output tokens per minute over the window. Turns report their
+   * tokens when they end, so each turn's count is spread over the time it ran.
+   */
+  tokensPerMinute: Schema.Number,
+  tokenWindowMinutes: PositiveInt,
+  /** Counting started here; until a whole window has passed the rate reads low. */
+  tokensCountedSince: IsoDateTime,
+  plans: Schema.Array(CeoPlanBurn),
+  /** Answers in a row, each within a minute of the one before. */
+  streak: NonNegativeInt,
+  today: CeoDay,
+  /** Best day so far for each daily number, today included. */
+  records: Schema.Struct({
+    peakWorking: Schema.NullOr(CeoRecord),
+    workingHours: Schema.NullOr(CeoRecord),
+    bestStreak: Schema.NullOr(CeoRecord),
+  }),
+});
+export type CeoFleetStats = typeof CeoFleetStats.Type;
+
+export const CeoSubscribeInput = Schema.Struct({});
+export type CeoSubscribeInput = typeof CeoSubscribeInput.Type;
+
+/** The line and the fleet arrive as separate items, each whole, only when it changed. */
+export const CeoStreamItem = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("line"), line: CeoLine }),
+  Schema.Struct({ kind: Schema.Literal("fleet"), fleet: CeoFleetStats }),
+]);
+export type CeoStreamItem = typeof CeoStreamItem.Type;
+
+export const CeoCardAction = Schema.Union([
+  /** Pick brief option `index`. */
+  Schema.Struct({ kind: Schema.Literal("option"), index: NonNegativeInt }),
+  /** Answer the pending question with its choice `index`. */
+  Schema.Struct({ kind: Schema.Literal("choice"), index: NonNegativeInt }),
+  /** A typed or spoken reply: it answers an open question, or is sent as a message. */
+  Schema.Struct({ kind: Schema.Literal("reply"), text: TrimmedNonEmptyString }),
+  Schema.Struct({ kind: Schema.Literal("settle") }),
+  /** Without `until`, snoozes to 8 AM tomorrow on the server. */
+  Schema.Struct({ kind: Schema.Literal("snooze"), until: Schema.optional(IsoDateTime) }),
+  /** Back of the line, until the thread changes. */
+  Schema.Struct({ kind: Schema.Literal("skip") }),
+  /** The user opened the thread from the card; recorded, nothing is sent. */
+  Schema.Struct({ kind: Schema.Literal("open") }),
+]);
+export type CeoCardAction = typeof CeoCardAction.Type;
+
+export const CeoActInput = Schema.Struct({
+  threadId: ThreadId,
+  /** The `briefKey` of the card the user acted on. */
+  briefKey: TrimmedNonEmptyString,
+  action: CeoCardAction,
+  /** How the user chose. */
+  via: Schema.Literals(["tap", "key", "swipe", "voice", "typed"]),
+  /** The client acting, recorded on the commands it sends. Absent reads `web`. */
+  source: Schema.optional(Schema.Literals(["web", "mobile"])),
+  /** Chosen by the client; a retried request with the same id acts once. */
+  clientActionId: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+});
+export type CeoActInput = typeof CeoActInput.Type;
+
+export const CeoActResult = Schema.Union([
+  /** Held for the undo window, then committed. */
+  Schema.Struct({
+    outcome: Schema.Literal("pending"),
+    actionId: TrimmedNonEmptyString,
+    commitsAt: IsoDateTime,
+    summary: Schema.String,
+  }),
+  /** Done at once: skip and open change nothing in the thread. */
+  Schema.Struct({ outcome: Schema.Literal("done") }),
+  /** The card no longer matches the thread, or the action does not apply to it. */
+  Schema.Struct({ outcome: Schema.Literal("stale"), reason: Schema.String }),
+]);
+export type CeoActResult = typeof CeoActResult.Type;
+
+export const CeoUndoInput = Schema.Struct({ actionId: TrimmedNonEmptyString });
+export type CeoUndoInput = typeof CeoUndoInput.Type;
+
+export const CeoUndoResult = Schema.Struct({
+  outcome: Schema.Literals(["undone", "too_late"]),
+});
+export type CeoUndoResult = typeof CeoUndoResult.Type;
+
+export class CeoModeError extends Schema.TaggedError<CeoModeError>()("CeoModeError", {
+  reason: Schema.Literals(["disabled", "unavailable"]),
+}) {
+  override get message(): string {
+    return this.reason === "disabled"
+      ? "CEO mode is off on this machine. Turn it on in Settings, Labs."
+      : "CEO mode could not read the threads on this machine.";
+  }
+}

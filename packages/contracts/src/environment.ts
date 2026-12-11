@@ -124,6 +124,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   promptSuggestions: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.subscribeNextSteps` and `nextStepPillsModelSelection`. */
   nextStepPills: Schema.optionalKey(Schema.Boolean),
+  /** Serves `ceo.subscribe`, `ceo.act` and `ceo.undo` and honors the `ceo*` settings; hide CEO mode where absent. */
+  ceoMode: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlementScope: Schema.optionalKey(Schema.Boolean),
   threadRestartContinuation: Schema.optionalKey(Schema.Boolean),
   projectSettingsOverrides: Schema.optionalKey(Schema.Boolean),

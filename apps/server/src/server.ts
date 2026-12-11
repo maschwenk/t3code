@@ -259,6 +259,10 @@ import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
 import * as NextStepProfile from "./orchestration-v2/NextStepProfile.ts";
 import * as NextStepOffers from "./persistence/NextStepOffers.ts";
+import * as BriefWriter from "./ceoMode/BriefWriter.ts";
+import * as CeoMode from "./ceoMode/CeoMode.ts";
+import * as CeoStore from "./ceoMode/CeoStore.ts";
+import * as CeoThreadSource from "./ceoMode/CeoThreadSource.ts";
 import * as QuietRunRecorder from "./orchestration-v2/QuietRunRecorder.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
@@ -712,6 +716,18 @@ const layerNextStepPills = NextStepPills.layer.pipe(
   Layer.provide(NextStepOffers.layer),
 );
 
+// One value for the relay and CEO mode, so a run's completion summary is written once.
+const layerAlertText = AlertText.layer.pipe(Layer.provide(ProjectionStoreV2.layer));
+
+const layerCeoMode = CeoMode.layer.pipe(
+  Layer.provide(
+    BriefWriter.layerSummary.pipe(Layer.provide(layerAlertText), Layer.provide(layerNextStepPills)),
+  ),
+  Layer.provide(CeoThreadSource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+  Layer.provide(CeoStore.layer),
+  Layer.provide(NextStepOffers.layer),
+);
+
 const layerNextStepProfileWorker = Layer.effectDiscard(
   NextStepProfile.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(NextStepOffers.layer));
@@ -781,10 +797,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(DirectPush.layer),
     // Merged out so the push routes answer taps with the source that made the buttons.
     Layer.provideMerge(QuickReplySource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
-    Layer.provide(AlertText.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    Layer.provide(layerAlertText),
     // Merged out too: alerts and the thread view share one set of pills per run.
     Layer.provideMerge(layerNextStepPills),
   ),
+  layerCeoMode,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,

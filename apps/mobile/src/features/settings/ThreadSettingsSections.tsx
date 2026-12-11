@@ -76,6 +76,14 @@ export function SettingsLabsRouteScreen() {
           setting="promptSuggestionsEnabled"
           description={gt`After a turn ends, a small model offers your likely next messages as buttons above the message box. Tap to send; long-press to edit first.`}
         />
+        <MachineBetaSection
+          title={gt`CEO mode`}
+          icon="square.on.square"
+          capability="ceoMode"
+          setting="ceoModeEnabled"
+          fork
+          description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. Set the brief model and voice in Labs on the web or desktop app.`}
+        />
         <AgentFeedbackSection />
       </ScrollView>
     </SettingsScreen>
@@ -346,7 +354,8 @@ export function NewThreadSettingsSection() {
 type MachineBetaSetting =
   | "linkedEnvironmentsEnabled"
   | "fastWorktreeCheckout"
-  | "promptSuggestionsEnabled";
+  | "promptSuggestionsEnabled"
+  | "ceoModeEnabled";
 
 function machineBetaPatch(setting: MachineBetaSetting, value: boolean): ServerSettingsPatch {
   switch (setting) {
@@ -356,7 +365,24 @@ function machineBetaPatch(setting: MachineBetaSetting, value: boolean): ServerSe
       return { fastWorktreeCheckout: value };
     case "promptSuggestionsEnabled":
       return { promptSuggestionsEnabled: value };
+    case "ceoModeEnabled":
+      return { ceoModeEnabled: value };
   }
+}
+
+/** Marks a setting this fork added, as the web settings do. */
+function ForkBadge() {
+  const gt = useGT();
+  return (
+    <View
+      className="rounded-full border border-border px-2 py-0.5"
+      accessibilityLabel={gt`Added by this fork, not in upstream T3 Code`}
+    >
+      <Text textRole="footnote" className="text-foreground-muted">
+        {gt({ context: "badge on a setting added by a fork of the app" })`Fork`}
+      </Text>
+    </View>
+  );
 }
 
 const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
@@ -448,12 +474,14 @@ function MachineBetaSection({
   capability,
   setting,
   description,
+  fork = false,
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "nextStepPills";
+  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "nextStepPills" | "ceoMode";
   readonly setting: MachineBetaSetting;
   readonly description: string;
+  readonly fork?: boolean;
 }) {
   const gt = useGT();
   const { environments } = useEnvironments();
@@ -470,7 +498,10 @@ function MachineBetaSection({
   if (supported.length === 0) return null;
   return (
     <View className="gap-3">
-      <SettingsSection title={gt`Beta: ${{ feature: title }}`}>
+      <SettingsSection
+        title={gt`Beta: ${{ feature: title }}`}
+        {...(fork ? { trailing: <ForkBadge /> } : {})}
+      >
         {supported.map((environment) => {
           const policy = environment.serverConfig?.managedPolicy;
           const managed = isManagedSettingPath(policy, setting);

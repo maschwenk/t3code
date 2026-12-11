@@ -49,7 +49,28 @@ export type NextStepOutcome =
   | { readonly kind: "typed"; readonly text: string }
   | { readonly kind: "settled" }
   | { readonly kind: "snoozed" }
-  | { readonly kind: "ignored" };
+  | { readonly kind: "ignored" }
+  /** CEO mode only: the card went to the back of the line. */
+  | { readonly kind: "skipped" }
+  /** CEO mode only: the user opened the thread from its card. */
+  | { readonly kind: "opened" };
+
+/** A CEO mode card and what the user did with it, logged beside pill offers so both teach. */
+export interface CardOutcomeRecord {
+  /** One per action: a card can be skipped many times before it is answered. */
+  readonly actionId: string;
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly threadTitle: string;
+  /** When the card's brief was written. */
+  readonly offeredAt: string;
+  /** The card's options, as pills, or the question's choices when one was answered. */
+  readonly offered: ReadonlyArray<NextStepPill>;
+  readonly modelSelection: ModelSelection | null;
+  readonly durationMs: number;
+  readonly outcome: NextStepOutcome;
+  readonly at: string;
+}
 
 export interface StoredNextStepOffer {
   readonly runId: RunId;
@@ -95,6 +116,12 @@ function describeNextStepExample(row: ExampleRow): NextStepExample | null {
     case "snoozed":
       action = "snoozed the thread until tomorrow";
       break;
+    case "skipped":
+      action = "skipped it for later";
+      break;
+    case "opened":
+      action = "opened the thread to read it first";
+      break;
     default:
       action = "ignored them";
   }
@@ -114,6 +141,8 @@ export class NextStepOfferLog extends Context.Service<
       outcome: NextStepOutcome,
       at: string,
     ) => Effect.Effect<void>;
+    /** Logs a card with its outcome in one row; the same `actionId` is logged once. */
+    readonly recordCardOutcome: (card: CardOutcomeRecord) => Effect.Effect<void>;
     /** Recent answered offers, newest first: the project's own, then any project's. */
     readonly examples: (input: {
       readonly projectId: ProjectId | null;
@@ -226,15 +255,19 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => Option.none()),
     );
 
+  const outcomeColumns = (outcome: NextStepOutcome) => ({
+    pillIndex: outcome.kind === "pill" ? outcome.pillIndex : null,
+    text:
+      outcome.kind === "pill" || outcome.kind === "typed"
+        ? outcome.text.slice(0, TEXT_LIMIT)
+        : null,
+    editRatio: outcome.kind === "pill" ? outcome.editRatio : null,
+  });
+
   const recordOutcome: NextStepOfferLog["Service"]["recordOutcome"] = Effect.fn(
     "NextStepOfferLog.recordOutcome",
   )(function* (runId, outcome, at) {
-    const pillIndex = outcome.kind === "pill" ? outcome.pillIndex : null;
-    const text =
-      outcome.kind === "pill" || outcome.kind === "typed"
-        ? outcome.text.slice(0, TEXT_LIMIT)
-        : null;
-    const editRatio = outcome.kind === "pill" ? outcome.editRatio : null;
+    const { pillIndex, text, editRatio } = outcomeColumns(outcome);
     yield* sql`
         UPDATE next_step_offers
         SET outcome = ${outcome.kind}, outcome_at = ${at}, outcome_pill_index = ${pillIndex},
@@ -242,6 +275,28 @@ const make = Effect.gen(function* () {
         WHERE run_id = ${runId} AND outcome IS NULL
       `;
   }, logFailure("next-step outcome not recorded"));
+
+  // A card row keys `run_id` by its action, not a run: a run can have a pill offer and several
+  // card outcomes. It is answered when written, so pill reads (`get`, `openOffer`) never see it.
+  const recordCardOutcome: NextStepOfferLog["Service"]["recordCardOutcome"] = Effect.fn(
+    "NextStepOfferLog.recordCardOutcome",
+  )(function* (card) {
+    const pills = yield* encodeJson(card.offered);
+    const modelSelection = yield* encodeJson(card.modelSelection);
+    const { pillIndex, text, editRatio } = outcomeColumns(card.outcome);
+    yield* sql`
+      INSERT OR IGNORE INTO next_step_offers (
+        run_id, thread_id, project_id, thread_title, created_at, status, pills_json,
+        model_selection_json, duration_ms, error, outcome, outcome_at, outcome_pill_index,
+        outcome_text, outcome_edit_ratio, server_version
+      ) VALUES (
+        ${`ceo-card:${card.actionId}`}, ${card.threadId}, ${card.projectId}, ${card.threadTitle},
+        ${card.offeredAt}, 'ready', ${pills}, ${modelSelection}, ${card.durationMs}, NULL,
+        ${card.outcome.kind}, ${card.at}, ${pillIndex}, ${text}, ${editRatio},
+        ${packageJson.version}
+      )
+    `;
+  }, logFailure("CEO mode card outcome not recorded"));
 
   const examples: NextStepOfferLog["Service"]["examples"] = Effect.fn("NextStepOfferLog.examples")(
     function* (input) {
@@ -268,7 +323,14 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  return NextStepOfferLog.of({ record, get, openOffer, recordOutcome, examples });
+  return NextStepOfferLog.of({
+    record,
+    get,
+    openOffer,
+    recordOutcome,
+    recordCardOutcome,
+    examples,
+  });
 });
 
 export const layer = Layer.effect(NextStepOfferLog, make);

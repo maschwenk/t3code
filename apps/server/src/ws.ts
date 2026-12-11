@@ -134,6 +134,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as CompletionNotificationTriage from "./orchestration-v2/CompletionNotificationTriage.ts";
 import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
+import * as CeoMode from "./ceoMode/CeoMode.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -1589,6 +1590,7 @@ export const layerWsRpc = (
       const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
       const completionTriage = yield* CompletionNotificationTriage.CompletionNotificationTriage;
       const nextStepPills = yield* NextStepPills.NextStepPills;
+      const ceoMode = yield* CeoMode.CeoMode;
       const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
       const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
@@ -2463,6 +2465,9 @@ export const layerWsRpc = (
           providerSessionManager.subscribePromptSuggestion(input.threadId),
         [ORCHESTRATION_V2_WS_METHODS.subscribeNextSteps]: (input) =>
           nextStepPills.subscribe(input.threadId),
+        [WS_METHODS.ceoSubscribe]: (_input) => ceoMode.subscribe,
+        [WS_METHODS.ceoAct]: (input) => ceoMode.act(input),
+        [WS_METHODS.ceoUndo]: (input) => ceoMode.undo(input),
         [WS_METHODS.workflowsSubscribe]: (input) =>
           input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
         [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
