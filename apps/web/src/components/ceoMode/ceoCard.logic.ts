@@ -1,3 +1,4 @@
+import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
 import {
   CEO_OPTION_KEYBINDING_COMMANDS,
   type CeoBriefOption,
@@ -5,6 +6,7 @@ import {
   type CeoCardAction,
   type CeoLine,
   type CeoOptionKeybindingCommand,
+  type CeoPendingAction,
   type KeybindingCommand,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -27,24 +29,30 @@ export interface CeoShown {
 export const NOTHING_SHOWN: CeoShown = { key: null, done: null, returnTo: null };
 
 /**
- * The card to show: the one on screen stays while it is in the line, so a card arriving in front
- * never takes its keys. After it is answered, skipped or gone, the front card shows (one done here
- * only when nothing else waits), and an undone card comes back once the line takes the undo in.
- * Returns `shown` itself when nothing changed.
+ * The card to show: the one on screen stays while in line, so a card arriving in front never takes
+ * its keys; once answered, skipped or gone, the front card shows (one done here only when nothing
+ * else waits), and an undone card comes back once the line takes the undo in. While voice is on,
+ * the card it is on (`follow`) wins. Returns `shown` itself when nothing changed.
  */
 export function ceoShownCard(
   line: CeoLine | null,
   shown: CeoShown,
+  follow: ThreadId | null = null,
 ): { readonly card: CeoCard | null; readonly shown: CeoShown } {
   const cards = line?.cards ?? [];
+  const followed =
+    follow === null ? undefined : cards.find((candidate) => candidate.threadId === follow);
   const { returnTo } = shown;
   const back =
-    returnTo === null ? undefined : cards.find((card) => card.threadId === returnTo.threadId);
+    returnTo === null || followed !== undefined
+      ? undefined
+      : cards.find((card) => card.threadId === returnTo.threadId);
   const kept =
     shown.key === null || shown.key === shown.done
       ? undefined
       : cards.find((card) => ceoCardKey(card) === shown.key);
   const card =
+    followed ??
     back ??
     kept ??
     cards.find((candidate) => ceoCardKey(candidate) !== shown.done) ??
@@ -52,6 +60,7 @@ export function ceoShownCard(
     null;
   const stillReturning =
     returnTo !== null &&
+    followed === undefined &&
     back === undefined &&
     line !== null &&
     line.pending.some((pending) => pending.actionId === returnTo.actionId);
@@ -62,6 +71,18 @@ export function ceoShownCard(
     return { card, shown };
   }
   return { card, shown: { key, done, returnTo: stillReturning ? returnTo : null } };
+}
+
+/**
+ * The undo entry for what voice just did: the line's own entry, which the server lists before it
+ * tells the voice and drops once the action commits or is undone.
+ */
+export function ceoVoicePendingAction(
+  action: CeoVoiceAction | null,
+  line: CeoLine | null,
+): CeoPendingAction | null {
+  if (action === null || action.outcome !== "pending" || action.actionId === null) return null;
+  return line?.pending.find((pending) => pending.actionId === action.actionId) ?? null;
 }
 
 /**

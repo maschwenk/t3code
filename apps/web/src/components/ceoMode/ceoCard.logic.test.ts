@@ -19,6 +19,7 @@ import {
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
+  ceoVoicePendingAction,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
 
@@ -303,5 +304,81 @@ describe("ceoShownCard", () => {
     const notBack = ceoShownCard(lineOf([newer, next]), undoing);
     expect(notBack.card).toBe(next);
     expect(notBack.shown).toEqual({ key: ceoCardKey(next), done: null, returnTo: null });
+  });
+});
+
+describe("ceoShownCard while voice is on", () => {
+  const [read, next, spoken] = [lineCard("read"), lineCard("next"), lineCard("spoken")];
+
+  it("shows the card voice is on, so a spoken pick acts on the card on screen", () => {
+    const view = ceoShownCard(lineOf([read, next, spoken]), NOTHING_SHOWN);
+    expect(view.card).toBe(read);
+    const following = ceoShownCard(lineOf([read, next, spoken]), view.shown, spoken.threadId);
+    expect(following.card).toBe(spoken);
+    // Voice turned off: the card it was on stays on screen.
+    expect(ceoShownCard(lineOf([read, next, spoken]), following.shown).card).toBe(spoken);
+  });
+
+  it("keeps the voice's card when an undo brings another card back to the line", () => {
+    const undone = {
+      actionId: "action-1",
+      threadId: read.threadId,
+      title: read.title,
+      summary: "Sent: Ship the fix",
+      commitsAt: "2026-12-11T15:00:05.000Z",
+    };
+    const undoing: CeoShown = {
+      key: ceoCardKey(next),
+      done: null,
+      returnTo: { threadId: read.threadId, actionId: undone.actionId },
+    };
+    expect(ceoShownCard(lineOf([next], [undone]), undoing, next.threadId).card).toBe(next);
+    // The undo landed: the line has the card again, but voice still reads the other one.
+    const landed = ceoShownCard(lineOf([read, next]), undoing, next.threadId);
+    expect(landed.card).toBe(next);
+    expect(landed.shown.returnTo).toBeNull();
+  });
+
+  it("falls back to the usual card while voice is between cards or on one the line dropped", () => {
+    const shown = ceoShownCard(lineOf([read, next]), NOTHING_SHOWN).shown;
+    expect(ceoShownCard(lineOf([read, next]), shown, spoken.threadId).card).toBe(read);
+    expect(ceoShownCard(lineOf([read, next]), shown, null).card).toBe(read);
+    expect(ceoShownCard(null, shown, read.threadId).card).toBeNull();
+  });
+});
+
+describe("ceoVoicePendingAction", () => {
+  const spoken = {
+    key: "action-1:1",
+    threadId: ThreadId.make("thread-1"),
+    title: "Run the orders migration",
+    outcome: "pending" as const,
+    summary: "Sending option one: run it in production.",
+    actionId: "action-1",
+    undoUntilMs: Date.parse("2026-12-11T15:00:05.000Z"),
+  };
+  const listed = {
+    actionId: "action-1",
+    threadId: spoken.threadId,
+    title: spoken.title,
+    summary: "Sent: Run it in production",
+    commitsAt: "2026-12-11T15:00:05.000Z",
+  };
+
+  it("undoes what voice did through the line's own entry, so one Undo cancels it", () => {
+    expect(ceoVoicePendingAction(spoken, lineOf([], [listed]))).toBe(listed);
+  });
+
+  it("offers no undo once the line drops the action: it committed or was undone already", () => {
+    expect(ceoVoicePendingAction(spoken, lineOf([]))).toBeNull();
+    expect(ceoVoicePendingAction(spoken, null)).toBeNull();
+  });
+
+  it("offers no undo for a skip that is already done, or for a request that changed nothing", () => {
+    const done = { ...spoken, outcome: "done" as const, actionId: null, undoUntilMs: null };
+    const stale = { ...spoken, outcome: "stale" as const, actionId: null, undoUntilMs: null };
+    expect(ceoVoicePendingAction(done, lineOf([], [listed]))).toBeNull();
+    expect(ceoVoicePendingAction(stale, lineOf([], [listed]))).toBeNull();
+    expect(ceoVoicePendingAction(null, lineOf([], [listed]))).toBeNull();
   });
 });

@@ -30,3 +30,11 @@ export const ceoEnvironmentIdAtom = Atom.make((get) => {
 export function useCeoEnvironmentId(): EnvironmentId | null {
   return useAtomValue(ceoEnvironmentIdAtom);
 }
+
+/** Whether the machine relays CEO mode's voice; read aloud and voice are hidden where not. */
+export function useCeoVoiceAvailable(environmentId: EnvironmentId): boolean {
+  return useAtomValue(
+    environmentPresentations.serverConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.ceoVoice === true,
+  );
+}
