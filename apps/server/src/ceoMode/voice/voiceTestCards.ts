@@ -61,6 +61,7 @@ export const DATABASE_QUESTION: CeoPendingQuestion = {
   questionId: "q1",
   choices: [{ label: "Staging" }, { label: "Production" }],
   acceptsTypedAnswer: true,
+  answeredBy: "card",
 };
 
 /** A finished thread whose brief is ready, with three options. */

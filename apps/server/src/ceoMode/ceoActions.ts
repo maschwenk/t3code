@@ -227,7 +227,8 @@ export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoA
       }
       const step = deliver(card, action.text);
       if (typeof step === "string") return refused(step);
-      const verb = step.kind === "quickReply" && step.action.kind === "answer" ? "Answered" : "Sent";
+      const verb =
+        step.kind === "quickReply" && step.action.kind === "answer" ? "Answered" : "Sent";
       return {
         kind: "commit",
         steps:

@@ -56,7 +56,7 @@ describe("planVoiceAction", () => {
     ]);
     const approval = voiceCard({
       reason: "waiting",
-      question: { ...DATABASE_QUESTION, kind: "approval", questionId: null },
+      question: { ...DATABASE_QUESTION, kind: "approval", questionId: null, answeredBy: "thread" },
     });
     assert.isNull(planVoiceAction([call("choice", { number: 1 })], approval, NOW_MS).act);
   });

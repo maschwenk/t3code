@@ -91,6 +91,12 @@ const READ_MORE_LENGTH = 16_000;
 /** Batches `ceo.voice.send` may run ahead of a missing one before it is skipped. */
 const MAX_EARLY_BATCHES = 64;
 const ACK_DELAY_MS = 800;
+/**
+ * The hand-off can come before the user's last words are transcribed, mostly after a barge-in.
+ * Claude waits until the transcript has been still this long, but never longer than the cap.
+ */
+const TRANSCRIPT_SETTLE_MS = 300;
+const TRANSCRIPT_SETTLE_MAX_MS = 800;
 
 type Phase = "connecting" | "live" | "asleep" | "capped" | "ended";
 
@@ -274,6 +280,7 @@ const make = Effect.gen(function* () {
     let output = OUTPUT_IDLE;
     let holdUntil = 0;
     let lastActivity = startedAt;
+    let lastUserTranscriptAt = 0;
     let lastUsageEmit = 0;
     let lastSettingsRead = startedAt;
     let turnsInFlight = 0;
@@ -520,6 +527,15 @@ const make = Effect.gen(function* () {
       yield* turnLock
         .withPermits(1)(
           Effect.gen(function* () {
+            if (request.kind === "voice") {
+              const handedOffAt = yield* Clock.currentTimeMillis;
+              for (;;) {
+                const at = yield* Clock.currentTimeMillis;
+                if (at - lastUserTranscriptAt >= TRANSCRIPT_SETTLE_MS) break;
+                if (at - handedOffAt >= TRANSCRIPT_SETTLE_MAX_MS) break;
+                yield* Effect.sleep("50 millis");
+              }
+            }
             const nowMs = yield* Clock.currentTimeMillis;
             const userContent = backendUserContent({
               now: yield* nowText,
@@ -703,6 +719,7 @@ const make = Effect.gen(function* () {
         }
         case "session.input_transcript.delta": {
           lastActivity = nowMs;
+          lastUserTranscriptAt = nowMs;
           yield* addTranscript("user", "voice", event.delta);
           return;
         }

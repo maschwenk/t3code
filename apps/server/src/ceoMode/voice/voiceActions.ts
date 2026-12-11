@@ -123,7 +123,7 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       if (input === null) return { problem: UNREADABLE };
       const question = card.question;
       const choice =
-        question === null || question.questionId === null
+        question === null || question.answeredBy !== "card" || question.questionId === null
           ? undefined
           : question.choices[input.number - 1];
       if (choice === undefined)
