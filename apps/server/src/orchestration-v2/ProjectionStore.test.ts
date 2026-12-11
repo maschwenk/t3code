@@ -2819,6 +2819,16 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     assert.sameMembers([...(yield* family(id("root")))], tree);
     assert.sameMembers([...(yield* family(id("grandchild")))], tree);
     assert.deepEqual([...(yield* family(id("missing")))], []);
+    assert.deepEqual(
+      yield* store.getThreadLineages([id("root"), id("grandchild"), id("missing")]),
+      new Map([
+        [id("root"), payloadOf({ name: "root" }).lineage],
+        [
+          id("grandchild"),
+          payloadOf({ name: "grandchild", parent: "child", root: "root" }).lineage,
+        ],
+      ]),
+    );
 
     // Includes another root's idle child on the same path, which a shell may leave out, under any
     // spelling of that path. POSIX paths keep their case.
@@ -7554,6 +7564,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.equal(shell?.status, "running");
       assert.equal(shell?.activeRunId, runId);
+      assert.deepEqual(
+        yield* projectionStore.getThreadsWithLiveAgent([threadId]),
+        new Set([threadId]),
+      );
       assert.equal(
         shell?.latestRunRequestedAt && DateTime.toEpochMillis(shell.latestRunRequestedAt),
         DateTime.toEpochMillis(now),
@@ -8456,6 +8470,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ],
       );
 
+      // A session that ended keeps its bindings but no agent.
+      assert.deepEqual(
+        yield* projectionStore.getThreadsWithLiveAgent([firstThreadId, secondThreadId]),
+        new Set(),
+      );
       yield* projectionStore.apply({
         id: EventId.make("event:projection-shared-provider-session:first-detached"),
         type: "provider-session.detached",
@@ -8465,6 +8484,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         occurredAt: now,
         payload: { providerSessionId, detachedAt: now },
       });
+      yield* projectionStore.apply({
+        id: EventId.make("event:projection-shared-provider-session:ready"),
+        type: "provider-session.updated",
+        threadId: secondThreadId,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: { ...session, status: "ready", lastError: null },
+      });
+      assert.deepEqual(
+        yield* projectionStore.getThreadsWithLiveAgent([firstThreadId, secondThreadId]),
+        new Set([secondThreadId]),
+      );
 
       assert.lengthOf(
         (yield* projectionStore.getThreadProjection(firstThreadId)).providerSessions,

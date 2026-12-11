@@ -33,6 +33,7 @@ import {
 } from "./modelSwitch.ts";
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2AppThreadLineage,
   OrchestrationV2Checkpoint,
   OrchestrationV2CheckpointScope,
   OrchestrationV2ExecutionNode,
@@ -759,6 +760,17 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, ProjectionStoreV2Error>;
+  /** Lineage of the given threads that exist, archived ones included. */
+  readonly getThreadLineages: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<
+    ReadonlyMap<ThreadId, OrchestrationV2AppThreadLineage>,
+    ProjectionStoreV2Error
+  >;
+  /** The given threads with a run under way or a provider session still open. */
+  readonly getThreadsWithLiveAgent: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlySet<ThreadId>, ProjectionStoreV2Error>;
   readonly getThreadWorktreePaths: (options?: {
     readonly includeArchived?: boolean;
   }) => Effect.Effect<
@@ -10395,6 +10407,69 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getThreadLineages = Effect.fn("ProjectionStore.getThreadLineages")(function* (
+      threadIds: ReadonlyArray<ThreadId>,
+    ) {
+      if (threadIds.length === 0) return new Map<ThreadId, OrchestrationV2AppThreadLineage>();
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly parent_thread_id: string | null;
+        readonly root_thread_id: string | null;
+        readonly relationship_to_parent: string | null;
+        readonly side_chat: number | null;
+        readonly workflow_step: number | null;
+      }>`
+        SELECT
+          thread_id,
+          json_extract(payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
+          json_extract(payload_json, '$.lineage.rootThreadId') AS root_thread_id,
+          json_extract(payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent,
+          json_extract(payload_json, '$.lineage.sideChat') AS side_chat,
+          json_extract(payload_json, '$.lineage.workflowStep') AS workflow_step
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
+      `;
+      return new Map(
+        rows.map((row): [ThreadId, OrchestrationV2AppThreadLineage] => {
+          const threadId = ThreadId.make(row.thread_id);
+          return [
+            threadId,
+            {
+              parentThreadId: row.parent_thread_id ? ThreadId.make(row.parent_thread_id) : null,
+              relationshipToParent:
+                row.relationship_to_parent === "fork" || row.relationship_to_parent === "subagent"
+                  ? row.relationship_to_parent
+                  : null,
+              rootThreadId: row.root_thread_id ? ThreadId.make(row.root_thread_id) : threadId,
+              ...(row.side_chat === 1 ? { sideChat: true } : {}),
+              ...(row.workflow_step === 1 ? { workflowStep: true } : {}),
+            },
+          ];
+        }),
+      );
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const getThreadsWithLiveAgent = Effect.fn("ProjectionStore.getThreadsWithLiveAgent")(function* (
+      threadIds: ReadonlyArray<ThreadId>,
+    ) {
+      if (threadIds.length === 0) return new Set<ThreadId>();
+      const rows = yield* sql<{ readonly thread_id: string }>`
+          SELECT run.thread_id
+          FROM orchestration_v2_projection_runs run
+            INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+          WHERE run.thread_id IN ${sql.in(threadIds)}
+            AND run.status IN ('preparing', 'starting', 'running', 'waiting')
+          UNION
+          SELECT binding.thread_id
+          FROM orchestration_v2_projection_provider_session_bindings binding
+          CROSS JOIN orchestration_v2_projection_provider_sessions session
+            ON session.provider_session_id = binding.provider_session_id
+          WHERE binding.thread_id IN ${sql.in(threadIds)}
+            AND session.status IN ('starting', 'ready', 'running', 'waiting')
+        `;
+      return new Set(rows.map((row) => ThreadId.make(row.thread_id)));
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
     ) {
@@ -10568,6 +10643,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
+      getThreadLineages: readOnReader(getThreadLineages),
+      getThreadsWithLiveAgent: readOnReader(getThreadsWithLiveAgent),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),

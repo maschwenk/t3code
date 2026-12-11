@@ -7,6 +7,7 @@ import type {
   ResourceMonitorHelloEvent,
   ResourceMonitorProcessTableEntry,
   ResourceMonitorSnapshotEvent,
+  ResourceMonitorThreadUsageEvent,
   ResourceTelemetrySourceStatus,
 } from "@t3tools/contracts";
 import {
@@ -47,6 +48,8 @@ const CONSTRAINED_SAMPLE_INTERVAL_MS = 15_000;
 const HANDSHAKE_TIMEOUT = Duration.seconds(5);
 const SAMPLE_REQUEST_TIMEOUT = Duration.seconds(5);
 const PROCESS_TABLE_REQUEST_TIMEOUT = Duration.seconds(5);
+// Reading every process's environment is slower than the process table on a loaded machine.
+const THREAD_USAGE_REQUEST_TIMEOUT = Duration.seconds(10);
 const MEMORY_PRESSURE_REQUEST_TIMEOUT = Duration.seconds(1);
 const HISTORY_REQUEST_TIMEOUT = Duration.seconds(15);
 const INITIAL_RESTART_DELAY = Duration.millis(500);
@@ -80,7 +83,13 @@ export class NativeTelemetryHandshakeTimedOut extends Schema.TaggedError<NativeT
 class NativeTelemetryRequestTimedOut extends Schema.TaggedError<NativeTelemetryRequestTimedOut>()(
   "NativeTelemetryRequestTimedOut",
   {
-    operation: Schema.Literals(["memoryPressure", "processTable", "readHistory", "sampleNow"]),
+    operation: Schema.Literals([
+      "memoryPressure",
+      "processTable",
+      "readHistory",
+      "sampleNow",
+      "threadUsage",
+    ]),
     timeoutMs: Schema.Number,
   },
 ) {
@@ -206,6 +215,11 @@ export class NativeTelemetryClient extends Context.Service<
     >;
     /** macOS pressure level (1, 2 or 4), or null where the sidecar cannot read it. */
     readonly memoryPressureLevel: Effect.Effect<number | null, NativeTelemetryClientError>;
+    /** Processes started under a T3 thread; unavailable unless the sidecar reports `threadUsage`. */
+    readonly threadUsage: Effect.Effect<
+      ResourceMonitorThreadUsageEvent,
+      NativeTelemetryClientError
+    >;
     readonly retry: Effect.Effect<boolean>;
     readonly health: Effect.Effect<NativeTelemetryClientHealth>;
     readonly subscribeHealth: Effect.Effect<
@@ -427,6 +441,12 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     new Map<string, Deferred.Deferred<number | null, NativeTelemetryClientError>>(),
   );
   const pendingHistories = yield* Ref.make(new Map<string, PendingHistoryRequest>());
+  const pendingThreadUsages = yield* Ref.make(
+    new Map<
+      string,
+      Deferred.Deferred<ResourceMonitorThreadUsageEvent, NativeTelemetryClientError>
+    >(),
+  );
   const snapshots = yield* PubSub.sliding<NativeTelemetrySnapshot>(8);
   const healthChanges = yield* PubSub.sliding<NativeTelemetryClientHealth>(4);
   const retryQueue = yield* Queue.sliding<void>(1);
@@ -447,6 +467,7 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     const processTables = yield* Ref.getAndSet(pendingProcessTables, new Map());
     const pressureLevels = yield* Ref.getAndSet(pendingPressureLevels, new Map());
     const histories = yield* Ref.getAndSet(pendingHistories, new Map());
+    const threadUsages = yield* Ref.getAndSet(pendingThreadUsages, new Map());
     yield* Effect.forEach(samples.values(), (deferred) => Deferred.fail(deferred, error), {
       discard: true,
     });
@@ -457,6 +478,9 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
       discard: true,
     });
     yield* Effect.forEach(histories.values(), (request) => Deferred.fail(request.deferred, error), {
+      discard: true,
+    });
+    yield* Effect.forEach(threadUsages.values(), (deferred) => Deferred.fail(deferred, error), {
       discard: true,
     });
   });
@@ -560,6 +584,21 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
             Option.match({
               onNone: () => Effect.void,
               onSome: (deferred) => Deferred.succeed(deferred, event.level),
+            }),
+          ),
+          Effect.asVoid,
+        );
+      case "threadUsage":
+        return Ref.modify(pendingThreadUsages, (pending) => {
+          const next = new Map(pending);
+          const deferred = next.get(event.requestId);
+          next.delete(event.requestId);
+          return [Option.fromUndefinedOr(deferred), next] as const;
+        }).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (deferred) => Deferred.succeed(deferred, event),
             }),
           ),
           Effect.asVoid,
@@ -1115,6 +1154,54 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     },
   );
 
+  const threadUsage: NativeTelemetryClient["Service"]["threadUsage"] = Effect.gen(function* () {
+    const current = yield* Ref.get(state);
+    if (!canCommandNativeTelemetrySidecar(current.status, Option.isSome(current.handle))) {
+      return yield* new NativeTelemetryUnavailable({
+        reason: Option.getOrElse(current.lastError, () => "sidecar is not running"),
+      });
+    }
+    if (!Option.getOrUndefined(current.hello)?.capabilities.threadUsage) {
+      return yield* new NativeTelemetryUnavailable({ reason: "thread usage unavailable" });
+    }
+    const requestId = yield* random
+      .uuidV4()
+      .pipe(
+        Effect.mapError(
+          (cause) => new NativeTelemetryCommandFailed({ operation: "createRequestId", cause }),
+        ),
+      );
+    const deferred = yield* Deferred.make<
+      ResourceMonitorThreadUsageEvent,
+      NativeTelemetryClientError
+    >();
+    yield* Ref.update(pendingThreadUsages, (pending) => new Map(pending).set(requestId, deferred));
+    return yield* writeCommand(Option.getOrThrow(current.handle), {
+      version: RESOURCE_MONITOR_PROTOCOL_VERSION,
+      type: "threadUsage",
+      requestId,
+    }).pipe(
+      Effect.andThen(Deferred.await(deferred)),
+      Effect.timeoutOrElse({
+        duration: THREAD_USAGE_REQUEST_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new NativeTelemetryRequestTimedOut({
+              operation: "threadUsage",
+              timeoutMs: Duration.toMillis(THREAD_USAGE_REQUEST_TIMEOUT),
+            }),
+          ),
+      }),
+      Effect.ensuring(
+        Ref.update(pendingThreadUsages, (pending) => {
+          const next = new Map(pending);
+          next.delete(requestId);
+          return next;
+        }),
+      ),
+    );
+  });
+
   const health = currentHealth;
 
   return NativeTelemetryClient.of({
@@ -1139,6 +1226,7 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
     processTable: processTable(false),
     processIdentities: processTable(true),
     memoryPressureLevel,
+    threadUsage,
     retry: Ref.get(state).pipe(
       Effect.flatMap((current) =>
         !canRequestNativeTelemetryRetry(current.status, Option.isSome(current.handle))
@@ -1203,6 +1291,11 @@ export const layerTest = (
         }),
       ),
       memoryPressureLevel: Effect.succeed(null),
+      threadUsage: Effect.fail(
+        new NativeTelemetryUnavailable({
+          reason: "No thread usage was configured for this test.",
+        }),
+      ),
       retry: Effect.succeed(false),
       health,
       subscribeHealth:
