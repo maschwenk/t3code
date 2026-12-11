@@ -6,7 +6,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
 import { useEnvironmentQuery } from "../../state/query";
 import { CeoSummaryText } from "./CeoSummaryText";
-import { ceoModeEnvironment, useCeoModeEnvironments } from "./ceoModeState";
+import { ceoModeEnvironment, useCeoModeEnvironments, useCeoViewResubscribes } from "./ceoModeState";
 import { useCeoWrapUp } from "./ceoWrapUp";
 
 /**
@@ -26,6 +26,7 @@ export function CeoModeButton(props: {
       ? ceoModeEnvironment.view({ environmentId: target.environmentId, input: {} })
       : null,
   );
+  useCeoViewResubscribes(view, props.live && target !== null);
   const wrapUp = useCeoWrapUp();
   if (target === null) return null;
   const line = view.data?.line ?? null;
@@ -36,7 +37,11 @@ export function CeoModeButton(props: {
     ) : line === null ? (
       gt`Answer stalled threads one card at a time`
     ) : line.toGo === 0 ? (
-      gt`All ${{ count: String(line.working) }} working`
+      line.working === 0 ? (
+        gt`Nothing waiting`
+      ) : (
+        gt`All ${{ count: String(line.working) }} working`
+      )
     ) : (
       gt`${{ toGo: String(line.toGo) }} to go · ${{ working: String(line.working) }} working`
     );

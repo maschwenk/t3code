@@ -216,6 +216,27 @@ export function ceoUndoToasts(
     .sort((left, right) => Date.parse(right.commitsAt) - Date.parse(left.commitsAt));
 }
 
+/**
+ * When a pending action's undo window closes, on this phone's clock. The machine stamps
+ * `commitsAt` on its own clock, which can run seconds ahead of or behind the phone's. With the
+ * offset measured when the phone connected, convert it; without one, count the window from the
+ * line that carried the action, which the machine stamped at about the same moment.
+ */
+export function ceoUndoDeadlineMs(
+  commitsAt: string,
+  clock: {
+    /** The machine's clock minus this phone's, when known. */
+    readonly serverOffsetMs: number | undefined;
+    readonly lineAsOf: string;
+    /** When the phone first showed that line, on its own clock. */
+    readonly lineShownAtMs: number;
+  },
+): number {
+  const commitsAtMs = Date.parse(commitsAt);
+  if (clock.serverOffsetMs !== undefined) return commitsAtMs - clock.serverOffsetMs;
+  return clock.lineShownAtMs + (commitsAtMs - Date.parse(clock.lineAsOf));
+}
+
 export type CeoTallyKind = "sent" | "settled" | "snoozed" | "skipped";
 
 /** How an action counts in the wrap-up, judged by what the card offered when the user acted. */
@@ -252,19 +273,30 @@ export type CeoFlash =
   | { readonly kind: "failed"; readonly message: string }
   | { readonly kind: "tooLate" };
 
-interface CeoHiddenCard {
-  /** The line the user acted on. */
-  readonly actedOn: string | null;
-  readonly resolved: boolean;
-}
+/**
+ * A card the user acted on this visit, until the line shows what the action did. While its
+ * request is out the card is gone, or at the back for a skip. Then a pending action keeps it gone
+ * until the line holds the action or drops the card, and a skip keeps it at the back until the
+ * line puts it there.
+ */
+type CeoHiddenCard =
+  | {
+      readonly phase: "acting";
+      readonly clientActionId: string;
+      readonly skip: boolean;
+    }
+  | { readonly phase: "pending"; readonly actionId: string }
+  | { readonly phase: "skipped" };
 
 /**
- * What one visit to the card view did. A card the user acts on hides at once, so the next card
- * shows without waiting for the server, and stays hidden until a newer line accounts for the
- * action: gone while it waits to commit, at the back after a skip, back again after an undo.
+ * What one visit to the card view did. A card the user acts on leaves the top at once, so the
+ * next card shows without waiting for the server, and stays out of the way until a line shows
+ * what the action did: gone while it waits to commit, at the back after a skip, back again after
+ * an undo or a refusal.
  */
 export interface CeoSession {
-  readonly lineAsOf: string | null;
+  /** The latest line, which says whether each acted-on card is accounted for. */
+  readonly line: CeoLine | null;
   readonly hidden: ReadonlyMap<string, CeoHiddenCard>;
   /** Undo requests in flight; their toasts hide meanwhile. */
   readonly undoing: ReadonlySet<string>;
@@ -273,20 +305,28 @@ export interface CeoSession {
   readonly flash: CeoFlash | null;
   /** Counts flashes, so the same message twice in a row still shows twice. */
   readonly flashCount: number;
+  /** Counts actions, so a card that comes back to the top after one is drawn afresh. */
+  readonly acts: number;
 }
 
 export const EMPTY_CEO_SESSION: CeoSession = {
-  lineAsOf: null,
+  line: null,
   hidden: new Map(),
   undoing: new Set(),
   tally: new Map(),
   flash: null,
   flashCount: 0,
+  acts: 0,
 };
 
 export type CeoSessionEvent =
-  | { readonly type: "line"; readonly asOf: string }
-  | { readonly type: "acting"; readonly cardKey: string }
+  | { readonly type: "line"; readonly line: CeoLine }
+  | {
+      readonly type: "acting";
+      readonly cardKey: string;
+      readonly clientActionId: string;
+      readonly skip: boolean;
+    }
   | {
       readonly type: "acted";
       readonly cardKey: string;
@@ -294,7 +334,12 @@ export type CeoSessionEvent =
       readonly result: CeoActResult;
       readonly tally: CeoTallyKind | null;
     }
-  | { readonly type: "actFailed"; readonly cardKey: string; readonly message: string }
+  | {
+      readonly type: "actFailed";
+      readonly cardKey: string;
+      readonly clientActionId: string;
+      readonly message: string;
+    }
   | { readonly type: "undoing"; readonly actionId: string }
   | { readonly type: "undoAnswered"; readonly actionId: string; readonly undone: boolean }
   | { readonly type: "undoFailed"; readonly actionId: string; readonly message: string }
@@ -324,50 +369,87 @@ function withoutMember<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   return next;
 }
 
+/** Whether the line shows what the action did, so the card can follow the line again. */
+function accountedFor(line: CeoLine, cardKey: string, hidden: CeoHiddenCard): boolean {
+  if (hidden.phase === "acting") return false;
+  const inLine = line.cards.some((card) => ceoCardKey(card) === cardKey);
+  if (!inLine) return true;
+  if (hidden.phase === "pending") {
+    return line.pending.some((action) => action.actionId === hidden.actionId);
+  }
+  const last = line.cards[line.cards.length - 1];
+  return last !== undefined && last.skipped && ceoCardKey(last) === cardKey;
+}
+
+/** Settles the hide for an answered action: gone once the line accounts for it. */
+function settleHidden(state: CeoSession, cardKey: string, hidden: CeoHiddenCard): CeoSession {
+  return state.line !== null && accountedFor(state.line, cardKey, hidden)
+    ? { ...state, hidden: withoutKey(state.hidden, cardKey) }
+    : { ...state, hidden: withEntry(state.hidden, cardKey, hidden) };
+}
+
+/** Whether an answer belongs to the action that moved the card, not a second tap on it. */
+function movedCard(state: CeoSession, cardKey: string, clientActionId: string): boolean {
+  const hidden = state.hidden.get(cardKey);
+  return hidden?.phase === "acting" && hidden.clientActionId === clientActionId;
+}
+
 export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): CeoSession {
   switch (event.type) {
     case "line": {
-      if (event.asOf === state.lineAsOf) return state;
+      if (event.line === state.line) return state;
       let hidden = state.hidden;
       for (const [key, card] of state.hidden) {
-        if (card.resolved && card.actedOn !== event.asOf) hidden = withoutKey(hidden, key);
+        if (accountedFor(event.line, key, card)) hidden = withoutKey(hidden, key);
       }
-      return { ...state, lineAsOf: event.asOf, hidden };
+      return { ...state, line: event.line, hidden };
     }
-    case "acting":
+    case "acting": {
+      // A second action while the first is still out is the same tap twice; the first one wins.
+      if (state.hidden.get(event.cardKey)?.phase === "acting") return state;
       return {
         ...state,
         hidden: withEntry(state.hidden, event.cardKey, {
-          actedOn: state.lineAsOf,
-          resolved: false,
+          phase: "acting",
+          clientActionId: event.clientActionId,
+          skip: event.skip,
         }),
+        acts: state.acts + 1,
       };
+    }
     case "acted": {
       const result = event.result;
-      if (result.outcome === "stale") {
-        return withFlash(
-          { ...state, hidden: withoutKey(state.hidden, event.cardKey) },
-          { kind: "stale", reason: result.reason },
-        );
-      }
-      const card = state.hidden.get(event.cardKey);
-      // The server publishes the line that accounts for an action before it answers, so it may
-      // already be here.
-      const hidden =
-        card === undefined || card.actedOn !== state.lineAsOf
-          ? withoutKey(state.hidden, event.cardKey)
-          : withEntry(state.hidden, event.cardKey, { ...card, resolved: true });
+      const moved = movedCard(state, event.cardKey, event.clientActionId);
       const tally =
-        event.tally === null
+        event.tally === null || result.outcome === "stale"
           ? state.tally
           : withEntry(
               state.tally,
               result.outcome === "pending" ? result.actionId : `done:${event.clientActionId}`,
               event.tally,
             );
-      return { ...state, hidden, tally };
+      const tallied = { ...state, tally };
+      // An answer to a second tap on a card says nothing about the card the first one moved.
+      if (!moved) return tallied;
+      if (result.outcome === "stale") {
+        return withFlash(
+          { ...tallied, hidden: withoutKey(state.hidden, event.cardKey) },
+          { kind: "stale", reason: result.reason },
+        );
+      }
+      if (result.outcome === "pending") {
+        return settleHidden(tallied, event.cardKey, {
+          phase: "pending",
+          actionId: result.actionId,
+        });
+      }
+      const acting = state.hidden.get(event.cardKey);
+      return acting?.phase === "acting" && acting.skip
+        ? settleHidden(tallied, event.cardKey, { phase: "skipped" })
+        : { ...tallied, hidden: withoutKey(state.hidden, event.cardKey) };
     }
     case "actFailed":
+      if (!movedCard(state, event.cardKey, event.clientActionId)) return state;
       return withFlash(
         { ...state, hidden: withoutKey(state.hidden, event.cardKey) },
         { kind: "failed", message: event.message },
@@ -395,10 +477,52 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
   }
 }
 
-/** The line's cards minus the ones acted on this visit that the server has not caught up with. */
+/**
+ * The line's cards as this visit shows them: the ones whose action the line hasn't caught up with
+ * are left out, and skipped ones wait at the back.
+ */
 export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArray<CeoCard> {
   if (session.hidden.size === 0) return line.cards;
-  return line.cards.filter((card) => !session.hidden.has(ceoCardKey(card)));
+  const front: CeoCard[] = [];
+  const back: CeoCard[] = [];
+  for (const card of line.cards) {
+    const hidden = session.hidden.get(ceoCardKey(card));
+    if (hidden === undefined) front.push(card);
+    else if (hidden.phase === "skipped" || (hidden.phase === "acting" && hidden.skip)) {
+      back.push(card);
+    }
+  }
+  return back.length === 0 ? front : [...front, ...back];
+}
+
+/**
+ * The cards with an action out. A card is claimed before anything awaits, so a second tap on it,
+ * or a tap while a swiped card flies out, does nothing until the first action is answered.
+ */
+export interface CeoActionClaims {
+  /** Takes the card for one action; false while an action on it is out or the view is leaving. */
+  readonly claim: (cardKey: string) => boolean;
+  readonly release: (cardKey: string) => void;
+  /** The view is on its way out, so nothing more acts. */
+  readonly leave: () => void;
+}
+
+export function ceoActionClaims(): CeoActionClaims {
+  const claimed = new Set<string>();
+  let leaving = false;
+  return {
+    claim: (cardKey) => {
+      if (leaving || claimed.has(cardKey)) return false;
+      claimed.add(cardKey);
+      return true;
+    },
+    release: (cardKey) => {
+      claimed.delete(cardKey);
+    },
+    leave: () => {
+      leaving = true;
+    },
+  };
 }
 
 export interface CeoSessionSummary {
@@ -428,10 +552,13 @@ export interface CeoChimes {
 export const NO_CEO_CHIMES: CeoChimes = { shown: null, seen: new Set(), count: 0 };
 
 /**
- * A card no one has seen this visit arriving on the empty line earns a chime. The first load does
- * not, and neither does a card coming back after an undo or a refused action.
+ * A card no one has seen this visit arriving on the machine's empty line earns a chime. It reads
+ * the line, not the cards on screen: a card the user just acted on leaves the screen before the
+ * line catches up, and the line was never empty then. The first load does not chime, and neither
+ * does a card coming back after an undo or a refused action.
  */
-export function ceoChimeStep(state: CeoChimes, cards: ReadonlyArray<CeoCard>): CeoChimes {
+export function ceoChimeStep(state: CeoChimes, line: CeoLine): CeoChimes {
+  const cards = line.cards;
   const keys = cards.map(ceoCardKey);
   const fresh = keys.filter((key) => !state.seen.has(key));
   if (state.shown === cards.length && fresh.length === 0) return state;

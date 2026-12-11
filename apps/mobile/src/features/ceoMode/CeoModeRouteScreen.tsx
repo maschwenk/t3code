@@ -9,15 +9,13 @@ import {
   type CeoActInput,
   type CeoCard,
   type CeoCardAction,
-  CeoModeError,
   EnvironmentId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import * as Schema from "effect/Schema";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { View, type ViewInstance } from "react-native";
-import { KeyboardStickyView } from "react-native-keyboard-controller";
+import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -33,6 +31,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { CeoFixedActions, CeoReplyComposer } from "./CeoCardActions";
 import { CeoCardContent } from "./CeoCardContent";
 import {
+  ceoActionClaims,
   ceoCardAllows,
   ceoCardKey,
   ceoChimeStep,
@@ -49,13 +48,16 @@ import {
 } from "./ceoCardLogic";
 import { playCeoChime } from "./ceoChime";
 import { CeoModeHeader } from "./CeoModeHeader";
-import { ceoModeEnvironment, useCeoModeEnvironments } from "./ceoModeState";
+import {
+  ceoModeEnvironment,
+  isCeoModeOff,
+  useCeoModeEnvironments,
+  useCeoViewResubscribes,
+} from "./ceoModeState";
 import { CeoStatusStrip } from "./CeoStatusStrip";
 import { CeoSummaryText } from "./CeoSummaryText";
 import { CeoSwipeCard } from "./CeoSwipeCard";
 import { showCeoWrapUp } from "./ceoWrapUp";
-
-const isCeoModeError = Schema.is(CeoModeError);
 
 /**
  * Flies an answered card into the header's fleet strip when the answer gives its thread work. A
@@ -101,10 +103,15 @@ function CeoModeScreen(props: {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const selectDetail = useSelectWorkspaceDetail();
   const environments = useCeoModeEnvironments();
   const view = useEnvironmentQuery(
     ceoModeEnvironment.view({ environmentId: props.environmentId, input: {} }),
+  );
+  useCeoViewResubscribes(
+    view,
+    environments.some((environment) => environment.environmentId === props.environmentId),
   );
   const act = useAtomCommand(ceoModeEnvironment.act, { reportFailure: false });
   const undo = useAtomCommand(ceoModeEnvironment.undo, { reportFailure: false });
@@ -117,12 +124,15 @@ function CeoModeScreen(props: {
   );
   // Where the top card sits, measured when an answer flies it into the header's fleet strip.
   const cardSlot = useRef<ViewInstance>(null);
+  const [claims] = useState(ceoActionClaims);
+  // The card a committed drag claimed, acted on once it has flown out.
+  const swipeClaim = useRef<string | null>(null);
 
   const line = view.data?.line ?? null;
-  if (line !== null && line.asOf !== session.lineAsOf) dispatch({ type: "line", asOf: line.asOf });
+  if (line !== null && line !== session.line) dispatch({ type: "line", line });
   const cards = line === null ? null : ceoVisibleCards(line, session);
-  if (cards !== null) {
-    const next = ceoChimeStep(chimes, cards);
+  if (line !== null) {
+    const next = ceoChimeStep(chimes, line);
     if (next !== chimes) setChimes(next);
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the chime, a native sound, each time a new card lands on the empty line
@@ -153,7 +163,8 @@ function CeoModeScreen(props: {
       : gt`The request failed.`;
   };
 
-  const runAction = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
+  /** Sends an action on a card already claimed, and gives the claim back once it is answered. */
+  const send = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
     const cardKey = ceoCardKey(card);
     const clientActionId = uuidv4();
     const changesLine = action.kind !== "open";
@@ -166,7 +177,10 @@ function CeoModeScreen(props: {
         }),
       );
     }
-    if (changesLine) dispatch({ type: "acting", cardKey });
+    if (changesLine) {
+      dispatch({ type: "acting", cardKey, clientActionId, skip: action.kind === "skip" });
+    }
+    // Promise.finally rather than try/finally, which the React Compiler cannot compile yet.
     const result = await act({
       environmentId: props.environmentId,
       input: {
@@ -177,7 +191,7 @@ function CeoModeScreen(props: {
         source: "mobile",
         clientActionId,
       },
-    });
+    }).finally(() => claims.release(cardKey));
     if (!changesLine) return;
     if (result._tag === "Success") {
       dispatch({
@@ -188,8 +202,15 @@ function CeoModeScreen(props: {
         tally: ceoTallyKind(action, card),
       });
     } else {
-      dispatch({ type: "actFailed", cardKey, message: failureText(result) });
+      dispatch({ type: "actFailed", cardKey, clientActionId, message: failureText(result) });
     }
+  };
+
+  /** Acts on a card unless an action on it is already out; says whether this one went. */
+  const runAction = (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
+    if (!claims.claim(ceoCardKey(card))) return false;
+    void send(card, action, via);
+    return true;
   };
 
   const undoAction = async (actionId: string) => {
@@ -207,20 +228,36 @@ function CeoModeScreen(props: {
     if (summary !== null) showCeoWrapUp(summary, line?.working ?? 0, Date.now());
   };
   const leave = () => {
+    claims.leave();
     wrapUp();
     props.onLeave();
   };
   const openThread = (card: CeoCard) => {
-    void runAction(card, { kind: "open" }, "tap");
+    if (!runAction(card, { kind: "open" }, "tap")) return;
     wrapUp();
     selectDetail({
       name: "Thread",
       params: { environmentId: String(props.environmentId), threadId: String(card.threadId) },
     });
   };
+  const onSwipeRelease = (card: CeoCard, direction: CeoSwipeDirection) => {
+    if (direction === "down") {
+      claims.leave();
+      return;
+    }
+    const cardKey = ceoCardKey(card);
+    swipeClaim.current = claims.claim(cardKey) ? cardKey : null;
+  };
   const onSwipe = (card: CeoCard, direction: CeoSwipeDirection) => {
-    if (direction === "down") leave();
-    else void runAction(card, ceoSwipeAction(direction), "swipe");
+    if (direction === "down") {
+      leave();
+      return;
+    }
+    const cardKey = ceoCardKey(card);
+    // A tap took the card first; its action stands.
+    if (swipeClaim.current !== cardKey) return;
+    swipeClaim.current = null;
+    void send(card, ceoSwipeAction(direction), "swipe");
   };
 
   const current = cards?.[0] ?? null;
@@ -231,8 +268,7 @@ function CeoModeScreen(props: {
     if (current === null || reply === null) return;
     const text = reply.text.trim();
     if (text === "") return;
-    setReply(null);
-    void runAction(current, { kind: "reply", text }, "typed");
+    if (runAction(current, { kind: "reply", text }, "typed")) setReply(null);
   };
 
   const index = environments.findIndex(
@@ -242,14 +278,23 @@ function CeoModeScreen(props: {
     environments.length > 1 && index >= 0
       ? environments[(index + 1) % environments.length]
       : undefined;
-  const switchedOff = isCeoModeError(view.failure) && view.failure.reason === "disabled";
+  const switchedOff = isCeoModeOff(view.failure);
+  const toasts = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
+  // While the keyboard is up the card needs the room more than the quiet note does.
+  const stripShown = line !== null && !switchedOff && !(keyboardVisible && toasts.length === 0);
   const settleLabel =
     current?.reason === "settled_too_early"
       ? gt({ context: "leave a thread settled" })`Keep settled`
       : gt({ context: "verb, settle a thread" })`Settle`;
 
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top + 4 }}>
+    // The keyboard shortens the screen instead of covering it, so the card scrolls above a reply.
+    <KeyboardAvoidingView
+      automaticOffset
+      behavior="height"
+      className="flex-1 bg-screen"
+      style={{ paddingTop: insets.top + 4 }}
+    >
       <CeoModeHeader
         counts={line === null ? null : { toGo: cards?.length ?? 0, working: line.working }}
         fleet={view.data?.fleet ?? null}
@@ -272,14 +317,16 @@ function CeoModeScreen(props: {
             <CeoModeOff onLeave={leave} />
           ) : line === null ? (
             <CeoLineLoading error={view.error} />
-          ) : current === null || allows === null ? (
+          ) : current === null || currentKey === null || allows === null ? (
             <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
           ) : (
             <CeoSwipeCard
-              key={currentKey}
+              // Each action draws the top card afresh, so a card back on top after one starts centered.
+              key={`${currentKey}:${session.acts}`}
               settleLabel={settleLabel}
               canSettle={allows.settle}
               canSnooze={allows.snooze}
+              onRelease={(direction) => onSwipeRelease(current, direction)}
               onSwipe={(direction) => onSwipe(current, direction)}
             >
               <CeoCardContent
@@ -290,40 +337,42 @@ function CeoModeScreen(props: {
           )}
         </View>
       </View>
-      <KeyboardStickyView offset={{ closed: 0, opened: insets.bottom }}>
+      {line === null || !stripShown ? null : (
         <CeoStatusStrip
-          toasts={line === null ? [] : ceoUndoToasts(line.pending, session.undoing)}
-          note={line === null ? null : (line.notes[line.notes.length - 1] ?? null)}
+          environmentId={props.environmentId}
+          lineAsOf={line.asOf}
+          toasts={toasts}
+          note={line.notes[line.notes.length - 1] ?? null}
           flash={session.flash === null ? null : { flash: session.flash, key: session.flashCount }}
           onUndo={(actionId) => void undoAction(actionId)}
           onFlashDismiss={() => dispatch({ type: "flashSeen" })}
         />
-        {current === null || allows === null || switchedOff ? null : (
-          <View className="bg-screen">
-            {replying ? (
-              <CeoReplyComposer
-                value={reply.text}
-                answersQuestion={current.question !== null}
-                onChange={(text) => setReply({ cardKey: ceoCardKey(current), text })}
-                onSend={sendReply}
-                onCancel={() => setReply(null)}
-              />
-            ) : null}
-            <CeoFixedActions
-              settleLabel={settleLabel}
-              replying={replying}
-              allows={allows}
-              onSettle={() => void runAction(current, { kind: "settle" }, "tap")}
-              onSnooze={() => void runAction(current, { kind: "snooze" }, "tap")}
-              onSkip={() => void runAction(current, { kind: "skip" }, "tap")}
-              onOpen={() => openThread(current)}
-              onReply={() => setReply(replying ? null : { cardKey: ceoCardKey(current), text: "" })}
+      )}
+      {current === null || allows === null || switchedOff ? null : (
+        <View className="bg-screen">
+          {replying ? (
+            <CeoReplyComposer
+              value={reply.text}
+              answersQuestion={current.question !== null}
+              onChange={(text) => setReply({ cardKey: ceoCardKey(current), text })}
+              onSend={sendReply}
+              onCancel={() => setReply(null)}
             />
-          </View>
-        )}
-        <View style={{ height: Math.max(insets.bottom, 12) }} />
-      </KeyboardStickyView>
-    </View>
+          ) : null}
+          <CeoFixedActions
+            settleLabel={settleLabel}
+            replying={replying}
+            allows={allows}
+            onSettle={() => void runAction(current, { kind: "settle" }, "tap")}
+            onSnooze={() => void runAction(current, { kind: "snooze" }, "tap")}
+            onSkip={() => void runAction(current, { kind: "skip" }, "tap")}
+            onOpen={() => openThread(current)}
+            onReply={() => setReply(replying ? null : { cardKey: ceoCardKey(current), text: "" })}
+          />
+        </View>
+      )}
+      <View style={{ height: keyboardVisible ? 8 : Math.max(insets.bottom, 12) }} />
+    </KeyboardAvoidingView>
   );
 }
 

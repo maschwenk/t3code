@@ -1,8 +1,8 @@
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import { GestureDetector, ScrollView, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   ReduceMotion,
   runOnJS,
@@ -27,22 +27,32 @@ const OUT_TIMING = { duration: 190, reduceMotion: ReduceMotion.System };
 const BACK_SPRING = { damping: 18, stiffness: 240, reduceMotion: ReduceMotion.System };
 // How far a card tilts at a full-width sideways drag, in degrees.
 const TILT_DEGREES = 7;
+// How far a finger moves before the drag picks an axis, in points.
+const DRAG_SLOP: [number, number] = [-12, 12];
+// An offset no finger reaches, for an axis that neither starts nor stops the drag.
+const NEVER: [number, number] = [-100_000, 100_000];
 
 /**
  * The card on top of the line. Dragging it right settles, left skips, up snoozes and down leaves
  * the card view; a hint names the action as the drag nears the point where it commits. A drag
- * toward an action the thread can't take now springs back.
+ * toward an action the thread can't take now springs back. A card taller than its slot scrolls,
+ * and then only sideways drags move it; snooze and leave stay on their buttons.
  */
 export function CeoSwipeCard(props: {
   readonly children: ReactNode;
   readonly settleLabel: string;
   readonly canSettle: boolean;
   readonly canSnooze: boolean;
+  /** Runs as a drag commits, before the card flies out, so nothing else acts on it meanwhile. */
+  readonly onRelease: (direction: CeoSwipeDirection) => void;
   /** Runs once the card has left the screen, so the next card takes its place. */
   readonly onSwipe: (direction: CeoSwipeDirection) => void;
 }) {
   const gt = useGT();
-  const { onSwipe, canSettle, canSnooze } = props;
+  const { onRelease, onSwipe, canSettle, canSnooze } = props;
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [contentHeight, setContentHeight] = useState(0);
+  const scrolls = viewportHeight > 0 && contentHeight > viewportHeight + 1;
   const x = useSharedValue(0);
   const y = useSharedValue(0);
   const width = useSharedValue(0);
@@ -53,9 +63,12 @@ export function CeoSwipeCard(props: {
   const blockedFeedback = () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
   };
+  // The worklets compiler takes only plain properties here, so no conditional spread.
   const gesture = usePanGesture({
-    activeOffsetX: [-12, 12],
-    activeOffsetY: [-12, 12],
+    activeOffsetX: DRAG_SLOP,
+    // A vertical drag on a card that scrolls belongs to the scroll.
+    activeOffsetY: scrolls ? NEVER : DRAG_SLOP,
+    failOffsetY: scrolls ? DRAG_SLOP : NEVER,
     onUpdate: (event) => {
       x.set(event.translationX);
       y.set(event.translationY);
@@ -79,6 +92,7 @@ export function CeoSwipeCard(props: {
         y.set(withSpring(0, BACK_SPRING));
         return;
       }
+      runOnJS(onRelease)(direction);
       runOnJS(commitFeedback)();
       const far = Math.max(width.value, height.value, 400) * 1.3;
       x.set(
@@ -128,7 +142,14 @@ export function CeoSwipeCard(props: {
           height.set(event.nativeEvent.layout.height);
         }}
       >
-        {props.children}
+        <ScrollView
+          scrollEnabled={scrolls}
+          showsVerticalScrollIndicator={scrolls}
+          onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
+          onContentSizeChange={(_width, nextHeight) => setContentHeight(nextHeight)}
+        >
+          {props.children}
+        </ScrollView>
         {canSettle ? (
           <SwipeHint
             style={settleHint}
