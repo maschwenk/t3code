@@ -156,6 +156,7 @@ export const ResourceMonitorCapabilities = Schema.Struct({
   processStartTime: Schema.Boolean,
   processTree: Schema.Boolean,
   processIdentities: Schema.optionalKey(Schema.Boolean),
+  threadUsage: Schema.optionalKey(Schema.Boolean),
 });
 export type ResourceMonitorCapabilities = typeof ResourceMonitorCapabilities.Type;
 
@@ -239,6 +240,13 @@ export const ResourceMonitorMemoryPressureCommand = Schema.Struct({
 });
 export type ResourceMonitorMemoryPressureCommand = typeof ResourceMonitorMemoryPressureCommand.Type;
 
+export const ResourceMonitorThreadUsageCommand = Schema.Struct({
+  version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
+  type: Schema.Literal("threadUsage"),
+  requestId: TrimmedNonEmptyString,
+});
+export type ResourceMonitorThreadUsageCommand = typeof ResourceMonitorThreadUsageCommand.Type;
+
 export const ResourceMonitorShutdownCommand = Schema.Struct({
   version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
   type: Schema.Literal("shutdown"),
@@ -254,6 +262,7 @@ export const ResourceMonitorCommand = Schema.Union([
   ResourceMonitorProcessTableCommand,
   ResourceMonitorReadHistoryCommand,
   ResourceMonitorMemoryPressureCommand,
+  ResourceMonitorThreadUsageCommand,
   ResourceMonitorShutdownCommand,
 ]);
 export type ResourceMonitorCommand = typeof ResourceMonitorCommand.Type;
@@ -319,6 +328,33 @@ export const ResourceMonitorMemoryPressureEvent = Schema.Struct({
 });
 export type ResourceMonitorMemoryPressureEvent = typeof ResourceMonitorMemoryPressureEvent.Type;
 
+export const ResourceMonitorThreadUsageProcess = Schema.Struct({
+  pid: PositiveInt,
+  ppid: NonNegativeInt,
+  startTimeMs: NonNegativeInt,
+  name: Schema.String,
+  /** `T3CODE_THREAD_ID` from the process's own environment, unchecked; null when it has none. */
+  threadId: Schema.NullOr(Schema.String),
+  cpuTimeMs: NonNegativeInt,
+  /** CPU of children the process has reaped. */
+  childCpuTimeMs: NonNegativeInt,
+  /** Physical footprint, including compressed and swapped pages. */
+  footprintBytes: NonNegativeInt,
+});
+export type ResourceMonitorThreadUsageProcess = typeof ResourceMonitorThreadUsageProcess.Type;
+
+/** Every process with `T3CODE_THREAD_ID` in its environment, and all their descendants. */
+export const ResourceMonitorThreadUsageEvent = Schema.Struct({
+  version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
+  type: Schema.Literal("threadUsage"),
+  requestId: TrimmedNonEmptyString,
+  sampledAtUnixMs: NonNegativeInt,
+  collectionDurationMicros: NonNegativeInt,
+  scannedProcessCount: NonNegativeInt,
+  processes: Schema.Array(ResourceMonitorThreadUsageProcess),
+});
+export type ResourceMonitorThreadUsageEvent = typeof ResourceMonitorThreadUsageEvent.Type;
+
 export const ResourceMonitorErrorEvent = Schema.Struct({
   version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
   type: Schema.Literal("error"),
@@ -334,6 +370,7 @@ export const ResourceMonitorEvent = Schema.Union([
   ResourceMonitorProcessTableEvent,
   ResourceMonitorHistoryChunkEvent,
   ResourceMonitorMemoryPressureEvent,
+  ResourceMonitorThreadUsageEvent,
   ResourceMonitorErrorEvent,
 ]);
 export type ResourceMonitorEvent = typeof ResourceMonitorEvent.Type;
