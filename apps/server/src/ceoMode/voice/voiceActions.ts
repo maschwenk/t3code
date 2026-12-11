@@ -1,0 +1,234 @@
+import type { CeoCard, CeoCardAction, CeoSnoozeAfter } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+/** A tool call from Claude's reply, its input still unchecked. */
+export interface VoiceToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly input: unknown;
+}
+
+/** One `ceo.act` and the words the voice says once it is queued. */
+export interface VoiceAct {
+  readonly action: CeoCardAction;
+  readonly readback: string;
+}
+
+export interface VoicePlan {
+  /** At most one action per request; nothing else Claude says changes anything. */
+  readonly act: VoiceAct | null;
+  /** Claude asked to read more of the thread first; nothing is acted on this round. */
+  readonly readMore: string | null;
+  /** Sentences for the voice about calls that were not acted on. */
+  readonly problems: ReadonlyArray<string>;
+}
+
+const ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "option",
+  "choice",
+  "reply",
+  "settle",
+  "snooze",
+  "skip",
+]);
+
+const Readback = Schema.optional(Schema.String);
+const decodeNumberInput = Schema.decodeUnknownOption(
+  Schema.Struct({ number: Schema.Int, readback: Readback }),
+);
+const decodeOptionInput = Schema.decodeUnknownOption(
+  Schema.Struct({
+    number: Schema.Int,
+    snooze_until: Schema.optional(Schema.String),
+    readback: Readback,
+  }),
+);
+const decodeReplyInput = Schema.decodeUnknownOption(
+  Schema.Struct({
+    message: Schema.String,
+    snooze_until: Schema.optional(Schema.String),
+    readback: Readback,
+  }),
+);
+const decodeSnoozeInput = Schema.decodeUnknownOption(
+  Schema.Struct({ until: Schema.optional(Schema.String), readback: Readback }),
+);
+const decodeBareInput = Schema.decodeUnknownOption(Schema.Struct({ readback: Readback }));
+const decodeReadMoreInput = Schema.decodeUnknownOption(Schema.Struct({ what: Schema.String }));
+
+const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six"];
+const spokenNumber = (n: number) => NUMBER_WORDS[n - 1] ?? String(n);
+
+const UNREADABLE = "Something went wrong reading that request; nothing changed.";
+const BAD_TIME = "I couldn't use that snooze time, so nothing changed.";
+
+/** Has a clock time and says which zone it is in, so it names one instant. */
+const ZONED_TIME = /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/**
+ * A snooze time from Claude as UTC ISO, or null when it is unreadable, has no zone, or has
+ * already passed (a past snooze would wake the thread at once).
+ */
+export function parseSnoozeTime(text: string, nowMs: number): string | null {
+  const trimmed = text.trim();
+  if (!ZONED_TIME.test(trimmed)) return null;
+  const parsed = DateTime.make(trimmed);
+  if (Option.isNone(parsed)) return null;
+  return DateTime.toEpochMillis(parsed.value) > nowMs ? DateTime.formatIso(parsed.value) : null;
+}
+
+const readbackOr = (readback: string | undefined, fallback: string) => {
+  const spoken = readback?.replace(/\s+/g, " ").trim();
+  return spoken === undefined || spoken === "" ? fallback : spoken;
+};
+
+type Built = { readonly act: VoiceAct } | { readonly problem: string };
+type SnoozeRequest = { readonly snoozeAfter?: CeoSnoozeAfter } | { readonly problem: string };
+
+/** The snooze a time string asks for after a message; absent text asks for none. */
+function snoozeAfterMessage(text: string | undefined, nowMs: number): SnoozeRequest {
+  if (text === undefined) return {};
+  const until = parseSnoozeTime(text, nowMs);
+  return until === null ? { problem: BAD_TIME } : { snoozeAfter: { until } };
+}
+
+function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
+  switch (call.name) {
+    case "option": {
+      const input = Option.getOrNull(decodeOptionInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
+      const options = card.brief.status === "ready" ? card.brief.brief.options : [];
+      const option = options[input.number - 1];
+      if (option === undefined) {
+        return {
+          problem: `The card has no option ${spokenNumber(input.number)}; nothing changed.`,
+        };
+      }
+      const snooze = snoozeAfterMessage(input.snooze_until, nowMs);
+      if ("problem" in snooze) return snooze;
+      return {
+        act: {
+          action: { kind: "option", index: input.number - 1, ...snooze },
+          readback: readbackOr(
+            input.readback,
+            `Option ${spokenNumber(input.number)}: ${option.label}.`,
+          ),
+        },
+      };
+    }
+    case "choice": {
+      const input = Option.getOrNull(decodeNumberInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
+      const question = card.question;
+      const choice =
+        question === null || question.answeredBy !== "card" || question.questionId === null
+          ? undefined
+          : question.choices[input.number - 1];
+      if (choice === undefined)
+        return { problem: "That choice isn't on this card; nothing changed." };
+      return {
+        act: {
+          action: { kind: "choice", index: input.number - 1 },
+          readback: readbackOr(input.readback, `Answering: ${choice.label}.`),
+        },
+      };
+    }
+    case "reply": {
+      const input = Option.getOrNull(decodeReplyInput(call.input));
+      const text = input?.message.trim() ?? "";
+      if (input === null || text === "") return { problem: UNREADABLE };
+      const snooze = snoozeAfterMessage(input.snooze_until, nowMs);
+      if ("problem" in snooze) return snooze;
+      return {
+        act: {
+          action: { kind: "reply", text, ...snooze },
+          readback: readbackOr(input.readback, "Sending that."),
+        },
+      };
+    }
+    case "snooze": {
+      const input = Option.getOrNull(decodeSnoozeInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
+      if (input.until === undefined) {
+        return {
+          act: {
+            action: { kind: "snooze" },
+            readback: readbackOr(input.readback, "Snoozing until 8 AM."),
+          },
+        };
+      }
+      const until = parseSnoozeTime(input.until, nowMs);
+      if (until === null) return { problem: BAD_TIME };
+      return {
+        act: {
+          action: { kind: "snooze", until },
+          readback: readbackOr(input.readback, "Snoozing."),
+        },
+      };
+    }
+    case "settle": {
+      const readback = Option.getOrNull(decodeBareInput(call.input))?.readback;
+      return {
+        act: { action: { kind: "settle" }, readback: readbackOr(readback, "Settling it.") },
+      };
+    }
+    case "skip": {
+      const readback = Option.getOrNull(decodeBareInput(call.input))?.readback;
+      return { act: { action: { kind: "skip" }, readback: readbackOr(readback, "Skipping it.") } };
+    }
+    default:
+      return { problem: UNREADABLE };
+  }
+}
+
+/** The action with a snooze after its message, when it sends one. */
+function withSnooze(action: CeoCardAction, snoozeAfter: CeoSnoozeAfter): CeoCardAction | null {
+  if (action.kind === "option" && action.snoozeAfter === undefined)
+    return { ...action, snoozeAfter };
+  if (action.kind === "reply" && action.snoozeAfter === undefined)
+    return { ...action, snoozeAfter };
+  return null;
+}
+
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/**
+ * What Claude's tool calls do on the current card. The first action tool is the action; a snooze
+ * right after an option or reply rides along with it, and any other action is reported as not
+ * done, because a second action on the same card is refused while the first is pending.
+ */
+export function planVoiceAction(
+  calls: ReadonlyArray<VoiceToolCall>,
+  card: CeoCard,
+  nowMs: number,
+): VoicePlan {
+  const readMore = calls.find((call) => call.name === "read_more");
+  if (readMore !== undefined) {
+    const what = Option.getOrNull(decodeReadMoreInput(readMore.input))?.what ?? "the thread";
+    return { act: null, readMore: what, problems: [] };
+  }
+  const [first, ...rest] = calls.filter((call) => ACTION_TOOLS.has(call.name));
+  if (first === undefined) return { act: null, readMore: null, problems: [] };
+  const built = buildAct(first, card, nowMs);
+  if ("problem" in built) return { act: null, readMore: null, problems: [built.problem] };
+  let act = built.act;
+  const problems: Array<string> = [];
+  for (const [index, call] of rest.entries()) {
+    if (index === 0 && call.name === "snooze") {
+      const input = Option.getOrNull(decodeSnoozeInput(call.input));
+      const snooze: SnoozeRequest =
+        input?.until === undefined ? { snoozeAfter: {} } : snoozeAfterMessage(input.until, nowMs);
+      if ("problem" in snooze) return { act: null, readMore: null, problems: [snooze.problem] };
+      const action = withSnooze(act.action, snooze.snoozeAfter ?? {});
+      if (action !== null) {
+        const then = lowerFirst(readbackOr(input?.readback, "Snoozing"));
+        act = { action, readback: `${act.readback.replace(/[.!]$/, "")}, then ${then}` };
+        continue;
+      }
+    }
+    problems.push(`I only did the first thing; ${call.name} was not done.`);
+  }
+  return { act, readMore: null, problems };
+}
