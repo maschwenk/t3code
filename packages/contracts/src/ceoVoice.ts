@@ -133,7 +133,7 @@ export type CeoVoiceSendInput = typeof CeoVoiceSendInput.Type;
 
 export class CeoVoiceError extends Schema.TaggedError<CeoVoiceError>()("CeoVoiceError", {
   reason: Schema.Literals([
-    /** No realtime voice endpoint, API key or Anthropic text generator is set. */
+    /** No realtime voice endpoint or API key is set. */
     "not_configured",
     /** Today's spending already reached the daily cap. */
     "capped",
@@ -147,7 +147,7 @@ export class CeoVoiceError extends Schema.TaggedError<CeoVoiceError>()("CeoVoice
   override get message(): string {
     const base =
       this.reason === "not_configured"
-        ? "CEO mode voice needs a realtime voice endpoint and key, and an Anthropic text generator, in Settings."
+        ? "CEO mode voice needs a realtime voice endpoint and its API key in Settings."
         : this.reason === "capped"
           ? "CEO mode voice reached today's spending cap. Text mode until tomorrow."
           : this.reason === "unknown_session"

@@ -9,6 +9,9 @@ const CLOSE_ALLOWANCE_SECONDS = 3;
 
 export const voiceCostUsd = (seconds: number) => seconds * VOICE_USD_PER_SECOND;
 
+/** The seconds a cap buys; shown as today's use when it cannot be read, since that counts as spent. */
+export const capSeconds = (capUsd: number) => capUsd / VOICE_USD_PER_SECOND;
+
 /** Rounded to the cent, for display. */
 export const roundUsd = (usd: number) => Math.round(usd * 100) / 100;
 
