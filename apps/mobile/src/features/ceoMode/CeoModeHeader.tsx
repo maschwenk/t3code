@@ -14,6 +14,9 @@ const MODE_ICONS: Record<CeoViewMode, AppSymbolName> = {
   voice: "mic",
 };
 
+// The pills stay 32 points tall to save room for the card; this brings each touch to 44.
+const TAB_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 };
+
 export function CeoModeHeader(props: {
   /** Null until the line first arrives. */
   readonly counts: { readonly toGo: number; readonly working: number } | null;
@@ -49,9 +52,11 @@ export function CeoModeHeader(props: {
         {props.environment === null ? null : (
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={props.environment.label}
             accessibilityHint={gt`Shows the next machine with CEO mode on.`}
             onPress={props.environment.onNext}
-            className="max-w-40 flex-row items-center gap-1 rounded-full bg-grouped-card px-3 py-1.5 active:opacity-70"
+            hitSlop={TAB_HIT_SLOP}
+            className="min-h-8 max-w-40 flex-row items-center gap-1 rounded-full bg-grouped-card px-3 py-1.5 active:opacity-70"
           >
             <AppText
               textRole="caption"
@@ -60,7 +65,13 @@ export function CeoModeHeader(props: {
             >
               {props.environment.label}
             </AppText>
-            <SymbolView name="arrow.left.arrow.right" size={11} tintColorClassName="accent-icon" />
+            <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <SymbolView
+                name="arrow.left.arrow.right"
+                size={11}
+                tintColorClassName="accent-icon"
+              />
+            </View>
           </Pressable>
         )}
       </View>
@@ -105,8 +116,9 @@ function CeoModeSwitch(props: {
             accessibilityState={{ selected, disabled: !ready }}
             disabled={!ready}
             onPress={() => props.onModeChange(mode)}
+            hitSlop={TAB_HIT_SLOP}
             className={cn(
-              "h-8 flex-row items-center gap-1.5 rounded-full px-3 active:opacity-70",
+              "min-h-8 flex-row items-center gap-1.5 rounded-full px-3 py-1.5 active:opacity-70",
               selected ? "bg-primary" : "bg-grouped-card",
               !ready && "opacity-40",
             )}

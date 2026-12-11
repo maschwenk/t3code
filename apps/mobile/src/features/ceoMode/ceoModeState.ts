@@ -5,11 +5,14 @@ import {
 import {
   type CeoFleetStats,
   type CeoLine,
+  CeoModeError,
   type CeoStreamItem,
   type EnvironmentId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { useEffect } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironments } from "../../state/environments";
@@ -48,6 +51,35 @@ export const ceoModeEnvironment = {
     tag: WS_METHODS.ceoUndo,
   }),
 };
+
+const isCeoModeError = Schema.is(CeoModeError);
+
+/** Whether a view ended because CEO mode was switched off on its machine. */
+export function isCeoModeOff(failure: unknown): boolean {
+  return isCeoModeError(failure) && failure.reason === "disabled";
+}
+
+// Gives the machine a moment between saying CEO mode is on and serving it, and caps the retries.
+const RESUBSCRIBE_DELAY_MS = 1_000;
+
+/**
+ * A view ends when CEO mode is switched off, and it stays ended, cached for its idle time, if the
+ * switch comes back on before that runs out. Once the machine says CEO mode is on again, this
+ * subscribes afresh, at most once a second until it takes.
+ */
+export function useCeoViewResubscribes(
+  view: { readonly failure: unknown; readonly refresh: () => void },
+  modeOn: boolean,
+): void {
+  const ended = modeOn && isCeoModeOff(view.failure) ? view.failure : null;
+  const { refresh } = view;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes again, a network call, once CEO mode is back on
+  useEffect(() => {
+    if (ended === null) return;
+    const timer = setTimeout(refresh, RESUBSCRIBE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [ended, refresh]);
+}
 
 export interface CeoModeEnvironment {
   readonly environmentId: EnvironmentId;

@@ -33,7 +33,13 @@ export function CeoFixedActions(props: {
         icon="checkmark.circle"
         label={props.settleLabel}
         disabled={!allows.settle}
-        hint={allows.settle ? undefined : gt`It waits on your answer. Answer or snooze it first.`}
+        hint={
+          allows.settle
+            ? undefined
+            : allows.replyOff === "approval"
+              ? inThread
+              : gt`It waits on your answer. Answer or snooze it first.`
+        }
         onPress={props.onSettle}
       />
       <FixedAction
@@ -96,7 +102,11 @@ function FixedAction(props: {
       )}
     >
       <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
-      <AppText textRole="caption" className="font-t3-medium text-foreground-secondary">
+      <AppText
+        textRole="caption"
+        className="font-t3-medium text-foreground-secondary"
+        numberOfLines={1}
+      >
         {props.label}
       </AppText>
     </Pressable>

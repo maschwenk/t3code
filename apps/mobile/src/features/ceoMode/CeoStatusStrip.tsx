@@ -1,4 +1,5 @@
-import type { CeoNote, CeoPendingAction } from "@t3tools/contracts";
+import { serverClockOffset } from "@t3tools/client-runtime/clock";
+import type { CeoNote, CeoPendingAction, EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { View } from "react-native";
@@ -6,27 +7,35 @@ import { View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Toast } from "../../components/ui/Toast";
 import { useDeadlinePassed } from "../../lib/clock";
-import type { CeoFlash } from "./ceoCardLogic";
+import { type CeoFlash, ceoUndoDeadlineMs } from "./ceoCardLogic";
 
 // The strip keeps one toast's height whether or not one shows, so the card never jumps.
 const STRIP_HEIGHT = 60;
 const FLASH_MS = 4_000;
 
 /**
- * Between the card and the fixed actions: the newest undo toast, with older ones stacked above
- * it, a warning when an action did not go through, and otherwise the line's latest quiet note.
+ * Between the card and the fixed actions: an undo toast for each action waiting to commit, the
+ * newest on the strip and older ones stacked above it, a warning when an action did not go
+ * through, and otherwise the line's latest quiet note.
  */
 export function CeoStatusStrip(props: {
+  readonly environmentId: EnvironmentId;
+  /** When the machine stamped the line the toasts come from. */
+  readonly lineAsOf: string;
+  /** Newest first. */
   readonly toasts: ReadonlyArray<CeoPendingAction>;
   readonly note: CeoNote | null;
   readonly flash: { readonly flash: CeoFlash; readonly key: number } | null;
   readonly onUndo: (actionId: string) => void;
   readonly onFlashDismiss: () => void;
 }) {
-  const [newest, ...older] = props.toasts;
+  // Oldest first, so the newest lands at the bottom of the stack, on the strip itself.
+  const stacked = [...props.toasts].reverse();
+  const note = <QuietNote note={props.note} />;
   return (
     <View className="justify-center px-3" style={{ height: STRIP_HEIGHT }}>
-      <View className="absolute inset-x-3 gap-2" style={{ bottom: STRIP_HEIGHT }}>
+      {props.toasts.length === 0 ? note : null}
+      <View pointerEvents="box-none" className="absolute inset-x-3 bottom-1 gap-2">
         {props.flash === null ? null : (
           <FlashToast
             key={props.flash.key}
@@ -34,32 +43,40 @@ export function CeoStatusStrip(props: {
             onDismiss={props.onFlashDismiss}
           />
         )}
-        {older.slice(0, 1).map((action) => (
-          <UndoToast key={action.actionId} action={action} onUndo={props.onUndo} />
+        {stacked.map((action, index) => (
+          <UndoToast
+            key={action.actionId}
+            action={action}
+            environmentId={props.environmentId}
+            lineAsOf={props.lineAsOf}
+            onUndo={props.onUndo}
+            fallback={index === stacked.length - 1 ? note : null}
+          />
         ))}
       </View>
-      {newest === undefined ? (
-        <QuietNote note={props.note} />
-      ) : (
-        <UndoToast
-          action={newest}
-          onUndo={props.onUndo}
-          fallback={<QuietNote note={props.note} />}
-        />
-      )}
     </View>
   );
 }
 
 function UndoToast(props: {
   readonly action: CeoPendingAction;
+  readonly environmentId: EnvironmentId;
+  readonly lineAsOf: string;
   readonly onUndo: (actionId: string) => void;
-  readonly fallback?: ReactNode;
+  readonly fallback: ReactNode;
 }) {
   const gt = useGT();
-  // Undo is too late once the action starts committing.
-  const passed = useDeadlinePassed(Date.parse(props.action.commitsAt));
-  if (passed) return props.fallback ?? null;
+  // Undo is too late once the action starts committing. The toast mounts when its action first
+  // shows, about when the machine stamped that line.
+  const [deadlineMs] = useState(() =>
+    ceoUndoDeadlineMs(props.action.commitsAt, {
+      serverOffsetMs: serverClockOffset(props.environmentId),
+      lineAsOf: props.lineAsOf,
+      lineShownAtMs: Date.now(),
+    }),
+  );
+  const passed = useDeadlinePassed(deadlineMs);
+  if (passed) return props.fallback;
   return (
     <Toast
       singleLine

@@ -1,44 +1,25 @@
-import { createAudioPlayer } from "expo-audio";
+import { type AudioPlayer, createAudioPlayer } from "expo-audio";
 import * as Haptics from "expo-haptics";
+import { AppState } from "react-native";
 
-import {
-  acquireAudioSession,
-  activateAudioSession,
-  disposeAudioPlayer,
-  isAudioSessionHeld,
-  releaseAudioSession,
-} from "../../lib/audioSession";
+import { playInterfaceSound } from "../../lib/audioSession";
 
-// A placeholder until the motivators lane brings CEO mode's own sounds.
+// A placeholder until CEO mode's own sounds, and the switch that mutes them, reach this screen.
 const CHIME = require("../../../assets/sounds/ceo-chime.wav");
-// Longer than the chime, so a playback that never reports its end still frees the session.
-const RELEASE_AFTER_MS = 2_000;
+let chime: AudioPlayer | null = null;
 
-/** A card arrived on the empty line. Silent while a recording or other audio holds the session. */
+/**
+ * A card arrived on the empty line: a success tap and a short chime, only while the app is in
+ * front. The chime is an interface sound, so the ring switch silences it and it never plays over
+ * a recording or speech.
+ */
 export function playCeoChime(): void {
+  if (AppState.currentState !== "active") return;
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-  if (isAudioSessionHeld()) return;
-  const token = acquireAudioSession("speech");
-  void activateAudioSession(token).then((active) => {
-    if (!active) {
-      void releaseAudioSession(token).catch(() => {});
-      return;
-    }
-    const player = createAudioPlayer(CHIME);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      subscription.remove();
-      clearTimeout(fallback);
-      void releaseAudioSession(token)
-        .catch(() => {})
-        .finally(() => disposeAudioPlayer(player));
-    };
-    const subscription = player.addListener("playbackStatusUpdate", (status) => {
-      if (status.didJustFinish) release();
-    });
-    const fallback = setTimeout(release, RELEASE_AFTER_MS);
-    player.play();
-  });
+  try {
+    chime ??= createAudioPlayer(CHIME);
+  } catch {
+    return;
+  }
+  void playInterfaceSound(chime).catch(() => {});
 }

@@ -43,14 +43,11 @@ export function CeoCardContent(props: {
           ? gt({ context: "a thread the user has seen that is not running" })`Still open`
           : gt`Settled too early`;
   return (
-    <View className="flex-1 gap-3 px-5 pt-5 pb-4">
+    // Not flex-1: inside the card's scroll view, a flexed child would not lengthen what scrolls.
+    <View className="gap-3 px-5 pt-5 pb-4">
       <View className="flex-row items-center gap-2">
         <View className="flex-row items-center gap-1.5 rounded-full bg-grouped-card px-2.5 py-1">
-          <SymbolView
-            name={REASON_ICONS[card.reason]}
-            size={13}
-            tintColorClassName="accent-secondary-foreground"
-          />
+          <DecorativeIcon name={REASON_ICONS[card.reason]} size={13} />
           <AppText textRole="caption" className="font-t3-semibold text-secondary-foreground">
             {reason}
           </AppText>
@@ -69,7 +66,7 @@ export function CeoCardContent(props: {
         </AppText>
       )}
       {text.headline === null ? null : (
-        <AppText textRole="title" className="font-t3-bold" numberOfLines={7}>
+        <AppText textRole="title" className="font-t3-bold">
           {text.headline}
         </AppText>
       )}
@@ -78,9 +75,7 @@ export function CeoCardContent(props: {
           <AppText textRole="label" className="font-t3-semibold text-foreground-muted">
             {gt({ context: "label before what a thread needs from the user" })`Needs`}
           </AppText>
-          <AppText textRole="body" numberOfLines={5}>
-            {text.needs}
-          </AppText>
+          <AppText textRole="body">{text.needs}</AppText>
         </View>
       )}
       {text.question === null ? null : (
@@ -88,7 +83,7 @@ export function CeoCardContent(props: {
           <AppText textRole="label" className="font-t3-semibold text-foreground-muted">
             {gt({ context: "label before the question a thread asked" })`Asks`}
           </AppText>
-          <AppText textRole="body" className="text-foreground-secondary" numberOfLines={4}>
+          <AppText textRole="body" className="text-foreground-secondary">
             {text.question}
           </AppText>
         </View>
@@ -123,7 +118,7 @@ function BriefNotice(props: { readonly notice: CeoBriefNotice }) {
       {props.notice === "writing" ? (
         <AppActivityIndicator colorClassName="accent-foreground-muted" />
       ) : (
-        <SymbolView
+        <DecorativeIcon
           name={props.notice === "failed" ? "exclamationmark.triangle" : "info.circle"}
           size={15}
           tintColorClassName="accent-icon-muted"
@@ -131,11 +126,28 @@ function BriefNotice(props: { readonly notice: CeoBriefNotice }) {
       )}
       <AppText textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
         {props.notice === "writing"
-          ? gt`Writing the brief. Settle, snooze, skip, open and reply work now.`
+          ? gt`Writing the brief. You don't have to wait for it.`
           : props.notice === "failed"
-            ? gt`The brief could not be written. The fixed actions still work.`
+            ? gt`The brief could not be written. You can still act on the card.`
             : gt`Quick brief from the run summary; nothing was checked.`}
       </AppText>
+    </View>
+  );
+}
+
+/** An icon next to text that already says what it means, so screen readers skip it. */
+function DecorativeIcon(props: {
+  readonly name: AppSymbolName;
+  readonly size: number;
+  readonly tintColorClassName?: string;
+}) {
+  return (
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <SymbolView
+        name={props.name}
+        size={props.size}
+        tintColorClassName={props.tintColorClassName ?? "accent-secondary-foreground"}
+      />
     </View>
   );
 }
