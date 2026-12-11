@@ -55,6 +55,11 @@ export type VoiceRecordingFiles = {
   readonly remove: (uri: string) => void;
   /** The files in the keeper's own folder, for any the index lost track of. */
   readonly list: () => ReadonlyArray<{ readonly uri: string; readonly modifiedAt: number | null }>;
+  /**
+   * Makes a capture an app exit cut short whole (its header can trail the audio by one buffer)
+   * and resolves its length in milliseconds. Rejects for a file the native recorder didn't write.
+   */
+  readonly finalize?: (uri: string) => Promise<number>;
 };
 
 const ACTIVE: ReadonlySet<RecordingStatus> = new Set(["recording", "transcribing"]);
@@ -118,6 +123,7 @@ export class VoiceRecordings {
         };
         this.recordings.push(cutOff);
         closed.push(cutOff);
+        this.repair(cutOff);
       } else {
         this.recordings.push(recording);
       }
@@ -293,6 +299,21 @@ export class VoiceRecordings {
     } catch {
       return [];
     }
+  }
+
+  /** Makes a cut-off capture whole in the background and records the length it turned out to have. */
+  private repair(recording: KeptRecording): void {
+    const finalize = this.files.finalize;
+    if (!finalize) return;
+    void finalize(recording.uri).then(
+      (recordedMs) =>
+        this.update(recording.id, (current) =>
+          current.recordedMs === null
+            ? { ...current, recordedMs: Math.round(recordedMs) }
+            : current,
+        ),
+      () => {},
+    );
   }
 
   private keepFile(uri: string, id: string): string {

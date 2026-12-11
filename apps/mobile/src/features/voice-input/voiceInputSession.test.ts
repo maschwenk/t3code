@@ -28,19 +28,30 @@ import {
 import { createTemporaryRecordingFiles } from "./voiceRecordingFiles.testing";
 import { VoiceRecordings } from "./voiceRecordings";
 
-/** A dictation with the app's real controller and recording store, on real files. */
+/**
+ * A dictation with the app's real controller and recording store, on real files. "expo-audio"
+ * records an m4a into the cache folder; "native" is iOS's recorder, a WAV in its own folder that
+ * holds 3 s of audio once stopped.
+ */
 function createKeepingSession(
   files: ReturnType<typeof createTemporaryRecordingFiles>,
   transcribe: PreparedVoiceTranscription["transcribe"],
+  capture: "expo-audio" | "native" = "expo-audio",
 ) {
   let recordings = 0;
   const recorder = {
     uri: null as string | null,
     prepareToRecordAsync: vi.fn(async () => {
-      recorder.uri = files.cacheFile(`recording-${++recordings}.m4a`);
+      recordings += 1;
+      recorder.uri =
+        capture === "native"
+          ? files.captureFile(`2026-12-11T15-00-0${recordings}Z-${recordings}.wav`)
+          : files.cacheFile(`recording-${recordings}.m4a`);
     }),
     record: vi.fn(),
-    stop: vi.fn(async () => {}),
+    stop: vi.fn(async () => {
+      if (capture === "native" && recorder.uri) files.appendAudio(recorder.uri, 3_000);
+    }),
   };
   let ids = 0;
   const store = new VoiceRecordings(files, {
@@ -191,6 +202,72 @@ describe("a dictation's recording", () => {
       await after.session.retry();
       expect(transcribe).toHaveBeenCalledWith(cutOff!.uri, expect.anything());
       expect(thread.draft.text).toBe("draft said before the restart");
+    } finally {
+      files.cleanup();
+    }
+  });
+
+  it("from iPhone's native recorder stays where it was written through a failed upload and Retry", async () => {
+    const files = createTemporaryRecordingFiles();
+    try {
+      const transcribe = vi
+        .fn<PreparedVoiceTranscription["transcribe"]>()
+        .mockRejectedValueOnce(new Error("Network request failed"))
+        .mockResolvedValueOnce("spoken text");
+      const { session, store, deleted } = createKeepingSession(files, transcribe, "native");
+      const thread = composer("thread-1", "", 0);
+      await session.start(thread.target());
+      const [whileRecording] = store.getSnapshot();
+      await session.controller.stop();
+
+      // The recorder's folder already lasts, so the WAV is kept where it was written.
+      const [kept] = store.getSnapshot();
+      expect(whileRecording).toMatchObject({ uri: kept!.uri, status: "recording" });
+      expect(files.path(kept!.uri).startsWith(files.captureFolder)).toBe(true);
+      expect(kept).toMatchObject({ status: "failed", recordedMs: expect.any(Number) });
+
+      await session.retry();
+      expect(transcribe.mock.calls.map(([uri]) => uri)).toEqual([kept!.uri, kept!.uri]);
+      expect(thread.draft.text).toBe("spoken text");
+      expect(store.get(kept!.id)).toMatchObject({ status: "inserted", uri: kept!.uri });
+      expect(files.exists(kept!.uri)).toBe(true);
+      expect(deleted).toEqual([]);
+    } finally {
+      files.cleanup();
+    }
+  });
+
+  it("cut off mid-recording by the app closing is made whole, keeps its length, and Retry reads it", async () => {
+    const files = createTemporaryRecordingFiles();
+    try {
+      const before = createKeepingSession(files, async () => "never reached", "native");
+      const thread = composer("thread-1", "draft", 5);
+      await before.session.start(thread.target());
+      expect(before.session.controller.currentState.phase).toBe("recording");
+      // 2.5 s are on disk when the process exits; nothing settles and module state starts over.
+      const [recording] = before.store.getSnapshot();
+      files.appendAudio(recording!.uri, 2_500);
+      resetVoiceInputGlobalsForTests();
+
+      const transcribe = vi.fn(async () => "said before the app closed");
+      const after = createKeepingSession(files, transcribe, "native");
+      expect(after.cutOff).toMatchObject([
+        { id: recording!.id, uri: recording!.uri, status: "closed", recordedMs: null },
+      ]);
+      await vi.waitFor(() => expect(after.store.get(recording!.id)?.recordedMs).toBe(2_500));
+
+      after.session.offerKeptRecording(
+        after.cutOff[0]!,
+        thread.target(),
+        "The app closed before this recording was transcribed.",
+      );
+      await after.session.retry();
+      expect(transcribe).toHaveBeenCalledWith(recording!.uri, expect.anything());
+      expect(thread.draft.text).toBe("draft said before the app closed");
+      expect(after.store.get(recording!.id)).toMatchObject({
+        status: "inserted",
+        recordedMs: 2_500,
+      });
     } finally {
       files.cleanup();
     }

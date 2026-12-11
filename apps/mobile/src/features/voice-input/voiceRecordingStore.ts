@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 
 import { uuidv4 } from "../../lib/uuid";
+import { voiceCapture } from "../../native/voiceCapture";
 import { VoiceRecordings, type VoiceRecordingFiles } from "./voiceRecordings";
 
 const folder = () => new Directory(Paths.document, "voice-recordings");
@@ -46,7 +47,18 @@ const files: VoiceRecordingFiles = {
         entry instanceof File ? [{ uri: entry.uri, modifiedAt: entry.lastModified }] : [],
       );
   },
+  ...(voiceCapture ? { finalize: finalizeNativeCapture(voiceCapture) } : {}),
 };
+
+/** iOS's native recorder writes into its own folder, where a recording stays while it is kept. */
+function finalizeNativeCapture(capture: NonNullable<typeof voiceCapture>) {
+  return async (uri: string) => {
+    if (!comparablePath(uri).startsWith(comparablePath(capture.directory))) {
+      throw new Error("Not a native capture.");
+    }
+    return (await capture.finalize(uri)).durationMs;
+  };
+}
 
 /** The app's recordings, kept until their text lands; see VoiceRecordings for how long. */
 export const voiceRecordingStore = new VoiceRecordings(files, {
