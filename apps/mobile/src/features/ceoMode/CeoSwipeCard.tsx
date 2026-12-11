@@ -30,22 +30,28 @@ const TILT_DEGREES = 7;
 
 /**
  * The card on top of the line. Dragging it right settles, left skips, up snoozes and down leaves
- * the card view; a hint names the action as the drag nears the point where it commits.
+ * the card view; a hint names the action as the drag nears the point where it commits. A drag
+ * toward an action the thread can't take now springs back.
  */
 export function CeoSwipeCard(props: {
   readonly children: ReactNode;
   readonly settleLabel: string;
+  readonly canSettle: boolean;
+  readonly canSnooze: boolean;
   /** Runs once the card has left the screen, so the next card takes its place. */
   readonly onSwipe: (direction: CeoSwipeDirection) => void;
 }) {
   const gt = useGT();
-  const { onSwipe } = props;
+  const { onSwipe, canSettle, canSnooze } = props;
   const x = useSharedValue(0);
   const y = useSharedValue(0);
   const width = useSharedValue(0);
   const height = useSharedValue(0);
   const commitFeedback = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  };
+  const blockedFeedback = () => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
   };
   const gesture = usePanGesture({
     activeOffsetX: [-12, 12],
@@ -66,7 +72,9 @@ export function CeoSwipeCard(props: {
             },
             { width: width.value, height: height.value },
           );
-      if (direction === null) {
+      const blocked = (direction === "right" && !canSettle) || (direction === "up" && !canSnooze);
+      if (direction === null || blocked) {
+        if (blocked) runOnJS(blockedFeedback)();
         x.set(withSpring(0, BACK_SPRING));
         y.set(withSpring(0, BACK_SPRING));
         return;
@@ -121,9 +129,18 @@ export function CeoSwipeCard(props: {
         }}
       >
         {props.children}
-        <SwipeHint style={settleHint} icon="checkmark.circle" label={props.settleLabel} at="left" />
+        {canSettle ? (
+          <SwipeHint
+            style={settleHint}
+            icon="checkmark.circle"
+            label={props.settleLabel}
+            at="left"
+          />
+        ) : null}
         <SwipeHint style={skipHint} icon="arrow.uturn.forward" label={gt`Skip`} at="right" />
-        <SwipeHint style={snoozeHint} icon="moon" label={gt`Snooze to 8 AM`} at="bottom" />
+        {canSnooze ? (
+          <SwipeHint style={snoozeHint} icon="moon" label={gt`Snooze to 8 AM`} at="bottom" />
+        ) : null}
         <SwipeHint style={leaveHint} icon="chevron.down" label={gt`Leave`} at="top" />
       </Animated.View>
     </GestureDetector>

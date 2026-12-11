@@ -33,6 +33,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { CeoFixedActions, CeoReplyComposer } from "./CeoCardActions";
 import { CeoCardContent } from "./CeoCardContent";
 import {
+  ceoCardAllows,
   ceoCardKey,
   ceoChimeStep,
   ceoSessionReducer,
@@ -195,7 +196,8 @@ function CeoModeScreen(props: {
 
   const current = cards?.[0] ?? null;
   const currentKey = current === null ? null : ceoCardKey(current);
-  const replying = reply !== null && reply.cardKey === currentKey;
+  const allows = current === null ? null : ceoCardAllows(current);
+  const replying = reply !== null && reply.cardKey === currentKey && allows?.reply === true;
   const sendReply = () => {
     if (current === null || reply === null) return;
     const text = reply.text.trim();
@@ -240,12 +242,14 @@ function CeoModeScreen(props: {
           <CeoModeOff onLeave={leave} />
         ) : line === null ? (
           <CeoLineLoading error={view.error} />
-        ) : current === null ? (
+        ) : current === null || allows === null ? (
           <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
         ) : (
           <CeoSwipeCard
             key={currentKey}
             settleLabel={settleLabel}
+            canSettle={allows.settle}
+            canSnooze={allows.snooze}
             onSwipe={(direction) => onSwipe(current, direction)}
           >
             <CeoCardContent
@@ -263,12 +267,12 @@ function CeoModeScreen(props: {
           onUndo={(actionId) => void undoAction(actionId)}
           onFlashDismiss={() => dispatch({ type: "flashSeen" })}
         />
-        {current === null || switchedOff ? null : (
+        {current === null || allows === null || switchedOff ? null : (
           <View className="bg-screen">
             {replying ? (
               <CeoReplyComposer
                 value={reply.text}
-                answersQuestion={current.question?.acceptsTypedAnswer === true}
+                answersQuestion={current.question !== null}
                 onChange={(text) => setReply({ cardKey: ceoCardKey(current), text })}
                 onSend={sendReply}
                 onCancel={() => setReply(null)}
@@ -277,7 +281,7 @@ function CeoModeScreen(props: {
             <CeoFixedActions
               settleLabel={settleLabel}
               replying={replying}
-              replyDisabled={current.question?.kind === "approval"}
+              allows={allows}
               onSettle={() => void runAction(current, { kind: "settle" }, "tap")}
               onSnooze={() => void runAction(current, { kind: "snooze" }, "tap")}
               onSkip={() => void runAction(current, { kind: "skip" }, "tap")}

@@ -15,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   ceoBriefNotice,
+  ceoCardAllows,
   ceoCardChoices,
   ceoCardKey,
   ceoCardText,
@@ -105,13 +106,18 @@ function pending(actionId: string, threadId: string, commitsAt: string): CeoPend
   };
 }
 
-const question = (choices: ReadonlyArray<string>): CeoPendingQuestion => ({
+const question = (
+  choices: ReadonlyArray<string>,
+  overrides: Partial<CeoPendingQuestion> = {},
+): CeoPendingQuestion => ({
   requestId: RuntimeRequestId.make("request-1"),
   kind: "question",
   text: "Which database should the migration target?",
   questionId: "q1",
   choices: choices.map((label) => ({ label })),
   acceptsTypedAnswer: true,
+  answeredBy: "card",
+  ...overrides,
 });
 
 const run = (state: CeoSession, ...events: Parameters<typeof ceoSessionReducer>[1][]) =>
@@ -333,6 +339,59 @@ describe("what a card shows", () => {
       { label: "Postgres", action: { kind: "choice", index: 0 }, recommended: false },
       { label: "SQLite", action: { kind: "choice", index: 1 }, recommended: false },
     ]);
+  });
+
+  it("offers only the actions the server takes while a thread waits on an answer", () => {
+    const waiting = (pending: CeoPendingQuestion) =>
+      ceoCardAllows(card("w", { reason: "waiting", question: pending }));
+    const thread = { questionId: null, acceptsTypedAnswer: false, answeredBy: "thread" } as const;
+
+    expect(waiting(question(["Postgres", "SQLite"]))).toEqual({
+      settle: false,
+      snooze: true,
+      reply: true,
+      replyOff: null,
+    });
+    expect(waiting(question(["Yes", "No"], { acceptsTypedAnswer: false }))).toMatchObject({
+      reply: false,
+      replyOff: "choices",
+    });
+    expect(waiting(question([], { ...thread, answeredBy: "message" }))).toEqual({
+      settle: true,
+      snooze: true,
+      reply: true,
+      replyOff: null,
+    });
+    expect(waiting(question([], thread))).toEqual({
+      settle: false,
+      snooze: true,
+      reply: false,
+      replyOff: "thread",
+    });
+    expect(waiting(question([], { ...thread, kind: "approval" }))).toEqual({
+      settle: false,
+      snooze: false,
+      reply: false,
+      replyOff: "approval",
+    });
+  });
+
+  it("drops the brief's options the server would turn down on a waiting card", () => {
+    const labels = (pending: CeoPendingQuestion) =>
+      ceoCardChoices(card("w", { reason: "waiting", question: pending })).map(
+        (choice) => choice.label,
+      );
+    const thread = { questionId: null, acceptsTypedAnswer: false, answeredBy: "thread" } as const;
+
+    // A typed answer can go out, but nothing settles the thread before the question has one.
+    expect(labels(question([]))).toEqual(["Roll out to everyone", "Hold at 10%"]);
+    expect(labels(question([], { ...thread, answeredBy: "message" }))).toEqual([
+      "Roll out to everyone",
+      "Hold at 10%",
+      "Leave it settled",
+    ]);
+    expect(labels(question([], thread))).toEqual([]);
+    expect(labels(question([], { ...thread, kind: "approval" }))).toEqual([]);
   });
 
   it("offers the brief's options with the writer's pick marked", () => {

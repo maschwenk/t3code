@@ -94,9 +94,11 @@ export function CeoCardContent(props: {
         </View>
       )}
       {notice === null ? null : <BriefNotice notice={notice} />}
-      {card.question?.kind === "approval" ? (
+      {card.question?.answeredBy === "thread" ? (
         <AppText textRole="footnote" className="text-foreground-muted">
-          {gt`Approvals are answered in the thread. Open it to approve or deny.`}
+          {card.question.kind === "approval"
+            ? gt`Approvals are answered in the thread. Open it to approve or deny.`
+            : gt`This question can only be answered in the thread. Open it to answer.`}
         </AppText>
       ) : null}
       {choices.length > 0 ? (

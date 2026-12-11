@@ -86,12 +86,49 @@ export interface CeoCardChoice {
 }
 
 /**
- * The card's answer buttons. A question with fixed choices shows those choices and answers it
- * directly, like a lock-screen quick reply; otherwise the brief's options, best first.
+ * What a card can take, by the server's rules for a thread waiting on an answer: an approval
+ * takes nothing (it is answered in the thread); a question can be settled only when the next
+ * message answers it; a typed reply goes out as that message or as the question's own answer.
+ */
+export interface CeoCardAllows {
+  readonly settle: boolean;
+  readonly snooze: boolean;
+  readonly reply: boolean;
+  /** Why a typed reply is off: an approval, a question only the thread answers, or choices only. */
+  readonly replyOff: "approval" | "thread" | "choices" | null;
+}
+
+export function ceoCardAllows(card: CeoCard): CeoCardAllows {
+  const question = card.question;
+  if (question === null) return { settle: true, snooze: true, reply: true, replyOff: null };
+  if (question.kind === "approval") {
+    return { settle: false, snooze: false, reply: false, replyOff: "approval" };
+  }
+  const reply =
+    question.answeredBy === "message" ||
+    (question.answeredBy === "card" && question.acceptsTypedAnswer && question.questionId !== null);
+  return {
+    settle: question.answeredBy === "message",
+    snooze: true,
+    reply,
+    replyOff: reply ? null : question.answeredBy === "thread" ? "thread" : "choices",
+  };
+}
+
+/**
+ * The card's answer buttons. A question answered on the card with fixed choices shows those
+ * choices and answers it directly, like a lock-screen quick reply; otherwise the brief's options,
+ * best first, without the ones the server would turn down.
  */
 export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
   const question = card.question;
-  if (question !== null && question.questionId !== null && question.choices.length > 0) {
+  if (question?.kind === "approval") return [];
+  if (
+    question !== null &&
+    question.answeredBy === "card" &&
+    question.questionId !== null &&
+    question.choices.length > 0
+  ) {
     return question.choices.map((choice, index) => ({
       label: choice.label,
       action: { kind: "choice", index },
@@ -99,12 +136,26 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
     }));
   }
   if (card.brief.status !== "ready") return [];
+  const allows = ceoCardAllows(card);
   const { options, recommended } = card.brief.brief;
-  return options.map((option, index) => ({
-    label: option.label,
-    action: { kind: "option", index },
-    recommended: index === recommended,
-  }));
+  return options.flatMap((option, index): ReadonlyArray<CeoCardChoice> => {
+    const sends = (option.messageToThread?.trim() ?? "") !== "";
+    const taken = sends
+      ? allows.reply
+      : option.after === "settle"
+        ? allows.settle
+        : option.after === "snooze"
+          ? allows.snooze
+          : true;
+    if (!taken) return [];
+    return [
+      {
+        label: option.label,
+        action: { kind: "option", index },
+        recommended: index === recommended,
+      },
+    ];
+  });
 }
 
 export interface CeoCardText {
