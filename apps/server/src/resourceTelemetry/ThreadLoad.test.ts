@@ -258,6 +258,31 @@ describe("measureThreadLoad", () => {
     );
   });
 
+  it("keeps a published family until it drops below 80% of every floor", () => {
+    const thread = id("hovering");
+    const lineages = new Map([[thread, listed(thread)]]);
+    const at = (sampledAt: number, footprintBytes: number) =>
+      usage(sampledAt, [proc({ pid: 10, threadId: thread, footprintBytes })]);
+    const published = (state: ThreadLoadState, sampledAt: number, footprintBytes: number) =>
+      sample(state, { lineages, usage: at(sampledAt, footprintBytes) });
+
+    const under = published(initialThreadLoadState, 100_000, 3.5 * GiB);
+    assert.deepEqual(under.entries, []);
+    const over = published(under.state, 130_000, 4 * GiB);
+    assert.deepEqual(
+      over.entries.map((entry) => entry.reasons),
+      [["memory"]],
+    );
+    const dipped = published(over.state, 160_000, 3.5 * GiB);
+    assert.deepEqual(
+      dipped.entries.map((entry) => entry.reasons),
+      [["memory"]],
+    );
+    const calm = published(dipped.state, 190_000, 3 * GiB);
+    assert.deepEqual(calm.entries, []);
+    assert.deepEqual(published(calm.state, 220_000, 3.5 * GiB).entries, []);
+  });
+
   it("rounds a family for the wire and keeps its five heaviest children and three processes", () => {
     const root = id("family");
     const children = Array.from({ length: 7 }, (_, index) => id(`family-child-${index + 1}`));

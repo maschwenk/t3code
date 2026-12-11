@@ -39,6 +39,11 @@ const MAX_SAMPLE_GAP_MS = 75_000;
 const BASELINE_GAP = "5 seconds";
 const READ_TIMEOUT = "15 seconds";
 const MAX_ENTRIES = 10;
+/**
+ * A published family stays published until it falls below this share of every floor, so a
+ * thread hovering at a floor does not make its badge blink every sample.
+ */
+const HOLD_RATIO = 0.8;
 const MAX_CHILDREN = 5;
 const MAX_TOP_PROCESSES = 3;
 const MAX_LINEAGE_DEPTH = 16;
@@ -90,9 +95,15 @@ export interface ThreadLoadState {
   readonly previous:
     | (CpuInterval & { readonly cpuMsByThread: ReadonlyMap<ThreadId, number> })
     | null;
+  /** Families published last sample; they keep their badge down to `HOLD_RATIO` of a floor. */
+  readonly published: ReadonlySet<ThreadId>;
 }
 
-export const initialThreadLoadState: ThreadLoadState = { tracker: null, previous: null };
+export const initialThreadLoadState: ThreadLoadState = {
+  tracker: null,
+  previous: null,
+  published: new Set(),
+};
 
 /**
  * CPU each process used since the previous sample, reaped children included. A parent's
@@ -351,10 +362,11 @@ export function measureThreadLoad(
       }),
       { cpuCores: 0, memoryBytes: 0, usdPerHour: 0 },
     );
+    const ratio = state.published.has(root) ? HOLD_RATIO : 1;
     const over: Record<ThreadLoadReason, boolean> = {
-      cpu: total.cpuCores >= THREAD_LOAD_FLOORS.cpuCores,
-      memory: total.memoryBytes >= THREAD_LOAD_FLOORS.memoryBytes,
-      spend: total.usdPerHour >= THREAD_LOAD_FLOORS.usdPerHour,
+      cpu: total.cpuCores >= THREAD_LOAD_FLOORS.cpuCores * ratio,
+      memory: total.memoryBytes >= THREAD_LOAD_FLOORS.memoryBytes * ratio,
+      spend: total.usdPerHour >= THREAD_LOAD_FLOORS.usdPerHour * ratio,
     };
     const reasons = THREAD_LOAD_REASONS.filter((reason) => over[reason]);
     if (reasons.length === 0) continue;
@@ -380,9 +392,11 @@ export function measureThreadLoad(
     });
   }
 
+  const published = loads.toSorted(heaviestFirst).slice(0, MAX_ENTRIES);
   return {
     state: {
       tracker,
+      published: new Set(published.map((family) => family.threadId)),
       previous:
         interval === null
           ? null
@@ -392,7 +406,7 @@ export function measureThreadLoad(
               cpuMsByThread: new Map([...cpuMsByThread].filter(([, cpuMs]) => cpuMs > 0)),
             },
     },
-    families: loads.toSorted(heaviestFirst).slice(0, MAX_ENTRIES),
+    families: published,
   };
 }
 
