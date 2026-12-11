@@ -70,7 +70,7 @@ function FixedAction(props: {
       onPress={props.onPress}
       className={cn(
         "min-h-14 flex-1 items-center justify-center gap-1 rounded-2xl py-2 active:opacity-70",
-        props.selected ? "bg-secondary" : undefined,
+        props.selected ? "bg-grouped-card" : undefined,
         props.disabled ? "opacity-40" : undefined,
       )}
     >

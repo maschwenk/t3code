@@ -151,7 +151,7 @@ function SwipeHint(props: {
         props.at === "bottom" && "items-center justify-end",
       )}
     >
-      <View className="items-center gap-2 rounded-3xl bg-secondary px-5 py-4">
+      <View className="items-center gap-2 rounded-3xl bg-grouped-card px-5 py-4">
         <SymbolView name={props.icon} size={30} tintColorClassName="accent-secondary-foreground" />
         <AppText textRole="headline" className="font-t3-bold text-secondary-foreground">
           {props.label}

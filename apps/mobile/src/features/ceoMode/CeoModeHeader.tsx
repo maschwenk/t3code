@@ -48,7 +48,7 @@ export function CeoModeHeader(props: {
             accessibilityRole="button"
             accessibilityHint={gt`Shows the next machine with CEO mode on.`}
             onPress={props.environment.onNext}
-            className="max-w-40 flex-row items-center gap-1 rounded-full bg-secondary px-3 py-1.5 active:opacity-70"
+            className="max-w-40 flex-row items-center gap-1 rounded-full bg-grouped-card px-3 py-1.5 active:opacity-70"
           >
             <AppText
               textRole="caption"
@@ -101,7 +101,7 @@ function CeoModeSwitch(props: {
             onPress={() => props.onModeChange(mode)}
             className={cn(
               "h-8 flex-row items-center gap-1.5 rounded-full px-3 active:opacity-70",
-              selected ? "bg-primary" : "bg-secondary",
+              selected ? "bg-primary" : "bg-grouped-card",
               !ready && "opacity-40",
             )}
           >

@@ -52,7 +52,7 @@ export function CeoModeButton(props: {
       <View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        className="size-10 items-center justify-center rounded-xl bg-secondary"
+        className="size-10 items-center justify-center rounded-xl bg-grouped-card"
       >
         <SymbolView name="square.on.square" size={20} tintColorClassName="accent-icon" />
       </View>

@@ -45,7 +45,7 @@ export function CeoCardContent(props: {
   return (
     <View className="flex-1 gap-3 px-5 pt-5 pb-4">
       <View className="flex-row items-center gap-2">
-        <View className="flex-row items-center gap-1.5 rounded-full bg-secondary px-2.5 py-1">
+        <View className="flex-row items-center gap-1.5 rounded-full bg-grouped-card px-2.5 py-1">
           <SymbolView
             name={REASON_ICONS[card.reason]}
             size={13}
@@ -154,7 +154,7 @@ function ChoiceButton(props: { readonly choice: CeoCardChoice; readonly onPress:
       onPress={props.onPress}
       className={cn(
         "min-h-12 flex-row items-center gap-2 rounded-2xl px-4 py-3 active:opacity-70",
-        choice.recommended ? "bg-primary" : "bg-secondary",
+        choice.recommended ? "bg-primary" : "bg-grouped-card",
       )}
     >
       <AppText
