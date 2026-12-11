@@ -232,6 +232,7 @@ const client = (voiceSessionId: string, mode: "talk" | "read" = "talk") =>
     yield* until(`${voiceSessionId} to go live`, () => states().includes("live"));
     return {
       states,
+      events: () => events,
       send: (...batch: ReadonlyArray<CeoVoiceClientEvent>) =>
         voice.send({ voiceSessionId, seq: seq++, events: batch }),
       stall: () => {
@@ -248,11 +249,83 @@ const sentOf = (live: FakeLive, kind: string) =>
 
 const cardRead = (live: FakeLive) => sentOf(live, "card").length > 0;
 
-/** 100 ms of silence from the endpoint, which streams it between answers. */
-const OUTPUT_SILENCE: LiveServerEvent = {
-  type: "session.output_audio.delta",
-  delta: Buffer.alloc(4_800).toString("base64"),
+/** 100 ms of the voice's audio: speech loud enough to relay, or silence. */
+const voicePcm = (loud: boolean) => {
+  const bytes = Buffer.alloc(4_800);
+  const amplitude = loud ? 3_000 : 0;
+  for (let sample = 0; sample < 2_400; sample += 1) {
+    bytes.writeInt16LE(sample % 2 === 0 ? amplitude : -amplitude, sample * 2);
+  }
+  return bytes.toString("base64");
 };
+const VOICE_SPEECH = voicePcm(true);
+const VOICE_SILENCE = voicePcm(false);
+/** The endpoint sends each word's transcript this many 100 ms chunks ahead of its audio. */
+const TRANSCRIPT_LEAD = 3;
+
+/**
+ * The endpoint's voice saying `script` in real time from timeline position `at`: each word is
+ * 300 ms of speech, "Snooz|ing" comes in two pieces, and a number is a pause in ms. Each piece
+ * of the transcript goes out ahead of its audio with its place on the timeline; audio has none.
+ */
+const speak = (live: FakeLive, at: number, script: ReadonlyArray<string | number>) =>
+  Effect.gen(function* () {
+    const frames: Array<{ readonly loud: boolean; readonly word?: string }> = [];
+    for (const part of script) {
+      if (typeof part === "number") {
+        for (let ms = 0; ms < part; ms += 100) frames.push({ loud: false });
+        continue;
+      }
+      for (const word of part.split(" ")) {
+        const [first = "", rest] = word.split("|");
+        frames.push(
+          { loud: true, word: ` ${first}` },
+          rest === undefined ? { loud: true } : { loud: true, word: rest },
+          { loud: true },
+        );
+      }
+    }
+    for (let index = -TRANSCRIPT_LEAD; index < frames.length; index += 1) {
+      const ahead = frames[index + TRANSCRIPT_LEAD]?.word;
+      if (ahead !== undefined) {
+        yield* live.push({
+          type: "session.output_transcript.delta",
+          delta: ahead,
+          start_ms: at + (index + TRANSCRIPT_LEAD) * 100,
+        });
+      }
+      const frame = frames[index];
+      if (frame !== undefined) {
+        yield* live.push({
+          type: "session.output_audio.delta",
+          delta: frame.loud ? VOICE_SPEECH : VOICE_SILENCE,
+        });
+      }
+      yield* advance(100);
+    }
+  });
+
+/** A spoken pick through to Claude's result `readback` going to the voice to be read. */
+const pickUntilRead = (world: World, voiceSessionId: string, readback: string) =>
+  Effect.gen(function* () {
+    world.replies.push({ calls: [toolCall("option", { number: 1, readback })] });
+    const user = yield* client(voiceSessionId);
+    const live = yield* linkAt(world, 0);
+    yield* until("the card to be read", () => cardRead(live));
+    yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+    yield* until("the result to go to the voice", () => sentOf(live, "result").length > 0);
+    return { user, live };
+  });
+
+/** What reached the user of the voice: 100 ms chunks of its speech, and its words. */
+const heard = (events: ReadonlyArray<CeoVoiceServerEvent>) => ({
+  speech: events.filter((event) => event.type === "audio" && event.pcm === VOICE_SPEECH).length,
+  words: events
+    .flatMap((event) =>
+      event.type === "transcript" && event.speaker === "assistant" ? [event.text] : [],
+    )
+    .join(""),
+});
 
 describe("CEO mode voice session", () => {
   it.effect("acts only on the newer request when the user talks over one still in flight", () => {
@@ -406,48 +479,105 @@ describe("CEO mode voice session", () => {
       assert.strictEqual(live.closes, 1);
     }).pipe(Effect.provide(layerVoice(world)));
   });
+});
+
+describe("CEO mode voice while Claude's result is read", () => {
+  const MERGE = "Sending option one: merge the fix.";
+  /** Chunks of speech in "Sending option one: merge the fix.", six words of three chunks each. */
+  const MERGE_SPEECH = 18;
+
+  it.effect("asks the voice to read Claude's result word for word as soon as it is in", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { live } = yield* pickUntilRead(world, "voice-h", MERGE);
+      assert.deepStrictEqual(sentOf(live, "commentary"), []);
+      assert.include(String(sentOf(live, "result")[0]?.content), MERGE);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect("drops the voice's guess before the result, though the guess pauses inside it", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(world, "voice-i", MERGE);
+      yield* speak(live, 10_000, ["Which one?", 400, "Merged.", 400, MERGE, 1_000]);
+
+      const { speech, words } = heard(user.events());
+      assert.strictEqual(speech, MERGE_SPEECH);
+      assert.notInclude(words, "Merged.");
+      assert.include(words, MERGE);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect("relays the result when the voice runs straight into it from its guess", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(world, "voice-j", MERGE);
+      yield* speak(live, 10_000, ["Which one?", 400, `Merged. ${MERGE}`, 1_000]);
+
+      // A cut inside one stretch of speech keeps clear of the guess: the first word can lose its start.
+      const { speech, words } = heard(user.events());
+      assert.isAtLeast(speech, MERGE_SPEECH - 2);
+      assert.isAtMost(speech, MERGE_SPEECH);
+      assert.notInclude(words, "Merged.");
+      assert.include(words, MERGE);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect("drops what the voice adds right after the result", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(world, "voice-k", MERGE);
+      yield* speak(live, 10_000, [`${MERGE} Merged it.`, 1_000]);
+
+      const { speech, words } = heard(user.events());
+      assert.isAtLeast(speech, MERGE_SPEECH - 2);
+      assert.isAtMost(speech, MERGE_SPEECH);
+      assert.notInclude(words, "Merged it.");
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
 
   it.effect(
-    "gives the voice Claude's result with its hand-off, and reads it word for word a second later when the voice has not started",
+    "lets no rewording that claims more than the result through, and asks for the result again",
     () => {
       const world = makeWorld();
       return Effect.gen(function* () {
-        world.replies.push({
-          calls: [toolCall("option", { number: 1, readback: "Merging the fix." })],
-        });
-        yield* client("voice-h");
-        const live = yield* linkAt(world, 0);
-        yield* until("the card to be read", () => cardRead(live));
-        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
-        yield* until("the result to go in", () => sentOf(live, "commentary").length > 0);
-        const [given] = sentOf(live, "commentary");
-        assert.strictEqual(given?.delegation_id, "del_1");
+        const { user, live } = yield* pickUntilRead(world, "voice-l", MERGE);
+        yield* speak(live, 10_000, ["It's merged. Thread settled.", 1_200]);
+        yield* until("the result to be asked for again", () => sentOf(live, "result").length > 1);
+        assert.strictEqual(heard(user.events()).speech, 0);
 
-        yield* advance(700);
-        assert.deepStrictEqual(sentOf(live, "result"), []);
-        yield* advance(500);
-        const [read] = sentOf(live, "result");
-        assert.include(String(read?.content), String(given?.content));
+        yield* speak(live, 20_000, [MERGE, 1_000]);
+        const { speech, words } = heard(user.events());
+        assert.strictEqual(speech, MERGE_SPEECH);
+        assert.notInclude(words, "merged.");
       }).pipe(Effect.provide(layerVoice(world)));
     },
   );
 
-  it.effect("does not read the result word for word once the voice starts saying it itself", () => {
-    const world = makeWorld();
-    return Effect.gen(function* () {
-      world.replies.push({
-        calls: [toolCall("option", { number: 1, readback: "Merging the fix." })],
-      });
-      yield* client("voice-i");
-      const live = yield* linkAt(world, 0);
-      yield* until("the card to be read", () => cardRead(live));
-      yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
-      yield* until("the result to go in", () => sentOf(live, "commentary").length > 0);
+  it.effect(
+    "relays a result whose time the voice says in words and whose words come in pieces, and none of the guess before it",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(
+          world,
+          "voice-m",
+          "Snoozing until Monday at 9 AM.",
+        );
+        yield* speak(live, 10_000, [
+          "Okay.",
+          400,
+          "Snoozed.",
+          400,
+          "Snooz|ing until Monday at nine a.m.",
+          1_000,
+        ]);
 
-      yield* live.push(OUTPUT_SILENCE);
-      yield* live.push({ type: "session.output_transcript.delta", delta: " Merging the fix." });
-      yield* advance(3_000);
-      assert.deepStrictEqual(sentOf(live, "result"), []);
-    }).pipe(Effect.provide(layerVoice(world)));
-  });
+        const { speech, words } = heard(user.events());
+        assert.strictEqual(speech, 6 * 3);
+        assert.notInclude(words, "Snoozed.");
+        assert.include(words, "Snoozing until Monday at nine a.m.");
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
 });

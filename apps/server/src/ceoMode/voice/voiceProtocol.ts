@@ -77,7 +77,7 @@ export function nextSpeechState(
 }
 
 /** Assistant audio below this level is silence: the endpoint streams it between answers too. */
-const OUTPUT_SILENCE_LEVEL = 100;
+export const OUTPUT_SILENCE_LEVEL = 100;
 /** Silence relayed after speech, so pauses inside an answer survive and the rest is not sent. */
 const MAX_PAUSE_MS = 1_000;
 /** The longest a barge-in drops the interrupted answer, however long the user talks. */
@@ -172,6 +172,13 @@ export const outputHold = (state: OutputState, nowMs: number): OutputState =>
 export const outputRelease = (state: OutputState, nowMs: number): OutputState =>
   state.heldSince === null ? state : { ...state, heldSince: null, droppingSince: nowMs };
 
+/** Claude's result went to the voice and its words decide what is relayed: nothing is held. */
+export const outputOpen = (state: OutputState): OutputState => ({
+  ...state,
+  heldSince: null,
+  droppingSince: null,
+});
+
 /**
  * Whether the voice finished a result sent at `since`: its words were heard, its audio went out,
  * and it has been quiet for `pauseMs` since. The words can arrive before their audio.
@@ -239,6 +246,8 @@ export const LiveServerEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literals(["session.input_transcript.delta", "session.output_transcript.delta"]),
     delta: Schema.String,
+    /** Where the fragment falls on the session's timeline, in ms. */
+    start_ms: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     type: Schema.Literal("session.delegation.created"),
