@@ -59,7 +59,8 @@ import {
   isUserThread,
   isWorkingShell,
   type LineCard,
-  type SettledTooEarlySignal,
+  type ReplySignal,
+  replySignal,
   settledTooEarlySignal,
 } from "./ceoLine.ts";
 import * as CeoStore from "./CeoStore.ts";
@@ -76,7 +77,10 @@ const MAX_TICK_MS = 60_000;
 const NOTE_TTL_MS = 10 * 60_000;
 const MAX_NOTES = 20;
 const REMEMBERED_ACTIONS = 200;
-/** A thread that starts running this soon after a card action left the line because of it. */
+/**
+ * How long a thread is taken to be acting on a card action: it starting to run then gets no note,
+ * and its card stays off the line until the thread shows the change.
+ */
 const ACTED_GRACE_MS = 2 * 60_000;
 /** Snooze without a time wakes the thread at 8 AM tomorrow on this machine. */
 const SNOOZE_TOMORROW: ReadonlyArray<SnoozePresetSetting> = [
@@ -101,6 +105,10 @@ function tracked(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
 }
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+/** What a card's command changes in the thread: its run, question, plan, settle or snooze. */
+const sentKey = (shell: OrchestrationV2ThreadShell) =>
+  `${ceoBriefKey(shell)}|${shell.snoozedUntil == null ? "-" : DateTime.toEpochMillis(shell.snoozedUntil)}`;
 
 /** A snooze time closer than this is due already; the orchestrator takes only future ones. */
 const SNOOZE_LEAD_MS = 60_000;
@@ -152,21 +160,22 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
 
   const shells = new Map<ThreadId, OrchestrationV2ThreadShell>();
-  /** The quick check's verdict for a recent agent settle, per latest run. */
-  const settleChecks = new Map<
-    ThreadId,
-    { readonly runId: RunId; readonly signal: SettledTooEarlySignal | null }
-  >();
+  /** What the latest run's last reply says, per thread settled lately by anyone but the user. */
+  const settleChecks = new Map<ThreadId, { readonly runId: RunId; readonly reply: ReplySignal }>();
   let confirmedSettles = new Map<ThreadId, string>();
   const skipped = new Map<ThreadId, string>();
   const pending = new Map<string, PendingAction>();
   const results = new Map<string, CeoActResult>();
   const actedAt = new Map<ThreadId, number>();
   /**
-   * Threads a card action just sent to, with the shell they had then. They stay off the line
-   * until their shell changes, so the card does not come back while the thread takes it in.
+   * Threads a card action just sent to, with their `sentKey` from before the send. They stay off
+   * the line until it changes, for at most `ACTED_GRACE_MS`, so the card does not come back while
+   * the thread takes the command in.
    */
-  const awaitingChange = new Map<ThreadId, OrchestrationV2ThreadShell>();
+  const awaitingChange = new Map<
+    ThreadId,
+    { readonly before: string; readonly sentAtMs: number }
+  >();
   const briefs = new Map<ThreadId, BriefSlot>();
   /** Null when the request shows no card CEO mode can read. */
   const questions = new Map<RuntimeRequestId, CeoPendingQuestion | null>();
@@ -176,6 +185,8 @@ const make = Effect.gen(function* () {
   let streak = NO_STREAK;
   let subscribers = 0;
   let enabled = false;
+  /** The first full read of the threads is done; until then there is no line to show. */
+  let loaded = false;
   let countedSinceMs = 0;
   let lastTickMs: number | null = null;
   let currentCards: ReadonlyArray<CeoCard> = [];
@@ -296,11 +307,10 @@ const make = Effect.gen(function* () {
     questions.set(requestId, question);
   });
 
-  /** The quick check for a settled thread. A failed read counts as nothing left to do. */
+  /** Reads what a settled thread's last reply says. A failed read counts as saying nothing. */
   const checkSettle = Effect.fn("CeoMode.checkSettle")(function* (
     shell: OrchestrationV2ThreadShell,
     runId: RunId,
-    nowMs: number,
   ) {
     const reply = yield* threads.lastReply(shell.id, runId).pipe(
       Effect.catchTags({
@@ -311,11 +321,16 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.as(undefined)),
       }),
     );
-    settleChecks.set(shell.id, {
-      runId,
-      signal: settledTooEarlySignal({ shell, nowMs, lastReply: reply }),
-    });
+    settleChecks.set(shell.id, { runId, reply: replySignal(reply) });
   });
+
+  /** The quick check against the thread as it is now, so a pull request that merges changes it. */
+  const settledSignalFor = (shell: OrchestrationV2ThreadShell, nowMs: number) => {
+    const check = settleChecks.get(shell.id);
+    return check === undefined || check.runId !== shell.latestRunId
+      ? null
+      : settledTooEarlySignal({ shell, nowMs, reply: check.reply });
+  };
 
   // Each read runs once per key and records its answer, failure included, then rebuilds. A few at
   // a time: the first pass reads every thread an agent or a rule settled in the last week.
@@ -341,7 +356,7 @@ const make = Effect.gen(function* () {
         isRecentSettleNotByUser(shell, nowMs) &&
         settleChecks.get(shell.id)?.runId !== runId
       ) {
-        yield* fill(`settle:${shell.id}:${runId}`, checkSettle(shell, runId, nowMs));
+        yield* fill(`settle:${shell.id}:${runId}`, checkSettle(shell, runId));
       }
     }
   });
@@ -361,7 +376,7 @@ const make = Effect.gen(function* () {
           runId: entry.runId,
           question: questionFor(entry.shell),
           modelSelection: current.ceoBriefModelSelection ?? defaultCeoBriefModelSelection(current),
-          settledSignal: settleChecks.get(threadId)?.signal ?? null,
+          settledSignal: settledSignalFor(entry.shell, startedAtMs),
         });
         // Every writer's output meets the card's limits, such as 4 options of 48 characters.
         return { ...result, content: yield* validateContent(result.content) };
@@ -493,26 +508,28 @@ const make = Effect.gen(function* () {
   });
 
   const rebuildUnlocked = Effect.fn("CeoMode.rebuild")(function* () {
-    if (!enabled) return;
+    if (!enabled || !loaded) return;
     const nowMs = yield* Clock.currentTimeMillis;
     notes = notes.filter(
       (entry) => nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(entry.at)) <= NOTE_TTL_MS,
     );
     const settledTooEarly = new Set<ThreadId>();
-    for (const [threadId, check] of settleChecks) {
+    for (const threadId of settleChecks.keys()) {
       const shell = shells.get(threadId);
-      if (
-        shell !== undefined &&
-        check.signal !== null &&
-        check.runId === shell.latestRunId &&
+      if (shell === undefined) {
+        settleChecks.delete(threadId);
+      } else if (
+        settledSignalFor(shell, nowMs) !== null &&
         confirmedSettles.get(threadId) !== ceoBriefKey(shell)
       ) {
         settledTooEarly.add(threadId);
       }
     }
     const held = new Set([...pending.values()].map((action) => action.card.threadId));
-    for (const [threadId, shellWhenSent] of awaitingChange) {
-      if (shells.get(threadId) === shellWhenSent) held.add(threadId);
+    for (const [threadId, sent] of awaitingChange) {
+      const shell = shells.get(threadId);
+      const unchanged = shell !== undefined && sentKey(shell) === sent.before;
+      if (unchanged && nowMs - sent.sentAtMs <= ACTED_GRACE_MS) held.add(threadId);
       else awaitingChange.delete(threadId);
     }
     const line = buildLine({
@@ -650,7 +667,11 @@ const make = Effect.gen(function* () {
     countedSinceMs = yield* Clock.currentTimeMillis;
     let ticks = 0;
     const tick = Effect.gen(function* () {
-      if (ticks % RESYNC_TICKS === 0) yield* loadAll();
+      // Until the first full read succeeds, each tick tries it again.
+      if (!loaded || ticks % RESYNC_TICKS === 0) {
+        yield* loadAll();
+        loaded = true;
+      }
       ticks += 1;
       yield* fleetTick();
       yield* rebuild();
@@ -665,6 +686,7 @@ const make = Effect.gen(function* () {
     yield* FiberMap.clear(writes);
     yield* FiberMap.clear(commits);
     yield* FiberMap.clear(fills);
+    loaded = false;
     shells.clear();
     settleChecks.clear();
     skipped.clear();
@@ -739,9 +761,24 @@ const make = Effect.gen(function* () {
             subscribers -= 1;
           }),
       );
-      const lines = SubscriptionRef.changes(lineRef).pipe(
+      const lineChanges = SubscriptionRef.changes(lineRef).pipe(
         Stream.filter((line): line is CeoLine => line !== null),
-        Stream.map((line): CeoStreamItem => ({ kind: "line", line })),
+      );
+      const toItem = (line: CeoLine): CeoStreamItem => ({ kind: "line", line });
+      // The current line goes out before anything else, so a client never shows the fleet alone.
+      let first: CeoLine | null = null;
+      const firstLine = lineChanges.pipe(
+        Stream.take(1),
+        Stream.tap((line) =>
+          Effect.sync(() => {
+            first = line;
+          }),
+        ),
+        Stream.map(toItem),
+      );
+      const laterLines = lineChanges.pipe(
+        Stream.dropWhile((line) => line === first),
+        Stream.map(toItem),
       );
       const fleets = SubscriptionRef.changes(fleetRef).pipe(
         Stream.filter((fleet): fleet is CeoFleetStats => fleet !== null),
@@ -752,7 +789,7 @@ const make = Effect.gen(function* () {
         Stream.filter((on) => !on),
         Stream.mapEffect(() => Effect.fail(new CeoModeError({ reason: "disabled" }))),
       );
-      return Stream.merge(Stream.merge(lines, fleets), turnedOff);
+      return Stream.merge(Stream.concat(firstLine, Stream.merge(laterLines, fleets)), turnedOff);
     }),
   );
 
@@ -876,14 +913,17 @@ const make = Effect.gen(function* () {
 
   const commit = Effect.fn("CeoMode.commit")(function* (actionId: string) {
     // Under the lock, so an undo either cancels the commit first or sees that it started.
-    const action = yield* lock.withPermits(1)(
+    const started = yield* lock.withPermits(1)(
       Effect.sync(() => {
         const found = pending.get(actionId);
-        if (found !== undefined) found.committing = true;
-        return found;
+        if (found === undefined) return undefined;
+        found.committing = true;
+        const shell = shells.get(found.card.threadId);
+        return { action: found, before: shell === undefined ? null : sentKey(shell) };
       }),
     );
-    if (action === undefined) return;
+    if (started === undefined) return;
+    const { action, before } = started;
     const result = yield* sendSteps(action).pipe(Effect.exit);
     const nowMs = yield* Clock.currentTimeMillis;
     const day = yield* today;
@@ -914,7 +954,9 @@ const make = Effect.gen(function* () {
             });
           }
           actedAt.set(card.threadId, nowMs);
-          if (sent > 0 && shell !== undefined) awaitingChange.set(card.threadId, shell);
+          if (sent > 0 && before !== null) {
+            awaitingChange.set(card.threadId, { before, sentAtMs: nowMs });
+          }
           if (plan.backOfLine) {
             skipped.delete(card.threadId);
             skipped.set(card.threadId, card.briefKey);

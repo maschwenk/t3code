@@ -78,19 +78,28 @@ const STALE_DISPATCH_ERRORS: ReadonlySet<string> = new Set([
   "OrchestratorCommandPreviouslyRejectedError",
 ]);
 
+/** Besides `thread.*`: a thread's runs, questions and plan, and the background work it waits on. */
+const SHELL_EVENTS: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
+  "run.created",
+  "run.updated",
+  "runtime-request.updated",
+  "plan.updated",
+  "run.background-work-cancelled",
+  "subagent.updated",
+  "provider-thread.updated",
+]);
+
+/** Whether an event of this type can change what the thread's shell says. */
+export function changesShell(type: OrchestrationV2DomainEvent["type"]): boolean {
+  return type.startsWith("thread.") || SHELL_EVENTS.has(type);
+}
+
 function toChange(event: OrchestrationV2DomainEvent): CeoThreadChange | null {
   if (event.type === "provider-turn.updated") {
     const sample = turnTokenSample(event.payload);
     return sample === null ? null : { kind: "tokens", turnId: event.payload.id, sample };
   }
-  const changesShell =
-    event.type.startsWith("thread.") ||
-    event.type === "run.created" ||
-    event.type === "run.updated" ||
-    event.type === "runtime-request.updated" ||
-    event.type === "plan.updated" ||
-    event.type === "run.background-work-cancelled";
-  return changesShell ? { kind: "thread", threadId: event.threadId } : null;
+  return changesShell(event.type) ? { kind: "thread", threadId: event.threadId } : null;
 }
 
 /** What CEO mode reads from the threads and sends into them. */

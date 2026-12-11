@@ -12,6 +12,7 @@ import {
   RuntimeRequestId,
   type ServerSettings as Settings,
   ThreadId,
+  type ThreadPullRequestLink,
   TurnItemId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -76,6 +77,8 @@ const layerWorld = (
   initial: ReadonlyArray<OrchestrationV2ThreadShell>,
   replies: ReadonlyMap<string, string>,
   asked: ReadonlyMap<RuntimeRequestId, CeoThreadSource.CeoRequestView>,
+  sendDelay: Parameters<typeof Effect.sleep>[0] | undefined,
+  fullRead: Deferred.Deferred<void> | undefined,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -168,19 +171,26 @@ const layerWorld = (
         }
         world.sent.push({ command, source: from });
         yield* apply(command);
+        // A slow orchestrator: the command's events reach CEO mode before the send returns.
+        if (sendDelay !== undefined) yield* Effect.sleep(sendDelay);
         return "sent" as const;
       });
 
       const source = CeoThreadSource.CeoThreadSource.of({
-        shells: (threadIds) =>
-          Effect.sync(() =>
+        shells: (threadIds) => {
+          const read = Effect.sync(() =>
             threadIds === undefined
               ? [...shells.values()]
               : threadIds.flatMap((threadId) => {
                   const shell = shells.get(threadId);
                   return shell === undefined ? [] : [shell];
                 }),
-          ),
+          );
+          // A slow read of every thread, such as the first one after the server starts.
+          return threadIds === undefined && fullRead !== undefined
+            ? Deferred.await(fullRead).pipe(Effect.andThen(read))
+            : read;
+        },
         changes: Stream.fromQueue(changes),
         runs: (threadId) => Effect.sync(() => runs.get(threadId) ?? []),
         request: (_threadId, requestId) => Effect.sync(() => asked.get(requestId) ?? NOT_ASKED),
@@ -348,6 +358,10 @@ function layerCeoMode(
     readonly gate?: Deferred.Deferred<void>;
     /** A thread's brief write waits for its own gate. */
     readonly gates?: ReadonlyMap<string, Deferred.Deferred<void>>;
+    /** How long each command takes the orchestrator after its events go out. */
+    readonly sendDelay?: Parameters<typeof Effect.sleep>[0];
+    /** Every read of all the threads waits for this gate. */
+    readonly fullRead?: Deferred.Deferred<void>;
   } = {},
 ) {
   return CeoMode.layer.pipe(
@@ -356,7 +370,13 @@ function layerCeoMode(
       Layer.mergeAll(
         CeoStore.layer,
         NextStepOffers.layer,
-        layerWorld(threads, options.replies ?? new Map(), options.asked ?? new Map()),
+        layerWorld(
+          threads,
+          options.replies ?? new Map(),
+          options.asked ?? new Map(),
+          options.sendDelay,
+          options.fullRead,
+        ),
       ),
     ),
     Layer.provideMerge(
@@ -503,6 +523,38 @@ const sentTo = (world: World["Service"], threadId: string) =>
   world.sent.flatMap(({ command }) =>
     "threadId" in command && command.threadId === threadId ? [command] : [],
   );
+
+/** A pull request the agent opened, as its last sync saw it; null before the first sync. */
+const pullRequest = (state: "open" | "merged" | null): ThreadPullRequestLink => ({
+  host: "github.com",
+  repository: "acme/app",
+  number: 12,
+  url: "https://github.com/acme/app/pull/12",
+  source: "agent",
+  linkedAt: "2026-12-10T12:00:00.000Z",
+  snapshot:
+    state === null
+      ? null
+      : {
+          state,
+          title: "Fix the retry",
+          headBranch: "fix-retry",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: null,
+          syncedAt: "2026-12-10T14:00:00.000Z",
+        },
+  stack: null,
+});
+
+/** A thread an agent settled two hours ago, with its pull request in the given state. */
+const settledWithPullRequest = (state: "open" | "merged" | null) =>
+  threadShell("pr", {
+    settledOverride: "settled",
+    settledAt: minutesAgo(120),
+    settlementSource: "agent",
+    pullRequests: [pullRequest(state)],
+  });
 
 const learned = Effect.gen(function* () {
   const log = yield* NextStepOffers.NextStepOfferLog;
@@ -1178,9 +1230,11 @@ describe("CeoMode", () => {
           const line = yield* lineWhere(ceo, briefsReady(1));
           const input = tap(line, 0, { kind: "option", index: 0 }, "tap-1");
           assert.strictEqual((yield* ceo.act(input)).outcome, "pending");
+          const view = yield* ceo.subscribe.pipe(Stream.runDrain, Effect.flip, Effect.forkChild);
 
           yield* settings.updateSettings({ ceoModeEnabled: false });
           yield* deliverChanges;
+          assert.strictEqual((yield* Fiber.join(view)).reason, "disabled");
           yield* TestClock.adjust("10 seconds");
           assert.deepStrictEqual(world.sent, []);
           assert.strictEqual((yield* ceo.act(input).pipe(Effect.flip)).reason, "disabled");
@@ -1196,5 +1250,101 @@ describe("CeoMode", () => {
           );
         }),
       ),
+  );
+
+  it.effect(
+    "follows a settled thread's pull request: flagged once it shows as open, dropped once it merges, with no new run",
+    () =>
+      withCeoMode(
+        [settledWithPullRequest(null)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          yield* open(ceo);
+          const reasons = lineWhere(ceo, () => true).pipe(
+            Effect.map((line) => line.cards.map((card) => card.reason)),
+          );
+          yield* deliverChanges;
+          // Settled before its pull request synced; the last reply says nothing more is needed.
+          assert.deepStrictEqual(yield* reasons, []);
+
+          yield* world.update(settledWithPullRequest("open"));
+          yield* deliverChanges;
+          assert.deepStrictEqual(yield* reasons, ["settled_too_early"]);
+
+          yield* world.update(settledWithPullRequest("merged"));
+          yield* deliverChanges;
+          assert.deepStrictEqual(yield* reasons, []);
+        }),
+        { replies: new Map([["pr", "All done."]]) },
+      ),
+  );
+
+  it.effect(
+    "brings a snoozed card back when its snooze ends, even if the thread's update arrived while the snooze was being sent",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, briefsReady(1));
+          const wakes = DateTime.formatIso(DateTime.makeUnsafe(NOW_MS + 90_000));
+          yield* ceo.act(tap(line, 0, { kind: "snooze", until: wakes }, "snooze-1"));
+          yield* TestClock.adjust("5 seconds");
+          yield* deliverChanges;
+          const snoozed = yield* lineWhere(ceo, (next) =>
+            next.notes.some((note) => note.kind === "sent"),
+          );
+          assert.deepStrictEqual(snoozed.cards, []);
+
+          yield* TestClock.adjust("90 seconds");
+          const woke = yield* lineWhere(ceo, () => true);
+          assert.deepStrictEqual(
+            woke.cards.map((card) => card.threadId),
+            ["a"],
+          );
+        }),
+        { sendDelay: "300 millis" },
+      ),
+  );
+
+  it.effect(
+    "sends a new subscriber the current line first, and never an empty one before the threads are read",
+    () =>
+      Effect.gen(function* () {
+        const fullRead = yield* Deferred.make<void>();
+        yield* withCeoMode(
+          [finished("a", 1), finished("b", 2)],
+          Effect.gen(function* () {
+            const ceo = yield* CeoMode.CeoMode;
+            // Someone opens CEO mode while it is still reading the threads for the first time.
+            const opened = yield* ceo.subscribe.pipe(
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+              Effect.forkChild,
+            );
+            yield* deliverChanges;
+            yield* Deferred.succeed(fullRead, undefined);
+            const first = yield* Fiber.join(opened);
+            if (first.kind !== "line") {
+              throw new Error(`expected the line first, got the ${first.kind}`);
+            }
+            assert.deepStrictEqual(
+              first.line.cards.map((card) => card.threadId),
+              ["a", "b"],
+            );
+
+            // Once the line has settled, a later subscriber gets it first and the fleet right after.
+            yield* lineWhere(ceo, briefsReady(2));
+            const later = yield* ceo.subscribe.pipe(Stream.take(2), Stream.runCollect);
+            assert.deepStrictEqual(
+              Array.from(later, (item) => item.kind),
+              ["line", "fleet"],
+            );
+          }),
+          { fullRead },
+        );
+      }),
   );
 });
