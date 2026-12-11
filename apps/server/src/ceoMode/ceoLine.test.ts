@@ -118,6 +118,19 @@ describe("the line", () => {
     assert.strictEqual(line([plan])[0]?.reason, "waiting");
   });
 
+  it("lets a settle pass on a plan: the thread leaves the line unless the settle looks too early", () => {
+    const plan = { interactionMode: "plan", hasActionableProposedPlan: true } as const;
+    const byUser = agentSettled("user-plan", 1, { ...plan, settlementSource: "user" });
+    const byAgent = agentSettled("agent-plan", 1, plan);
+    assert.isFalse(isWaitingOnUser(byUser));
+    assert.deepStrictEqual(ids(line([byUser, byAgent])), []);
+    const flagged = line([byUser, byAgent], { settledTooEarly: new Set([byAgent.id]) });
+    assert.deepStrictEqual(
+      flagged.map((card) => [card.shell.id, card.reason]),
+      [["agent-plan", "settled_too_early"]],
+    );
+  });
+
   it("leaves skipped threads at the end in skip order until the thread changes", () => {
     const a = finished("a", 1);
     const b = finished("b", 2);

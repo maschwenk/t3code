@@ -53,8 +53,11 @@ export class CeoCommandSendError extends Schema.TaggedError<CeoCommandSendError>
 /** A pending request and the card it shows, as a tap reads it. */
 export interface CeoRequestView {
   readonly pending: boolean;
-  /** Answerable from a card: a live response, not one given by sending a message. */
-  readonly live: boolean;
+  /**
+   * How it is answered: `live` while its turn waits for the answer, `message` by the user's next
+   * message, `none` when it can no longer be answered (its provider session is gone).
+   */
+  readonly answer: "live" | "message" | "none";
   readonly item: OrchestrationV2TurnItem | null;
   readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion> | null;
 }
@@ -171,14 +174,16 @@ export const layer = Layer.effect(
         const { request, item } = yield* awaitRequestCard(
           projections.getRuntimeResponseContext(threadId, requestId),
         ).pipe(Effect.mapError(readFailed));
+        const capability = request?.responseCapability.type;
+        const byMessage =
+          capability === "message" ||
+          (item?.type === "user_input_request" && item.responseMode === "message");
         return {
           pending: request?.status === "pending",
-          live:
-            request?.responseCapability.type === "live" &&
-            !(item?.type === "user_input_request" && item.responseMode === "message"),
+          answer: byMessage ? "message" : capability === "live" ? "live" : "none",
           item: item ?? null,
           questions: item?.type === "user_input_request" ? item.questions : null,
-        };
+        } satisfies CeoRequestView;
       }),
       lastReply: Effect.fn("CeoThreadSource.lastReply")(function* (
         threadId: ThreadId,

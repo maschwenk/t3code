@@ -35,12 +35,16 @@ const millis = (value: DateTime.Utc | null | undefined) =>
 const isoMillis = (value: string | null | undefined) =>
   value == null ? null : Option.getOrNull(Option.map(DateTime.make(value), DateTime.toEpochMillis));
 
-/** An open question, approval or plan to approve that only the user can move. */
+/**
+ * An open question, approval or plan to approve that only the user can move. Settling a thread
+ * passes on its plan, so a settled thread waits on nothing but an open question or approval.
+ */
 export function isWaitingOnUser(shell: OrchestrationV2ThreadShell): boolean {
   if (shell.pendingRuntimeRequest !== null) return true;
   return (
     shell.interactionMode === "plan" &&
     shell.hasActionableProposedPlan &&
+    shell.settledOverride !== "settled" &&
     !ACTIVE_STATUSES.has(shell.activityRunStatus ?? shell.status)
   );
 }

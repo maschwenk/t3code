@@ -1,22 +1,30 @@
 import {
   type CeoActInput,
   type CeoBriefContent,
+  type CeoBriefOption,
   type CeoFleetStats,
   type CeoLine,
   type CeoStreamItem,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2UserInputQuestion,
   RunId,
-  type ThreadId,
+  RuntimeRequestId,
+  type ServerSettings as Settings,
+  ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -46,16 +54,28 @@ class World extends Context.Service<
     readonly briefRequests: Array<BriefWriter.BriefRequest>;
     /** Each brief request as its write starts, for a test to wait on. */
     readonly requests: Queue.Queue<BriefWriter.BriefRequest>;
+    /** Threads whose brief write was cancelled, in order. */
+    readonly cancelled: Array<ThreadId>;
+    /** Command types the orchestrator turns down from now on. */
+    readonly rejects: Set<OrchestrationV2Command["type"]>;
     readonly changes: Queue.Queue<CeoThreadSource.CeoThreadChange>;
     /** Replaces a thread's shell and tells CEO mode, as the orchestrator's events do. */
     readonly update: (shell: OrchestrationV2ThreadShell) => Effect.Effect<void>;
   }
 >()("t3/ceoMode/CeoMode.test/World") {}
 
+const NOT_ASKED: CeoThreadSource.CeoRequestView = {
+  pending: false,
+  answer: "none",
+  item: null,
+  questions: null,
+};
+
 /** The fake world, and the thread source CEO mode reads it through. */
 const layerWorld = (
   initial: ReadonlyArray<OrchestrationV2ThreadShell>,
   replies: ReadonlyMap<string, string>,
+  asked: ReadonlyMap<RuntimeRequestId, CeoThreadSource.CeoRequestView>,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -66,7 +86,10 @@ const layerWorld = (
       const recordRun = (shell: OrchestrationV2ThreadShell) => {
         if (shell.latestRunId === null) return;
         const history = runs.get(shell.id) ?? [];
-        const status = shell.status === "running" ? ("running" as const) : ("completed" as const);
+        const status =
+          shell.status === "running" || shell.status === "waiting"
+            ? shell.status
+            : ("completed" as const);
         runs.set(
           shell.id,
           history.some((run) => run.id === shell.latestRunId)
@@ -91,7 +114,16 @@ const layerWorld = (
           Effect.andThen(Queue.offer(changes, { kind: "thread", threadId: shell.id })),
           Effect.asVoid,
         );
-      const world = World.of({ shells, sent: [], briefRequests: [], requests, changes, update });
+      const world = World.of({
+        shells,
+        sent: [],
+        briefRequests: [],
+        requests,
+        cancelled: [],
+        rejects: new Set(),
+        changes,
+        update,
+      });
 
       // What the orchestrator does with each command CEO mode sends.
       const apply = (command: OrchestrationV2Command): Effect.Effect<void> => {
@@ -119,6 +151,26 @@ const layerWorld = (
         }
       };
 
+      const send = Effect.fn("World.send")(function* (
+        command: OrchestrationV2Command,
+        from: "web" | "mobile",
+      ) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        // Like the orchestrator, it takes only a snooze that ends in the future.
+        const pastSnooze =
+          command.type === "thread.snooze" &&
+          DateTime.toEpochMillis(DateTime.makeUnsafe(command.snoozedUntil)) <= nowMs;
+        if (pastSnooze || world.rejects.has(command.type)) {
+          return yield* new CeoThreadSource.CeoCommandSendError({
+            commandType: command.type,
+            cause: "the orchestrator turned it down",
+          });
+        }
+        world.sent.push({ command, source: from });
+        yield* apply(command);
+        return "sent" as const;
+      });
+
       const source = CeoThreadSource.CeoThreadSource.of({
         shells: (threadIds) =>
           Effect.sync(() =>
@@ -131,33 +183,67 @@ const layerWorld = (
           ),
         changes: Stream.fromQueue(changes),
         runs: (threadId) => Effect.sync(() => runs.get(threadId) ?? []),
-        request: () => Effect.succeed({ pending: false, live: false, item: null, questions: null }),
+        request: (_threadId, requestId) => Effect.sync(() => asked.get(requestId) ?? NOT_ASKED),
         lastReply: (threadId) => Effect.sync(() => replies.get(threadId)),
-        send: (command, from) =>
-          Effect.sync(() => world.sent.push({ command, source: from })).pipe(
-            Effect.andThen(apply(command)),
-            Effect.as("sent" as const),
-          ),
+        send,
         limits: Effect.succeed({ providers: [], limitSources: [] }),
       });
       return Context.make(World, world).pipe(Context.add(CeoThreadSource.CeoThreadSource, source));
     }),
   );
 
-/** Two options, or five for a thread titled "Thread chatty", one more than a card allows. */
+const ship: CeoBriefOption = {
+  label: "Ship it",
+  messageToThread: "ship it",
+  after: "keep",
+  snoozeUntil: null,
+};
+const notNow: CeoBriefOption = {
+  label: "Not now",
+  messageToThread: null,
+  after: "keep",
+  snoozeUntil: null,
+};
+
+/**
+ * Two options; five for "Thread chatty", one more than a card allows; for the "late-" threads,
+ * options whose snooze time passed before the tap; for "Thread busy", a message and a snooze.
+ */
+function optionsFor(title: string): Array<CeoBriefOption> {
+  if (title === "Thread chatty") return [ship, notNow, ship, notNow, ship];
+  if (title.startsWith("Thread late-")) {
+    const passed = DateTime.formatIso(minutesAgo(10));
+    return [
+      {
+        label: "Merge, check at 2",
+        messageToThread: "merge it",
+        after: "snooze",
+        snoozeUntil: passed,
+      },
+      { label: "Check at 2", messageToThread: null, after: "snooze", snoozeUntil: passed },
+    ];
+  }
+  if (title === "Thread busy") {
+    return [
+      {
+        label: "Merge, check tomorrow",
+        messageToThread: "merge it",
+        after: "snooze",
+        snoozeUntil: DateTime.formatIso(minutesAgo(-24 * 60)),
+      },
+    ];
+  }
+  return [ship, notNow];
+}
+
 function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
-  const options = [
-    { label: "Ship it", messageToThread: "ship it", after: "keep" as const, snoozeUntil: null },
-    { label: "Not now", messageToThread: null, after: "keep" as const, snoozeUntil: null },
-  ];
   return {
     verdict: "decide",
     confidence: "high",
     headline: `${request.thread.title} is ready to ship.`,
     needs: "Pick the next step.",
     pendingQuestion: null,
-    options:
-      request.thread.title === "Thread chatty" ? [...options, ...options, options[0]!] : options,
+    options: optionsFor(request.thread.title),
     recommended: 0,
     spokenText: `${request.thread.title} is ready to ship.`,
     snoozeUntil: null,
@@ -168,47 +254,113 @@ function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
   };
 }
 
-/** A writer that answers at once, or, given a gate, only once the gate opens. */
-const layerWriter = (gate: Deferred.Deferred<void> | undefined) =>
+/** A writer that answers at once, or once the thread's gate opens. It notes a cancelled write. */
+const layerWriter = (gateFor: (threadId: ThreadId) => Deferred.Deferred<void> | undefined) =>
   Layer.effect(
     BriefWriter.BriefWriter,
     Effect.gen(function* () {
       const world = yield* World;
       return BriefWriter.BriefWriter.of({
-        write: (request) =>
-          Effect.sync(() => world.briefRequests.push(request)).pipe(
+        write: (request) => {
+          const gate = gateFor(request.thread.id);
+          return Effect.sync(() => world.briefRequests.push(request)).pipe(
             Effect.andThen(Queue.offer(world.requests, request)),
             Effect.andThen(gate === undefined ? Effect.void : Deferred.await(gate)),
+            Effect.onInterrupt(() => Effect.sync(() => world.cancelled.push(request.thread.id))),
             Effect.as({
               content: briefFor(request),
               writerKind: "test",
               modelSelection: request.modelSelection,
             }),
-          ),
+          );
+        },
       });
     }),
   );
+
+/** Stops CEO mode at its next settings read, partway through whatever it was doing. */
+class SettingsHold extends Context.Service<
+  SettingsHold,
+  {
+    /** Holds every settings read until `release`; `reached` waits for the first one held. */
+    readonly start: Effect.Effect<{
+      readonly reached: Effect.Effect<void>;
+      readonly release: Effect.Effect<void>;
+    }>;
+  }
+>()("t3/ceoMode/CeoMode.test/SettingsHold") {}
+
+/** Test settings whose changes reach CEO mode, as the real service's do. */
+const layerSettings = (overrides: Parameters<typeof ServerSettings.layerTest>[0]) =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const base = yield* ServerSettings.ServerSettingsService;
+      const changes = yield* PubSub.unbounded<Settings>();
+      let held: {
+        readonly reached: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+      } | null = null;
+      const service = ServerSettings.ServerSettingsService.of({
+        ...base,
+        getSettings: Effect.suspend(() => {
+          const hold = held;
+          return hold === null
+            ? base.getSettings
+            : Deferred.succeed(hold.reached, undefined).pipe(
+                Effect.andThen(Deferred.await(hold.release)),
+                Effect.andThen(base.getSettings),
+              );
+        }),
+        updateSettings: (patch) =>
+          base.updateSettings(patch).pipe(Effect.tap((next) => PubSub.publish(changes, next))),
+        streamChanges: Stream.fromPubSub(changes),
+      });
+      const hold = SettingsHold.of({
+        start: Effect.gen(function* () {
+          const next = {
+            reached: yield* Deferred.make<void>(),
+            release: yield* Deferred.make<void>(),
+          };
+          held = next;
+          return {
+            reached: Deferred.await(next.reached),
+            release: Effect.sync(() => {
+              held = null;
+            }).pipe(Effect.andThen(Deferred.succeed(next.release, undefined)), Effect.asVoid),
+          };
+        }),
+      });
+      return Context.make(ServerSettings.ServerSettingsService, service).pipe(
+        Context.add(SettingsHold, hold),
+      );
+    }),
+  ).pipe(Layer.provide(ServerSettings.layerTest(overrides)));
 
 function layerCeoMode(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   options: {
     readonly replies?: ReadonlyMap<string, string>;
+    /** What each open request shows, by request id. */
+    readonly asked?: ReadonlyMap<RuntimeRequestId, CeoThreadSource.CeoRequestView>;
     readonly enabled?: boolean;
     readonly readAheadDepth?: number;
+    /** Every brief write waits for this gate. */
     readonly gate?: Deferred.Deferred<void>;
+    /** A thread's brief write waits for its own gate. */
+    readonly gates?: ReadonlyMap<string, Deferred.Deferred<void>>;
   } = {},
 ) {
   return CeoMode.layer.pipe(
-    Layer.provide(layerWriter(options.gate)),
+    Layer.provide(layerWriter((threadId) => options.gates?.get(threadId) ?? options.gate)),
     Layer.provideMerge(
       Layer.mergeAll(
         CeoStore.layer,
         NextStepOffers.layer,
-        layerWorld(threads, options.replies ?? new Map()),
+        layerWorld(threads, options.replies ?? new Map(), options.asked ?? new Map()),
       ),
     ),
-    Layer.provide(
-      ServerSettings.layerTest({
+    Layer.provideMerge(
+      layerSettings({
         ceoModeEnabled: options.enabled ?? true,
         ceoReadAheadDepth: options.readAheadDepth ?? 2,
       }),
@@ -223,7 +375,13 @@ const withCeoMode = <A, E>(
   test: Effect.Effect<
     A,
     E,
-    CeoMode.CeoMode | World | CeoStore.CeoStore | NextStepOffers.NextStepOfferLog | Scope.Scope
+    | CeoMode.CeoMode
+    | World
+    | CeoStore.CeoStore
+    | NextStepOffers.NextStepOfferLog
+    | ServerSettings.ServerSettingsService
+    | SettingsHold
+    | Scope.Scope
   >,
   options?: Parameters<typeof layerCeoMode>[1],
 ) =>
@@ -292,6 +450,69 @@ const finished = (id: string, hours: number) =>
     latestRunCompletedAt: minutesAgo(hours * 60),
     updatedAt: minutesAgo(hours * 60),
   });
+
+const ASKED = RuntimeRequestId.make("request:asking");
+
+/** A thread whose run waits on the user's answer to a question with two choices. */
+const asking = threadShell("asking", {
+  status: "waiting",
+  activityRunStatus: "waiting",
+  activeRunId: RunId.make("run:asking"),
+  latestRunCompletedAt: null,
+  pendingRuntimeRequest: { id: ASKED, kind: "user_input", createdAt: minutesAgo(5) },
+});
+
+const whichDatabase: OrchestrationV2UserInputQuestion = {
+  id: "q1",
+  header: "Database",
+  question: "Which database should the migration run on?",
+  options: [
+    { label: "Staging", description: "The shared staging database" },
+    { label: "Production", description: "The live database" },
+  ],
+};
+
+/** The question as the thread source reads it: pending, while the run waits for the answer. */
+const askedView: CeoThreadSource.CeoRequestView = {
+  pending: true,
+  answer: "live",
+  item: {
+    id: TurnItemId.make("item:asking"),
+    threadId: asking.id,
+    runId: asking.latestRunId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 3,
+    status: "waiting",
+    title: null,
+    startedAt: minutesAgo(5),
+    completedAt: null,
+    updatedAt: minutesAgo(5),
+    type: "user_input_request",
+    requestId: ASKED,
+    questions: [whichDatabase],
+  },
+  questions: [whichDatabase],
+};
+
+/** What CEO mode sent into one thread. */
+const sentTo = (world: World["Service"], threadId: string) =>
+  world.sent.flatMap(({ command }) =>
+    "threadId" in command && command.threadId === threadId ? [command] : [],
+  );
+
+const learned = Effect.gen(function* () {
+  const log = yield* NextStepOffers.NextStepOfferLog;
+  const examples = yield* log.examples({
+    projectId: HOME_PROJECT,
+    before: DateTime.makeUnsafe(NOW_MS + 60 * MINUTE),
+    limit: 10,
+  });
+  return examples.map((example) => example.action).sort();
+});
 
 describe("CeoMode", () => {
   it.effect(
@@ -635,6 +856,62 @@ describe("CeoMode", () => {
     ),
   );
 
+  it.effect("saves a new high of working threads when it happens, not on the next fleet tick", () =>
+    withCeoMode(
+      [runningShell(threadShell("w1"), "run:w1:2", 5), finished("a", 1), finished("b", 2)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        yield* open(ceo);
+        yield* fleetWhere(ceo, (fleet) => fleet.working.length === 1);
+        for (const id of ["a", "b"]) {
+          yield* world.update(runningShell(world.shells.get(ThreadId.make(id))!, `run:${id}:2`));
+        }
+        yield* deliverChanges;
+        const busiest = yield* fleetWhere(ceo, (fleet) => fleet.working.length === 3);
+        assert.strictEqual(busiest.today.peakWorking, 3);
+
+        // Both finish long before the next tick, and the high stays saved.
+        for (const id of ["a", "b"]) {
+          yield* world.update(
+            threadShell(id, {
+              latestRunId: RunId.make(`run:${id}:2`),
+              latestRunCompletedAt: minutesAgo(0),
+            }),
+          );
+        }
+        yield* deliverChanges;
+        yield* fleetWhere(ceo, (fleet) => fleet.working.length === 1);
+        const store = yield* CeoStore.CeoStore;
+        const day = yield* DateTime.nowInCurrentZone.pipe(
+          DateTime.withCurrentZoneLocal,
+          Effect.map((now) => DateTime.formatIsoDate(now)),
+        );
+        const saved = yield* store.days(day);
+        assert.strictEqual(saved.today.peakWorking, 3);
+        assert.strictEqual(saved.records.peakWorking?.value, 3);
+      }),
+    ),
+  );
+
+  it.effect("counts an answered card in today's numbers and the streak right away", () =>
+    withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        yield* open(ceo);
+        const line = yield* lineWhere(ceo, briefsReady(1));
+        yield* ceo.act(tap(line, 0, { kind: "snooze" }, "snooze-1"));
+        yield* TestClock.adjust("5 seconds");
+        yield* lineWhere(ceo, (next) => next.notes.some((note) => note.kind === "sent"));
+        // Well before the next 30-second tick.
+        const fleet = yield* fleetWhere(ceo, () => true);
+        assert.strictEqual(fleet.today.cardsAnswered, 1);
+        assert.strictEqual(fleet.streak, 1);
+      }),
+    ),
+  );
+
   it.effect("does nothing while its Labs switch is off", () =>
     withCeoMode(
       [finished("a", 1)],
@@ -659,5 +936,265 @@ describe("CeoMode", () => {
       }),
       { enabled: false },
     ),
+  );
+
+  it.effect(
+    "cancels a brief write once its card falls past the read-ahead depth or leaves the line",
+    () =>
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        yield* withCeoMode(
+          [finished("a", 1), finished("b", 2)],
+          Effect.gen(function* () {
+            const world = yield* World;
+            const startedFor = Queue.take(world.requests).pipe(
+              Effect.map((request) => request.thread.id),
+            );
+            assert.deepStrictEqual([yield* startedFor, yield* startedFor].sort(), ["a", "b"]);
+
+            // A newer card at the front pushes b past the read-ahead depth of two.
+            yield* world.update(finished("c", 0));
+            yield* deliverChanges;
+            assert.strictEqual(yield* startedFor, "c");
+            assert.deepStrictEqual(world.cancelled, ["b"]);
+
+            // a starts running and leaves the line, which brings b back within the depth.
+            yield* world.update(runningShell(world.shells.get(ThreadId.make("a"))!, "run:a2"));
+            yield* deliverChanges;
+            assert.strictEqual(yield* startedFor, "b");
+            assert.deepStrictEqual(world.cancelled, ["b", "a"]);
+          }),
+          { gate },
+        );
+      }),
+  );
+
+  it.effect(
+    "gives the next free writer to the front of the line, ahead of cards that were already waiting",
+    () =>
+      Effect.gen(function* () {
+        const gates = new Map(
+          yield* Effect.forEach(["a", "b", "c"], (id) =>
+            Deferred.make<void>().pipe(Effect.map((gate) => [id, gate] as const)),
+          ),
+        );
+        yield* withCeoMode(
+          ["a", "b", "c", "d", "e"].map((id, index) => finished(id, index + 1)),
+          Effect.gen(function* () {
+            const world = yield* World;
+            const startedFor = Queue.take(world.requests).pipe(
+              Effect.map((request) => request.thread.id),
+            );
+            const first = [yield* startedFor, yield* startedFor, yield* startedFor];
+            assert.deepStrictEqual(first.sort(), ["a", "b", "c"]);
+
+            yield* world.update(finished("f", 0));
+            yield* deliverChanges;
+            yield* Deferred.succeed(gates.get("a")!, undefined);
+            assert.strictEqual(yield* startedFor, "f");
+          }),
+          { gates, readAheadDepth: 5 },
+        );
+      }),
+  );
+
+  it.effect(
+    "snoozes a card waiting on the user's answer after the undo window, and turns down a settle at once",
+    () =>
+      withCeoMode(
+        [asking],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, (next) => (next.cards[0]?.question ?? null) !== null);
+          assert.strictEqual(line.cards[0]?.question?.answeredBy, "card");
+
+          // Its run waits for the answer, so the thread can't be settled yet.
+          const settle = yield* ceo.act(tap(line, 0, { kind: "settle" }, "settle-1"));
+          assert.strictEqual(settle.outcome, "stale");
+          assert.deepStrictEqual((yield* lineWhere(ceo, () => true)).pending, []);
+
+          const snooze = yield* ceo.act(tap(line, 0, { kind: "snooze" }, "snooze-1"));
+          assert.strictEqual(snooze.outcome, "pending");
+          yield* TestClock.adjust("5 seconds");
+          const after = yield* lineWhere(ceo, (next) =>
+            next.notes.some((note) => note.kind === "sent" || note.kind === "stale"),
+          );
+          assert.deepStrictEqual(
+            after.notes.map((note) => note.kind),
+            ["sent"],
+          );
+          assert.deepStrictEqual(
+            world.sent.map((sent) => sent.command.type),
+            ["thread.snooze"],
+          );
+          assert.deepStrictEqual(after.cards, []);
+        }),
+        { asked: new Map([[ASKED, askedView]]) },
+      ),
+  );
+
+  it.effect(
+    "records a message that went out when its snooze time had passed, and moves a late snooze to tomorrow",
+    () =>
+      withCeoMode(
+        [finished("late-send", 1), finished("late-snooze", 2)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, briefsReady(2));
+          yield* ceo.act(tap(line, 0, { kind: "option", index: 0 }, "late-send"));
+          yield* ceo.act(tap(line, 1, { kind: "option", index: 1 }, "late-snooze"));
+          yield* TestClock.adjust("5 seconds");
+          const after = yield* lineWhere(
+            ceo,
+            (next) =>
+              next.notes.filter((note) => note.kind === "sent" || note.kind === "failed").length ===
+              2,
+          );
+          const noted = (threadId: string) =>
+            after.notes.find((note) => note.threadId === threadId)?.text;
+          assert.deepStrictEqual(
+            [noted("late-send"), noted("late-snooze")],
+            [
+              "Merge, check at 2 (its snooze time had passed, so it was not snoozed)",
+              "Check at 2 (its snooze time had passed, so it sleeps until 8 AM tomorrow)",
+            ],
+          );
+          assert.deepStrictEqual(
+            sentTo(world, "late-send").map((command) => command.type),
+            ["message.dispatch"],
+          );
+          const [snooze] = sentTo(world, "late-snooze");
+          if (snooze?.type !== "thread.snooze")
+            throw new Error(`expected a snooze: ${snooze?.type}`);
+          assert.isAbove(DateTime.toEpochMillis(DateTime.makeUnsafe(snooze.snoozedUntil)), NOW_MS);
+          assert.deepStrictEqual(yield* learned, [
+            'tapped "Check at 2"',
+            'tapped "Merge, check at 2"',
+          ]);
+        }),
+      ),
+  );
+
+  it.effect("records a message that went out when the snooze after it was turned down", () =>
+    withCeoMode(
+      [finished("busy", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        world.rejects.add("thread.snooze");
+        yield* open(ceo);
+        const line = yield* lineWhere(ceo, briefsReady(1));
+        yield* ceo.act(tap(line, 0, { kind: "option", index: 0 }, "busy-1"));
+        yield* TestClock.adjust("5 seconds");
+        const after = yield* lineWhere(ceo, (next) =>
+          next.notes.some((note) => note.kind === "sent" || note.kind === "failed"),
+        );
+        assert.deepStrictEqual(
+          after.notes.map((note) => [note.kind, note.text]),
+          [["sent", "Merge, check tomorrow (sent, but not snoozed)"]],
+        );
+        assert.deepStrictEqual(
+          world.sent.map((sent) => sent.command.type),
+          ["message.dispatch"],
+        );
+        assert.deepStrictEqual(yield* learned, ['tapped "Merge, check tomorrow"']);
+      }),
+    ),
+  );
+
+  it.effect("does not record an action that sends nothing once its thread moved on", () =>
+    withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        yield* open(ceo);
+        const line = yield* lineWhere(ceo, briefsReady(1));
+        // "Not now" only moves the card to the back of the line, so nothing goes to the thread.
+        const notNow = yield* ceo.act(tap(line, 0, { kind: "option", index: 1 }, "not-now"));
+        assert.strictEqual(notNow.outcome, "pending");
+        yield* world.update(
+          threadShell("a", {
+            latestRunId: RunId.make("run:a2"),
+            latestRunCompletedAt: minutesAgo(1),
+          }),
+        );
+        yield* deliverChanges;
+        yield* TestClock.adjust("5 seconds");
+        const after = yield* lineWhere(ceo, (next) =>
+          next.notes.some((note) => note.kind === "stale" || note.kind === "sent"),
+        );
+        assert.deepStrictEqual(
+          after.notes.map((note) => note.kind),
+          ["stale"],
+        );
+        assert.deepStrictEqual(yield* learned, []);
+      }),
+    ),
+  );
+
+  it.effect("answers a retry that arrives while the first request is decided with its answer", () =>
+    withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        const settingsHold = yield* SettingsHold;
+        yield* open(ceo);
+        const line = yield* lineWhere(ceo, briefsReady(1));
+        const input = tap(line, 0, { kind: "option", index: 0 }, "twice");
+
+        // The first request stops partway through deciding; the retry arrives meanwhile.
+        const hold = yield* settingsHold.start;
+        const first = yield* Effect.forkChild(ceo.act(input));
+        yield* hold.reached;
+        const retry = yield* Effect.forkChild(ceo.act(input));
+        for (let turn = 0; turn < 5; turn++) yield* Effect.yieldNow;
+        yield* hold.release;
+        const answer = yield* Fiber.join(first);
+        assert.strictEqual(answer.outcome, "pending");
+        assert.deepStrictEqual(yield* Fiber.join(retry), answer);
+
+        yield* TestClock.adjust("5 seconds");
+        yield* lineWhere(ceo, (next) => next.notes.some((note) => note.kind === "sent"));
+        assert.strictEqual(world.sent.length, 1);
+      }),
+    ),
+  );
+
+  it.effect(
+    "drops an action in its undo window when switched off, and acts on its retry once back on",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const line = yield* lineWhere(ceo, briefsReady(1));
+          const input = tap(line, 0, { kind: "option", index: 0 }, "tap-1");
+          assert.strictEqual((yield* ceo.act(input)).outcome, "pending");
+
+          yield* settings.updateSettings({ ceoModeEnabled: false });
+          yield* deliverChanges;
+          yield* TestClock.adjust("10 seconds");
+          assert.deepStrictEqual(world.sent, []);
+          assert.strictEqual((yield* ceo.act(input).pipe(Effect.flip)).reason, "disabled");
+
+          yield* settings.updateSettings({ ceoModeEnabled: true });
+          yield* lineWhere(ceo, briefsReady(1));
+          assert.strictEqual((yield* ceo.act(input)).outcome, "pending");
+          yield* TestClock.adjust("5 seconds");
+          yield* deliverChanges;
+          assert.deepStrictEqual(
+            world.sent.map((sent) => sent.command.type),
+            ["message.dispatch"],
+          );
+        }),
+      ),
   );
 });
