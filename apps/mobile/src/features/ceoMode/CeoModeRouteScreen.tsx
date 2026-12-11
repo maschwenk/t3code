@@ -222,6 +222,7 @@ function CeoModeScreen(props: {
       <CeoModeHeader
         counts={line === null ? null : { toGo: cards?.length ?? 0, working: line.working }}
         fleet={view.data?.fleet ?? null}
+        line={line}
         mode={mode}
         onModeChange={changeMode}
         environment={

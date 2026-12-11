@@ -1,4 +1,4 @@
-import type { CeoFleetStats } from "@t3tools/contracts";
+import type { CeoFleetStats, CeoLine } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 
@@ -17,7 +17,9 @@ const MODE_ICONS: Record<CeoViewMode, AppSymbolName> = {
 export function CeoModeHeader(props: {
   /** Null until the line first arrives. */
   readonly counts: { readonly toGo: number; readonly working: number } | null;
+  /** The latest `fleet` and `line` items from `ceo.subscribe`, null until each first arrives. */
   readonly fleet: CeoFleetStats | null;
+  readonly line: CeoLine | null;
   readonly mode: CeoViewMode;
   readonly onModeChange: (mode: CeoViewMode) => void;
   /** The machine's name, shown when CEO mode is on for more than one; tapping moves to the next. */
@@ -62,16 +64,19 @@ export function CeoModeHeader(props: {
         )}
       </View>
       <CeoModeSwitch mode={props.mode} onModeChange={props.onModeChange} />
-      <CeoMotivatorsSlot fleet={props.fleet} />
+      <CeoMotivatorsSlot fleet={props.fleet} line={props.line} />
     </View>
   );
 }
 
 /**
  * Where the fleet strip and the burn gauge go. The motivators lane fills this slot from
- * `./motivators/`; until then it renders nothing.
+ * `./motivators/` with the same props; until then it renders nothing.
  */
-function CeoMotivatorsSlot(_props: { readonly fleet: CeoFleetStats | null }) {
+function CeoMotivatorsSlot(_props: {
+  readonly fleet: CeoFleetStats | null;
+  readonly line: CeoLine | null;
+}) {
   return null;
 }
 
