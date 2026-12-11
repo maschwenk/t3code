@@ -30,12 +30,14 @@ import {
   type EnvironmentRpcFailure,
   type EnvironmentRpcStreamFailure,
   type EnvironmentRpcStreamValue,
+  type EnvironmentStreamCommandRpcTag,
   type EnvironmentSubscriptionRpcTag,
   type EnvironmentUnaryRpcTag,
   EnvironmentRpcUnavailableError,
   request,
   requestGuarded,
   RpcPermissionGuard,
+  runStreamGuarded,
   subscribe,
 } from "../rpc/client.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -1186,4 +1188,32 @@ export function createEnvironmentRpcCommand<
     requiredScopes: permissions.requiredScopes,
     permissionAtom: permissions.permissionAtom,
   };
+}
+
+/**
+ * Runs a stream RPC on one environment until it ends, with the permission check
+ * `createEnvironmentRpcCommand` makes. Interrupting it ends the stream; it never resubscribes.
+ */
+export function runEnvironmentRpcStream<R, ER, TTag extends EnvironmentStreamCommandRpcTag>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+  registry: AtomRegistry.AtomRegistry,
+  target: {
+    readonly environmentId: EnvironmentIdType;
+    readonly tag: TTag;
+    readonly input: EnvironmentRpcInput<TTag>;
+  },
+  onValue: (value: EnvironmentRpcStreamValue<TTag>) => void,
+) {
+  return runInEnvironment(
+    target.environmentId,
+    runStreamGuarded(target.tag, target.input).pipe(
+      Stream.runForEach((value) => Effect.sync(() => onValue(value))),
+    ),
+  ).pipe(
+    Effect.provideService(RpcPermissionGuard, {
+      authorize: (id, method, payload) =>
+        createCommandPermissions(runtime, method).authorize(registry, id, payload),
+    }),
+    provideAtomRuntime(registry, runtime),
+  );
 }
