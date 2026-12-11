@@ -154,6 +154,7 @@ function CeoModeScreen(props: {
     environmentId: props.environmentId,
     active: mode !== "text",
     muted: mode === "readAloud",
+    soundsMuted,
     title: gt`CEO mode`,
   });
   const voiceView = voice.view;

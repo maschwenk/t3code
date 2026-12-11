@@ -56,10 +56,12 @@ export function useCeoVoice(options: {
   readonly environmentId: EnvironmentId;
   readonly active: boolean;
   readonly muted: boolean;
+  /** CEO mode's sounds are muted on this phone: the working sound stays off, its tap does not. */
+  readonly soundsMuted: boolean;
   /** What the lock screen shows. */
   readonly title: string;
 }): CeoVoice {
-  const { environmentId, active, muted, title } = options;
+  const { environmentId, active, muted, soundsMuted, title } = options;
   const [call, setCall] = useState<CallState>(IDLE);
   const [problem, setProblem] = useState<CeoVoiceProblem | null>(null);
   // Leaving voice forgets the problem, so coming back tries again.
@@ -67,6 +69,8 @@ export function useCeoVoice(options: {
   const running = active && problem === null;
   // Later changes go through mute and unmute, without restarting the call.
   const mutedAtStart = useEffectEvent(() => muted);
+  // Read when the cue turns on, so muting mid-call needs no restart.
+  const cueAllowed = useEffectEvent(() => !soundsMuted);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts and stops the native voice call and its stream with the screen
   useEffect(() => {
@@ -115,7 +119,7 @@ export function useCeoVoice(options: {
         audio: {
           play: (pcm) => audio.enqueue(pcm),
           clear: () => audio.clear(),
-          setWorkingCue: (on) => audio.setWorkingCue(on),
+          setWorkingCue: (on) => audio.setWorkingCue(on && cueAllowed()),
         },
         mode: startMuted ? "read" : "talk",
         source: "mobile",
