@@ -16,7 +16,12 @@ import {
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
-import { EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ThreadId,
+  type ThreadLoadEntry,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
@@ -50,6 +55,21 @@ import { ThreadRowLayoutLanes } from "./ThreadRowLayoutLanes";
 const SAMPLE_ENVIRONMENT_ID = EnvironmentId.make("thread-rows-sample");
 const SAMPLE_NOW = Date.parse("2026-01-02T12:00:00Z");
 const HOUR = 3_600_000;
+const SAMPLE_LOAD_USAGE = {
+  cpuCores: 2.5,
+  memoryBytes: Math.round(9.2 * 1024 ** 3),
+  usdPerHour: 31,
+};
+const SAMPLE_LOAD: ThreadLoadEntry = {
+  threadId: ThreadId.make("thread-rows-sample"),
+  ...SAMPLE_LOAD_USAGE,
+  own: SAMPLE_LOAD_USAGE,
+  tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+  leftRunning: false,
+  reasons: ["memory", "spend"],
+  children: [],
+  topProcesses: [],
+};
 
 /**
  * The built-in sample threads: a working one with every item, a done one, and one with only a
@@ -98,6 +118,7 @@ function useSampleContent() {
       nameLabel: null,
     },
     subagents: 2,
+    load: { entry: SAMPLE_LOAD, emphasisClassName: "text-warning-foreground" },
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 3 * HOUR).toISOString(), SAMPLE_NOW, m),
     metrics,
     tone: {
@@ -117,6 +138,7 @@ function useSampleContent() {
     environmentLabel: null,
     agents: null,
     subagents: 0,
+    load: null,
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 48 * HOUR).toISOString(), SAMPLE_NOW, m),
   };
   const done: ThreadRowItemContent = {
@@ -125,6 +147,7 @@ function useSampleContent() {
     issues: undefined,
     pr: null,
     subagents: 0,
+    load: null,
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 26 * HOUR).toISOString(), SAMPLE_NOW, m),
   };
   const statusOf = (
