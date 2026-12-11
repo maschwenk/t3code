@@ -1,4 +1,5 @@
 import {
+  CEO_QUESTION_UNREAD_REASON,
   type CeoActInput,
   type CeoBriefContent,
   type CeoBriefOption,
@@ -514,6 +515,19 @@ const asking = threadShell("asking", {
   activeRunId: RunId.make("run:asking"),
   latestRunCompletedAt: null,
   pendingRuntimeRequest: { id: ASKED, kind: "user_input", createdAt: minutesAgo(5) },
+});
+
+/** A thread waiting on a request whose question CEO mode can't read. */
+const opaque = threadShell("opaque", {
+  status: "waiting",
+  activityRunStatus: "waiting",
+  activeRunId: RunId.make("run:opaque"),
+  latestRunCompletedAt: null,
+  pendingRuntimeRequest: {
+    id: RuntimeRequestId.make("request:opaque"),
+    kind: "user_input",
+    createdAt: minutesAgo(10),
+  },
 });
 
 const whichDatabase: OrchestrationV2UserInputQuestion = {
@@ -1609,5 +1623,40 @@ describe("CeoMode", () => {
           { fullRead },
         );
       }),
+  );
+
+  it.effect(
+    "tells the apps when it can't read a card's question, and turns down what such a card can't do with the reason they show",
+    () =>
+      withCeoMode(
+        [asking, opaque],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          yield* open(ceo);
+          const line = yield* lineWhere(
+            ceo,
+            (next) => next.cards.length === 2 && next.cards.some((card) => card.question !== null),
+          );
+          assert.deepStrictEqual(
+            line.cards.map((card) => [card.threadId, card.questionUnread]),
+            [
+              ["opaque", true],
+              ["asking", false],
+            ],
+          );
+
+          assert.deepStrictEqual(
+            yield* ceo.act(tap(line, 0, { kind: "settle" }, "settle-opaque")),
+            {
+              outcome: "stale",
+              reason: CEO_QUESTION_UNREAD_REASON,
+            },
+          );
+          assert.deepStrictEqual(yield* ceo.act(tap(line, 0, { kind: "skip" }, "skip-opaque")), {
+            outcome: "done",
+          });
+        }),
+        { asked: new Map([[ASKED, askedView]]) },
+      ),
   );
 });
