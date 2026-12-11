@@ -12,7 +12,8 @@ import { Input } from "../../ui/input";
 import { Kbd } from "../../ui/kbd";
 import type { CeoMicProblem } from "./ceoVoiceMic";
 
-const BUBBLES_SHOWN = 4;
+// The card itself has the full text: a short look back keeps the card and its keys in view.
+const BUBBLES_SHOWN = 3;
 
 /**
  * Voice and read-aloud above the card: where the voice is (connecting, live, asleep, capped),
@@ -180,13 +181,15 @@ function CeoVoiceBubbleRow({ bubble }: { readonly bubble: CeoVoiceBubble }) {
       )}
       data-ceo-voice-bubble={bubble.speaker}
     >
-      <span className="sr-only">{user ? gt`You said:` : gt`Voice said:`} </span>
-      {bubble.text}
-      {bubble.via === "typed" ? (
-        <span className="ms-1 text-xs text-muted-foreground">
-          <T context="a request the user typed rather than spoke">(typed)</T>
-        </span>
-      ) : null}
+      <span className="line-clamp-3">
+        <span className="sr-only">{user ? gt`You said:` : gt`Voice said:`} </span>
+        {bubble.text}
+        {bubble.via === "typed" ? (
+          <span className="ms-1 text-xs text-muted-foreground">
+            <T context="a request the user typed rather than spoke">(typed)</T>
+          </span>
+        ) : null}
+      </span>
     </li>
   );
 }
@@ -207,10 +210,7 @@ function CeoMicProblemText({ problem }: { readonly problem: CeoMicProblem }) {
   }
 }
 
-/**
- * Why the page went back to text: today's cap, no endpoint set up, CEO mode switched off. The
- * server's own note says it with the amount when it has one.
- */
+/** Why the page went back to text: today's cap, no endpoint set up, CEO mode switched off. */
 export function CeoVoiceStoppedNote(props: {
   readonly ended: CeoVoiceView;
   readonly onDismiss: () => void;
@@ -221,9 +221,8 @@ export function CeoVoiceStoppedNote(props: {
   const text = (() => {
     switch (reason) {
       case "capped":
-        return ended.usage === null
-          ? gt`Voice reached today's spending cap, so CEO mode is back to text until tomorrow.`
-          : gt`Voice reached today's ${{ cap: formatUsd(ended.usage.capUsd) }} cap, so CEO mode is back to text until tomorrow.`;
+        // No amount: the cap that stopped it can be newer than the last spend report.
+        return gt`Voice reached today's spending cap, so CEO mode is back to text until tomorrow.`;
       case "not_configured":
         return gt`Voice isn't set up on this machine yet: it needs a realtime voice endpoint and an API key.`;
       case "disabled":

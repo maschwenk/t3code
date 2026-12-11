@@ -321,6 +321,13 @@ function CeoModeSwitch(props: {
           props.onModeChange(picked.value);
         }
       }}
+      // After a mouse click, hand the keys back to the card: a focused switch would take Space,
+      // the mic key. A click from the keyboard (detail 0) keeps focus where it is.
+      onClick={(event) => {
+        if (event.detail > 0 && event.target instanceof HTMLElement) {
+          event.target.closest("button")?.blur();
+        }
+      }}
     >
       {modes.map((mode) => {
         const ready = props.ready.has(mode.value);

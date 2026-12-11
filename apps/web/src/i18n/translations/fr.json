@@ -22696,11 +22696,6 @@
   "77200693c232c6ff": "You said:",
   "af09545a2e3675f5": "Voice said:",
   "6a1199fef2eda098": "Voice reached today's spending cap, so CEO mode is back to text until tomorrow.",
-  "7753bcb92da56de9": [
-    "Voice reached today's ",
-    ["cap"],
-    " cap, so CEO mode is back to text until tomorrow."
-  ],
   "369f6bb91ee308c4": "Voice isn't set up on this machine yet: it needs a realtime voice endpoint and an API key.",
   "a1f32a7a4f425a84": "CEO mode was switched off on this machine.",
   "4ef3004e59a86c1f": "This connection isn't allowed to use voice.",
