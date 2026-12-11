@@ -17,7 +17,11 @@ import {
 import { uuidv4 } from "../../../lib/uuid";
 import { ceoVoiceAudio, type CeoVoiceRoute } from "../../../native/ceoVoiceAudio";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import { type CeoHeadsetCommand, ceoHeadsetAction } from "./ceoVoiceRules";
+import {
+  CEO_VOICE_PAUSED_HANG_UP_MS,
+  type CeoHeadsetCommand,
+  ceoHeadsetAction,
+} from "./ceoVoiceRules";
 
 /** Why voice could not run on this phone, apart from the server's own answer. */
 export type CeoVoiceProblem =
@@ -40,6 +44,8 @@ export interface CeoVoice {
   readonly problem: CeoVoiceProblem | null;
   readonly retry: () => void;
   readonly resume: () => void;
+  /** Wakes a sleeping voice; not while paused, when the phone couldn't hear it. */
+  readonly wake: () => void;
 }
 
 /** The running call's way back into the audio-session queue, and its way to stop for good. */
@@ -76,9 +82,10 @@ const audioProblem = (error: unknown): CeoVoiceProblem => ({
 });
 
 /**
- * CEO mode's voice on one machine while `active`; read-aloud, which never opens the microphone,
- * while `muted`. It survives a locked screen and a dropped connection. Every native start, switch
- * and stop runs in the app's audio-session queue, so no exit or dictation leaves the mic open.
+ * CEO mode's voice on one machine while `active`; read-aloud, which never opens the mic, while
+ * `muted`. It survives a locked screen, a dropped connection, and a call (the stream hangs up
+ * during a long one). Native starts, switches and stops run in the app's audio-session queue, so
+ * no exit or dictation leaves the mic open.
  */
 export function useCeoVoice(options: {
   readonly environmentId: EnvironmentId;
@@ -108,6 +115,7 @@ export function useCeoVoice(options: {
     const action = ceoHeadsetAction(command, {
       asleep: session.getView().phase === "asleep",
       muted,
+      paused: call.paused,
     });
     if (action === "wake") session.wake();
     else if (action === "mute") onMuteChange(true);
@@ -119,11 +127,25 @@ export function useCeoVoice(options: {
     if (!running || audio === null) return;
     let disposed = false;
     let session: CeoVoiceSession | null = null;
+    let unsubscribe: (() => void) | null = null;
     let interrupted = false;
+    // Closed after a long pause, until the audio comes back.
+    let hungUp = false;
+    let hangUpTimer: ReturnType<typeof setTimeout> | null = null;
     const listeners: Array<{ remove(): void }> = [];
     let token: ReturnType<typeof acquireAudioSession> | null = null;
-    const stopEverything = () => {
+    const cancelHangUp = () => {
+      if (hangUpTimer !== null) clearTimeout(hangUpTimer);
+      hangUpTimer = null;
+    };
+    const closeSession = () => {
+      unsubscribe?.();
+      unsubscribe = null;
       session?.close();
+    };
+    const stopEverything = () => {
+      cancelHangUp();
+      closeSession();
       for (const listener of listeners) listener.remove();
       listeners.length = 0;
       if (token !== null) {
@@ -147,6 +169,43 @@ export function useCeoVoice(options: {
         micOpen = open;
       },
     };
+    const openSession = (talking: boolean) => {
+      const created = createCeoVoiceSession({
+        transport: createCeoVoiceTransport({
+          runtime: connectionAtomRuntime,
+          registry: appAtomRegistry,
+          environmentId,
+        }),
+        audio: {
+          play: (pcm) => audio.enqueue(pcm),
+          clear: () => audio.clear(),
+          setWorkingCue: (on) => audio.setWorkingCue(on && cueAllowed()),
+        },
+        mode: talking ? "talk" : "read",
+        source: "mobile",
+        makeSessionId: () => `voice-${uuidv4()}`,
+      });
+      session = created;
+      unsubscribe = created.subscribe(() => {
+        const view = created.getView();
+        // Over for good without a fall back to text: the phone's audio stops too, and Try again shows.
+        if (view.phase === "ended" && !view.textFallback) {
+          fail({ kind: "ended", message: view.failure?.message ?? null });
+        }
+      });
+      return created;
+    };
+    // The server would stay awake and billing for a minute, and wake for every new card, speaking
+    // to a phone that drops the sound.
+    const hangUpLater = () => {
+      if (hangUpTimer !== null || hungUp || session === null) return;
+      hangUpTimer = setTimeout(() => {
+        hangUpTimer = null;
+        if (disposed || !interrupted) return;
+        hungUp = true;
+        closeSession();
+      }, CEO_VOICE_PAUSED_HANG_UP_MS);
+    };
     // Listening before the start, so nothing the engine says while starting is missed.
     listeners.push(
       audio.addListener("onMic", (chunk) => session?.micAudio(chunk)),
@@ -154,11 +213,25 @@ export function useCeoVoice(options: {
       audio.addListener("onRemoteCommand", ({ command }) => {
         if (session !== null) remoteCommand(command, session);
       }),
-      audio.addListener("onInterruption", ({ interrupted: next }) => {
+      audio.addListener("onInterruption", ({ interrupted: next, echoCancellation }) => {
         if (disposed) return;
         interrupted = next;
-        session?.audioInterrupted(next);
-        setCall((current) => ({ ...current, paused: next }));
+        if (next) {
+          session?.audioInterrupted(true);
+          hangUpLater();
+          setCall((current) => ({ ...current, paused: true }));
+          return;
+        }
+        cancelHangUp();
+        if (hungUp) {
+          hungUp = false;
+          // A fresh stream; talk only once the microphone is open again.
+          const created = openSession(micOpen && !mutedNow());
+          setCall((current) => ({ ...current, session: created, paused: false, echoCancellation }));
+          return;
+        }
+        session?.audioInterrupted(false);
+        setCall((current) => ({ ...current, paused: false, echoCancellation }));
       }),
       audio.addListener("onRoute", (route) => {
         if (!disposed) setCall((current) => ({ ...current, route }));
@@ -180,31 +253,11 @@ export function useCeoVoice(options: {
       if (started === null) return fail({ kind: "busy" });
       micOpen = talk;
       // Muted meanwhile: the session starts in read-aloud, and the effect below closes the mic.
-      const talking = talk && !mutedNow();
-      const created = createCeoVoiceSession({
-        transport: createCeoVoiceTransport({
-          runtime: connectionAtomRuntime,
-          registry: appAtomRegistry,
-          environmentId,
-        }),
-        audio: {
-          play: (pcm) => audio.enqueue(pcm),
-          clear: () => audio.clear(),
-          setWorkingCue: (on) => audio.setWorkingCue(on && cueAllowed()),
-        },
-        mode: talking ? "talk" : "read",
-        source: "mobile",
-        makeSessionId: () => `voice-${uuidv4()}`,
-      });
-      session = created;
-      if (interrupted) created.audioInterrupted(true);
-      created.subscribe(() => {
-        const view = created.getView();
-        // Over for good without a fall back to text: the phone's audio stops too, and Try again shows.
-        if (view.phase === "ended" && !view.textFallback) {
-          fail({ kind: "ended", message: view.failure?.message ?? null });
-        }
-      });
+      const created = openSession(talk && !mutedNow());
+      if (interrupted) {
+        created.audioInterrupted(true);
+        hangUpLater();
+      }
       setCall({
         session: created,
         controls,
@@ -223,7 +276,7 @@ export function useCeoVoice(options: {
     };
   }, [running, environmentId, title]);
 
-  const { session, controls } = call;
+  const { session, controls, paused } = call;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens or closes the phone's microphone, and tells the server, when read-aloud turns into talk and back
   useEffect(() => {
     const audio = ceoVoiceAudio;
@@ -243,27 +296,30 @@ export function useCeoVoice(options: {
             if (!cancelled) setCall((current) => ({ ...current, echoCancellation: true }));
           }, failUnlessCancelled);
       }
-    } else if (controls.micOpen()) {
-      session.unmute();
-    } else {
-      const unmute = async () => {
-        if (!(await audio.requestPermission())) {
-          if (!cancelled) controls.fail({ kind: "permission" });
-          return;
-        }
-        if (cancelled) return;
-        controls.setMicOpen(true);
-        const voiceProcessing = await controls.run(() => audio.setCapture(true));
-        if (cancelled || voiceProcessing === null) return;
+    } else if (!paused) {
+      // Paused, Talk waits for the audio: unmuting would wake the server for a phone that can't hear.
+      if (controls.micOpen()) {
         session.unmute();
-        setCall((current) => ({ ...current, echoCancellation: voiceProcessing }));
-      };
-      unmute().catch(failUnlessCancelled);
+      } else {
+        const unmute = async () => {
+          if (!(await audio.requestPermission())) {
+            if (!cancelled) controls.fail({ kind: "permission" });
+            return;
+          }
+          if (cancelled) return;
+          controls.setMicOpen(true);
+          const echoCancellation = await controls.run(() => audio.setCapture(true));
+          if (cancelled || echoCancellation === null) return;
+          session.unmute();
+          setCall((current) => ({ ...current, echoCancellation }));
+        };
+        unmute().catch(failUnlessCancelled);
+      }
     }
     return () => {
       cancelled = true;
     };
-  }, [session, controls, muted]);
+  }, [session, controls, muted, paused]);
 
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.getView ?? noView);
   return {
@@ -271,7 +327,7 @@ export function useCeoVoice(options: {
     view,
     route: call.route,
     echoCancellation: call.echoCancellation,
-    paused: call.paused,
+    paused,
     problem,
     retry: () => setFailed(null),
     resume: () => {
@@ -280,6 +336,9 @@ export function useCeoVoice(options: {
       controls
         .run(() => audio.resume())
         .catch((error: unknown) => controls.fail(audioProblem(error)));
+    },
+    wake: () => {
+      if (!paused) session?.wake();
     },
   };
 }

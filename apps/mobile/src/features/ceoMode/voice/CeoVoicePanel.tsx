@@ -132,7 +132,7 @@ export function CeoVoicePanel(props: {
           }
           onPress={props.onToggleMic}
         />
-        {view?.phase === "asleep" ? (
+        {view?.phase === "asleep" && !paused ? (
           <Button size="compact" tone="secondary" label={gt`Wake`} onPress={props.onWake} />
         ) : null}
       </View>
@@ -146,16 +146,19 @@ function StateDot(props: {
   readonly paused: boolean;
 }) {
   const phase = props.view?.phase ?? "starting";
+  // Paused first: a long pause hangs up the stream, which ends its phase until the audio is back.
   const className =
-    props.problem !== null || phase === "ended" || phase === "capped"
+    props.problem !== null
       ? "bg-danger-foreground"
       : props.paused
         ? "bg-warning-foreground"
-        : phase === "live"
-          ? "bg-primary"
-          : phase === "asleep"
-            ? "bg-foreground-muted"
-            : "bg-warning-foreground";
+        : phase === "ended" || phase === "capped"
+          ? "bg-danger-foreground"
+          : phase === "live"
+            ? "bg-primary"
+            : phase === "asleep"
+              ? "bg-foreground-muted"
+              : "bg-warning-foreground";
   return <View className={cn("size-2 rounded-full", className)} />;
 }
 

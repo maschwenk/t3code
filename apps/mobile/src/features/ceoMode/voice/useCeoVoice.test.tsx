@@ -40,9 +40,10 @@ const native = vi.hoisted(() => {
       log.push(options.deactivate ? "stop" : "stop, session left to its new owner");
       state.running = false;
     },
+    // This phone always has echo cancellation.
     setCapture: async (on: boolean) => {
       log.push(on ? "mic on" : "mic off");
-      return on;
+      return true;
     },
     resume: async () => {
       log.push("resume");
@@ -325,15 +326,91 @@ describe("CEO mode voice's native audio on the card view", () => {
 
   it("shows voice paused while a call holds the audio, until Resume takes it back", async () => {
     await render(<Probe />);
-    act(() => native.emit("onInterruption", { interrupted: true }));
+    act(() => native.emit("onInterruption", { interrupted: true, echoCancellation: true }));
     expect(voice.paused).toBe(true);
     expect(voice.view?.micOn).toBe(false);
 
     act(() => voice.resume());
     await settle();
     expect(native.log.at(-1)).toBe("resume");
-    act(() => native.emit("onInterruption", { interrupted: false }));
+    act(() => native.emit("onInterruption", { interrupted: false, echoCancellation: false }));
     expect(voice.paused).toBe(false);
     expect(voice.view?.micOn).toBe(true);
+    // The rebuilt engine came back without echo cancellation, and the warning shows.
+    expect(voice.echoCancellation).toBe(false);
+    expect(machine.streams).toHaveLength(1);
+  });
+
+  it("holds Talk while a call has the audio, then opens the mic and unmutes once it's back", async () => {
+    await render(<Probe muted />);
+    act(() => machine.streams[0]?.emit(live(true)));
+    act(() => native.emit("onInterruption", { interrupted: true, echoCancellation: true }));
+    await render(<Probe muted={false} />);
+
+    expect(native.log).toEqual(["start read-aloud"]);
+    expect(machine.sent).not.toContainEqual({ type: "unmute" });
+    expect(voice.echoCancellation).toBe(true);
+
+    act(() => native.emit("onInterruption", { interrupted: false, echoCancellation: true }));
+    await settle();
+    expect(native.log).toEqual(["start read-aloud", "permission", "mic on"]);
+    expect(machine.sent).toContainEqual({ type: "unmute" });
+    expect(voice.echoCancellation).toBe(true);
+  });
+
+  it("hangs up the voice stream during a long pause and opens a new one when the audio is back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await render(<Probe />);
+      act(() =>
+        machine.streams[0]?.emit({ type: "state", state: "asleep", muted: false, note: null }),
+      );
+      act(() => native.emit("onInterruption", { interrupted: true, echoCancellation: true }));
+
+      // Siri or a declined call: the stream stays.
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(machine.streams[0]?.closed).toBe(false);
+      // Taps and headset presses don't wake the server for a phone that can't hear it.
+      act(() => voice.wake());
+      act(() => native.emit("onRemoteCommand", { command: "togglePlayPause" }));
+      await settle();
+      expect(machine.sent).not.toContainEqual({ type: "wake" });
+
+      // Still paused: the stream closes, which stops billing and new cards waking the server.
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(machine.streams[0]?.closed).toBe(true);
+      expect(voice.paused).toBe(true);
+      expect(voice.problem).toBeNull();
+      expect(native.state.running).toBe(true);
+
+      act(() => native.emit("onInterruption", { interrupted: false, echoCancellation: true }));
+      await settle();
+      expect(machine.streams).toHaveLength(2);
+      expect(machine.streams[1]?.input.mode).toBe("talk");
+      expect(machine.streams[1]?.closed).toBe(false);
+      expect(voice.paused).toBe(false);
+      expect(voice.session).not.toBeNull();
+      expect(voice.view?.phase).toBe("starting");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the stream through a short pause", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await render(<Probe />);
+      act(() => machine.streams[0]?.emit(live()));
+      act(() => native.emit("onInterruption", { interrupted: true, echoCancellation: true }));
+      act(() => vi.advanceTimersByTime(4_000));
+      act(() => native.emit("onInterruption", { interrupted: false, echoCancellation: true }));
+      act(() => vi.advanceTimersByTime(20_000));
+
+      expect(machine.streams).toHaveLength(1);
+      expect(machine.streams[0]?.closed).toBe(false);
+      expect(voice.view?.micOn).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

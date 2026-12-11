@@ -2,22 +2,32 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ceoActionWakesVoice, ceoHeadsetAction, ceoVoiceOffered } from "./ceoVoiceRules";
 
+const awake = { asleep: false, muted: false, paused: false };
+const asleep = { asleep: true, muted: false, paused: false };
+
 describe("headset presses and lock-screen buttons during CEO mode voice", () => {
   it("wakes a sleeping voice with a press or Play, and leaves it asleep on Pause", () => {
-    expect(ceoHeadsetAction("togglePlayPause", { asleep: true, muted: false })).toBe("wake");
-    expect(ceoHeadsetAction("play", { asleep: true, muted: true })).toBe("wake");
-    expect(ceoHeadsetAction("pause", { asleep: true, muted: false })).toBe("none");
+    expect(ceoHeadsetAction("togglePlayPause", asleep)).toBe("wake");
+    expect(ceoHeadsetAction("play", { ...asleep, muted: true })).toBe("wake");
+    expect(ceoHeadsetAction("pause", asleep)).toBe("none");
   });
 
   it("mutes a talking voice on Pause or a press instead of waking it", () => {
-    expect(ceoHeadsetAction("pause", { asleep: false, muted: false })).toBe("mute");
-    expect(ceoHeadsetAction("togglePlayPause", { asleep: false, muted: false })).toBe("mute");
-    expect(ceoHeadsetAction("play", { asleep: false, muted: false })).toBe("none");
+    expect(ceoHeadsetAction("pause", awake)).toBe("mute");
+    expect(ceoHeadsetAction("togglePlayPause", awake)).toBe("mute");
+    expect(ceoHeadsetAction("play", awake)).toBe("none");
   });
 
   it("never opens the microphone from a headset or the lock screen", () => {
     for (const command of ["togglePlayPause", "play", "pause"] as const) {
-      expect(ceoHeadsetAction(command, { asleep: false, muted: true })).toBe("none");
+      expect(ceoHeadsetAction(command, { ...awake, muted: true })).toBe("none");
+    }
+  });
+
+  it("leaves the voice alone while a call or another app has the audio", () => {
+    for (const command of ["togglePlayPause", "play", "pause"] as const) {
+      expect(ceoHeadsetAction(command, { ...asleep, paused: true })).toBe("none");
+      expect(ceoHeadsetAction(command, { ...awake, paused: true })).toBe("none");
     }
   });
 });
