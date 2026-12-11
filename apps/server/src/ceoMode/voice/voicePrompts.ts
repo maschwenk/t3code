@@ -176,8 +176,9 @@ export function lineEmptyText(tally: VoiceActionTally, working: number): string 
 }
 
 /**
- * The developer message a reconnected session starts with, since a closed session cannot be
- * resumed: what this CEO mode session already did, and the card the user is on.
+ * Quiet context a reconnected session gets as soon as it starts, since a closed session cannot be
+ * resumed: what this CEO mode session already did, and the card the user is on. It holds card
+ * text, so it never goes in as instructions or a developer message.
  */
 export function resumeMessage(input: {
   readonly history: ReadonlyArray<string>;

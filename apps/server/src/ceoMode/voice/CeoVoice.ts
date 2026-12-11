@@ -1,5 +1,6 @@
 import {
   CEO_VOICE_SAMPLE_RATE,
+  type CeoActResult,
   type CeoCard,
   type CeoCardAction,
   type CeoLine,
@@ -14,12 +15,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import type * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -34,14 +36,23 @@ import * as CeoMode from "../CeoMode.ts";
 import * as CeoVoiceClaude from "./CeoVoiceClaude.ts";
 import * as CeoVoiceStore from "./CeoVoiceStore.ts";
 import { type LiveEnd, type LiveLink, LiveVoiceTransport } from "./LiveVoiceLink.ts";
+import type { VoiceAct } from "./voiceActions.ts";
 import {
   backendUserContent,
+  inert,
   type ThreadMessageText,
   threadMessagesText,
   type VoiceRequest,
   type VoiceTurnText,
 } from "./voiceBackendPrompt.ts";
-import { capReached, openSessionSeconds, roundUsd, voiceCostUsd } from "./voiceCost.ts";
+import {
+  capReached,
+  capSeconds,
+  openSessionSeconds,
+  roundUsd,
+  voiceCostUsd,
+  type VoiceSpend,
+} from "./voiceCost.ts";
 import {
   CEO_VOICE_INSTRUCTIONS,
   cardReadContent,
@@ -55,6 +66,7 @@ import {
   type VoiceActionTally,
 } from "./voicePrompts.ts";
 import {
+  answerFinished,
   CEO_VOICE_MODEL,
   decodeClientPcm,
   decodeOutputPcm,
@@ -73,7 +85,7 @@ import {
   pcmLevel,
   QUIET,
 } from "./voiceProtocol.ts";
-import { runVoiceTurn, type VoiceTurnResult } from "./voiceTurn.ts";
+import { runVoiceTurn, SOMETHING_WENT_WRONG, type VoiceTurnResult } from "./voiceTurn.ts";
 
 /** Hang up after this long with no talking, nothing playing and nothing in flight. */
 const IDLE_HANG_UP_MS = 60_000;
@@ -103,6 +115,12 @@ const READ_MORE_MESSAGES = 40;
 const READ_MORE_LENGTH = 16_000;
 /** Batches `ceo.voice.send` may run ahead of a missing one before it is skipped. */
 const MAX_EARLY_BATCHES = 64;
+/** How long later batches wait for a missing one; a client in read-aloud sends few. */
+const EARLY_WAIT_MS = 1_000;
+/** Events waiting for a client that stopped reading; past this, its assistant audio is dropped. */
+const MAX_OUTBOX = 2_000;
+/** Client events waiting to be handled; past this, mic audio is dropped. */
+const MAX_INBOX = 2_000;
 const ACK_DELAY_MS = 800;
 /**
  * The hand-off can come before the user's last words are transcribed, mostly after a barge-in.
@@ -110,41 +128,94 @@ const ACK_DELAY_MS = 800;
  */
 const TRANSCRIPT_SETTLE_MS = 300;
 const TRANSCRIPT_SETTLE_MAX_MS = 800;
+/** The cap instead while nothing of the user's latest words is transcribed yet. */
+const TRANSCRIPT_WAIT_MAX_MS = 1_500;
+/**
+ * A spoken request the user talked over never acts as it was decided: a newer hand-off replaces
+ * it, or, when none comes this long after they stop, Claude decides it again with their words.
+ */
+const INTERRUPT_WAIT_MS = 2_000;
 /**
  * D17: the voice's own words between a hand-off and Claude's result never reach the user (it
- * said "Merged." inside the undo window), and the result is read word for word when the voice has
- * not started saying it `RESULT_READ_WAIT_MS` after it went in. False relays the voice as it talks.
+ * said "Merged." inside the undo window). False relays the voice as it talks and gives it the
+ * result to paraphrase.
  */
 const HOLD_VOICE_UNTIL_RESULT = true;
+/**
+ * True reads Claude's result word for word at once; false gives it to the voice with its hand-off
+ * and reads it `RESULT_READ_WAIT_MS` later if unsaid. At once was 1.3 s faster in testing but let
+ * the end of the voice's own guess through in 3 of 8 requests, once a wrong "Merged.".
+ */
+const READ_RESULT_AT_ONCE = false;
 const RESULT_READ_WAIT_MS = 1_000;
 /** While the voice talks without saying the result, how long to wait before reading it anyway. */
 const RESULT_READ_MAX_WAIT_MS = 3_000;
+/** Once the voice said the result and paused this long, what it adds is dropped. */
+const ANSWER_PAUSE_MS = 1_000;
+/** A result the voice has not started saying by then is left to the next card read. */
+const ANSWER_WAIT_MS = 10_000;
+
+const REPLACED: CeoActResult = { outcome: "stale", reason: "A newer request replaced it." };
+const CARD_MOVED: CeoActResult = {
+  outcome: "stale",
+  reason: "that card moved on while I was working on it.",
+};
 
 type Phase = "connecting" | "live" | "asleep" | "capped" | "ended";
+
+/** One live session's billed time, counted against the cap from opening until it is recorded. */
+interface LinkUsage {
+  readonly startedAtMs: number;
+  reportedSeconds: number;
+  endedSeconds: number | null;
+}
+
+/** One request on its way through Claude. */
+interface Turn {
+  readonly card: CeoCard;
+  readonly delegationId: string | null;
+  readonly via: "voice" | "typed";
+  readonly startedAt: number;
+  /** The user started talking after the hand-off: it waits to be replaced or decided again. */
+  interrupted: boolean;
+  /** Replaced or decided again: it never acts, and its result is not said. */
+  cancelled: boolean;
+  /** `ceo.act` was called: it finishes, and Undo covers a change of mind. */
+  acting: boolean;
+  fiber: Fiber.Fiber<VoiceTurnResult> | null;
+}
 
 type Input =
   | { readonly kind: "client"; readonly event: CeoVoiceClientEvent }
   | { readonly kind: "live"; readonly generation: number; readonly event: LiveServerEvent }
-  | { readonly kind: "opened"; readonly generation: number; readonly link: LiveLink }
+  | {
+      readonly kind: "opened";
+      readonly generation: number;
+      readonly link: LiveLink;
+      readonly usage: LinkUsage;
+    }
   | { readonly kind: "openFailed"; readonly generation: number; readonly error: CeoVoiceError }
   | { readonly kind: "ended"; readonly generation: number; readonly end: LiveEnd }
   | { readonly kind: "line"; readonly line: CeoLine }
   | { readonly kind: "ceoOff"; readonly error: CeoModeError }
   | {
-      readonly kind: "turnDone";
-      readonly delegationId: string | null;
-      readonly card: CeoCard;
-      readonly result: VoiceTurnResult;
+      readonly kind: "turnEnded";
+      readonly turn: Turn;
+      readonly result: VoiceTurnResult | "cancelled" | "failed";
     }
   | { readonly kind: "tick" };
 
+interface EarlyBatch {
+  readonly events: ReadonlyArray<CeoVoiceClientEvent>;
+  readonly at: number;
+}
+
 interface SessionHandle {
   readonly inbox: Queue.Queue<Input>;
-  /** Seconds its open live session has used; 0 when none is open. */
-  readonly openSeconds: (nowMs: number) => number;
+  /** Ends the session now: its stream, its fibers and its live session. */
   readonly stop: Effect.Effect<void>;
   expectedSeq: number;
-  readonly early: Map<number, ReadonlyArray<CeoVoiceClientEvent>>;
+  readonly early: Map<number, EarlyBatch>;
 }
 
 /** CEO mode's voice: one realtime voice session per client, relayed over the WebSocket. */
@@ -176,6 +247,25 @@ function countAction(tally: VoiceActionTally, kind: CeoCardAction["kind"]): Voic
   }
 }
 
+/** The batches now in `seq` order; a missing one is skipped once later ones waited too long. */
+function drainEarly(handle: SessionHandle, nowMs: number): Array<CeoVoiceClientEvent> {
+  const ready: Array<CeoVoiceClientEvent> = [];
+  for (;;) {
+    const batch = handle.early.get(handle.expectedSeq);
+    if (batch !== undefined) {
+      handle.early.delete(handle.expectedSeq);
+      handle.expectedSeq += 1;
+      ready.push(...batch.events);
+      continue;
+    }
+    if (handle.early.size === 0) return ready;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const waiting of handle.early.values()) oldest = Math.min(oldest, waiting.at);
+    if (handle.early.size <= MAX_EARLY_BATCHES && nowMs - oldest < EARLY_WAIT_MS) return ready;
+    handle.expectedSeq = Math.min(...handle.early.keys());
+  }
+}
+
 const make = Effect.gen(function* () {
   const ceoMode = yield* CeoMode.CeoMode;
   const store = yield* CeoVoiceStore.CeoVoiceStore;
@@ -187,6 +277,11 @@ const make = Effect.gen(function* () {
   // Usage is recorded here, outside any one client's lifetime, so a disconnect cannot lose it.
   const serviceScope = yield* Effect.scope;
   const sessions = new Map<string, SessionHandle>();
+  let sessionCount = 0;
+  /** Every live session on this server, from opening until its seconds are recorded. */
+  const usages = new Set<LinkUsage>();
+  /** Seconds recorded for `day`, read from the store when the day changes. */
+  let ledger: { readonly day: string; closedSeconds: number } | null = null;
 
   const localNow = DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
   const today = localNow.pipe(Effect.map(DateTime.formatIsoDate));
@@ -198,10 +293,30 @@ const make = Effect.gen(function* () {
   );
   const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
-  const openSecondsOfOthers = (self: string, nowMs: number) => {
-    let total = 0;
-    for (const [id, handle] of sessions) if (id !== self) total += handle.openSeconds(nowMs);
-    return total;
+  const usageSeconds = (usage: LinkUsage, nowMs: number) =>
+    usage.endedSeconds ??
+    openSessionSeconds({
+      startedAtMs: usage.startedAtMs,
+      nowMs,
+      reportedSeconds: usage.reportedSeconds,
+    });
+
+  /** Today's spend across every session on this server, recorded and open: what the cap checks. */
+  const spend = Effect.fn("CeoVoice.spend")(function* (nowMs: number, capUsd: number) {
+    const day = yield* today;
+    if (ledger === null || ledger.day !== day) {
+      ledger = { day, closedSeconds: (yield* store.day(day)).seconds };
+    }
+    let openSeconds = 0;
+    for (const usage of usages) openSeconds += usageSeconds(usage, nowMs);
+    return { closedSeconds: ledger.closedSeconds, openSeconds, capUsd } satisfies VoiceSpend;
+  });
+
+  /** A closed session's seconds move from open to recorded in one step: counted once, never lost. */
+  const recordClosed = (usage: LinkUsage, day: string, seconds: number) => {
+    usages.delete(usage);
+    if (ledger !== null && ledger.day === day) ledger.closedSeconds += seconds;
+    else ledger = null;
   };
 
   /** The key a setting holds or names; empty when it cannot be read. */
@@ -245,14 +360,16 @@ const make = Effect.gen(function* () {
           brief === null || brief.unverified.length === 0
             ? ""
             : `Not checked: ${brief.unverified.join("; ")}`;
-        return [
-          `Looking for: ${what}`,
-          looseEnds,
-          unverified,
-          `Messages:\n${threadMessagesText(messages, READ_MORE_LENGTH)}`,
-        ]
-          .filter((part) => part !== "")
-          .join("\n\n");
+        return inert(
+          [
+            `Looking for: ${what}`,
+            looseEnds,
+            unverified,
+            `Messages:\n${threadMessagesText(messages, READ_MORE_LENGTH)}`,
+          ]
+            .filter((part) => part !== "")
+            .join("\n\n"),
+        );
       }),
     );
 
@@ -260,11 +377,8 @@ const make = Effect.gen(function* () {
     readonly id: string;
     readonly muted: boolean;
     readonly source: "web" | "mobile";
-    readonly url: string;
     readonly voice: string;
     readonly capUsd: number;
-    readonly day: string;
-    readonly todayClosed: number;
   }) {
     const inbox = yield* Queue.unbounded<Input>();
     const outbox = yield* Queue.unbounded<
@@ -274,48 +388,56 @@ const make = Effect.gen(function* () {
     const scope = yield* Scope.make();
     const turnLock = yield* Semaphore.make(1);
     const startedAt = yield* Clock.currentTimeMillis;
+    // Unique on this server: a client reconnecting with the same id must never reuse an action id.
+    const actionPrefix = `voice-${++sessionCount}-${startedAt}`;
 
     let phase: Phase = "connecting";
     let closing = false;
+    let shutDown = false;
     let muted = init.muted;
     let note: string | null = null;
     let generation = 0;
     let everOpened = false;
     let openFailures = 0;
     let link: LiveLink | null = null;
+    let linkUsage: LinkUsage | null = null;
     /** Every link opened and not yet ended, so a shutdown can close one that is still opening. */
     const openLinks = new Set<LiveLink>();
-    let linkStartedAt = 0;
-    let linkReported = 0;
     let sessionClosedSeconds = 0;
-    let day = init.day;
-    let todayClosed = init.todayClosed;
     let capUsd = init.capUsd;
     let voice = init.voice;
-    let url = init.url;
     let endAfterClose = false;
     let eventCount = 0;
     let actionCount = 0;
     let speech = QUIET;
+    let lastSpeechStartAt = 0;
+    let lastSpeechEndAt = 0;
     let buffered: Array<{ readonly pcm: string; readonly ms: number }> = [];
     let keepEverything = false;
     let output = OUTPUT_IDLE;
+    /** The output is held after the voice said a result, not for a hand-off. */
+    let answerHeld = false;
     let holdUntil = 0;
-    /** Claude's result, until the voice is heard saying it or it is read word for word. */
-    let resultRead: {
+    /** Claude's latest result, until the voice is heard saying it and pauses. */
+    let answer: {
       readonly text: string;
       readonly since: number;
-      readonly heard: string;
+      heard: string;
+      said: boolean;
+      /** Sent as a word-for-word read. */
+      read: boolean;
     } | null = null;
-    /** A result sent word for word and not heard yet; it goes first in the next card read. */
-    let unsaid: { readonly text: string; readonly heard: string } | null = null;
+    /** Background for a reconnected session, sent as soon as it starts. */
+    let resumeNote: string | null = null;
     let lastActivity = startedAt;
     let lastUserTranscriptAt = 0;
     let lastUsageEmit = 0;
     let lastSettingsRead = startedAt;
-    let turnsInFlight = 0;
-    const waitingCommentary: Array<string> = [];
-    const turns: Array<{
+    const activeTurns = new Set<Turn>();
+    /** When this session last acted on each thread, so an older request on it does not act too. */
+    const actedOn = new Map<ThreadId, number>();
+    const waitingResults: Array<string> = [];
+    const transcript: Array<{
       speaker: VoiceTurnText["speaker"];
       via: VoiceTurnText["via"];
       text: string;
@@ -331,87 +453,132 @@ const make = Effect.gen(function* () {
     const messages = new Map<string, ReadonlyArray<ThreadMessageText>>();
 
     const nextId = (prefix: string) => `${prefix}_${++eventCount}`;
-    const emit = (event: CeoVoiceServerEvent) => Queue.offer(outbox, event).pipe(Effect.asVoid);
+    const emit = (event: CeoVoiceServerEvent) =>
+      Effect.suspend(() =>
+        // A client that stopped reading would hold every chunk; it can miss audio, not events.
+        event.type === "audio" && Queue.sizeUnsafe(outbox) >= MAX_OUTBOX
+          ? Effect.void
+          : Queue.offer(outbox, event).pipe(Effect.asVoid),
+      );
     const emitState = Effect.suspend(() =>
       phase === "ended" ? Effect.void : emit({ type: "state", state: phase, muted, note }),
     );
-    const openSeconds = (nowMs: number) =>
-      link === null
-        ? 0
-        : openSessionSeconds({ startedAtMs: linkStartedAt, nowMs, reportedSeconds: linkReported });
-    const emitUsage = (nowMs: number) => {
+    const linkSeconds = (nowMs: number) =>
+      link === null || linkUsage === null ? 0 : usageSeconds(linkUsage, nowMs);
+    const emitUsage = Effect.fn("CeoVoice.emitUsage")(function* (nowMs: number) {
       lastUsageEmit = nowMs;
-      const todaySeconds = todayClosed + openSeconds(nowMs) + openSecondsOfOthers(init.id, nowMs);
-      return emit({
+      const spent = yield* spend(nowMs, capUsd);
+      const total = spent.closedSeconds + spent.openSeconds;
+      // An unreadable day counts as spent; the client gets the cap, not a number JSON drops.
+      const shown = Number.isFinite(total) ? total : capSeconds(capUsd);
+      yield* emit({
         type: "usage",
-        sessionSeconds: round1(sessionClosedSeconds + openSeconds(nowMs)),
-        todaySeconds: round1(todaySeconds),
-        todayUsd: roundUsd(voiceCostUsd(todaySeconds)),
+        sessionSeconds: round1(sessionClosedSeconds + linkSeconds(nowMs)),
+        todaySeconds: round1(shown),
+        todayUsd: roundUsd(voiceCostUsd(shown)),
         capUsd,
       });
-    };
+    });
     const sendLive = (event: Readonly<Record<string, unknown>>) =>
       link === null ? Effect.void : link.send(event);
 
     const addTranscript = (speaker: "user" | "assistant", via: "voice" | "typed", text: string) => {
       const key = `${speaker}:${via}`;
-      const last = turns.at(-1);
+      const last = transcript.at(-1);
       if (key !== lastTurnKey || last === undefined) {
         turnNumber += 1;
         lastTurnKey = key;
-        turns.push({ speaker, via, text });
-        if (turns.length > TRANSCRIPT_TURNS) turns.shift();
+        transcript.push({ speaker, via, text });
+        if (transcript.length > TRANSCRIPT_TURNS) transcript.shift();
       } else {
         last.text += text;
       }
       return emit({ type: "transcript", turn: turnNumber, speaker, via, text });
     };
 
-    /** Says a backend result; held until the voice is live again when it is not. */
-    const say = (content: string, delegationId: string | null, nowMs: number) => {
+    /** Marks a new card in what Claude reads, so words about the last card never act on this one. */
+    const markCard = (card: CeoCard) => {
+      transcript.push({ speaker: "card", via: "voice", text: card.title });
+      if (transcript.length > TRANSCRIPT_TURNS) transcript.shift();
+      lastTurnKey = "card";
+    };
+
+    const release = (nowMs: number) => {
+      output = outputRelease(output, nowMs);
+      answerHeld = false;
+    };
+
+    /** Sends Claude's result the way cards go in: quiet context asking for a word-for-word read. */
+    const readAnswer = Effect.fn("CeoVoice.readAnswer")(function* (nowMs: number) {
+      if (answer === null) return;
+      answer.read = true;
+      holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
+      yield* Effect.logInfo("CEO mode voice read the result word for word", {
+        waitedMs: nowMs - answer.since,
+      });
+      yield* sendLive({
+        type: "session.thinking.append",
+        event_id: nextId("result"),
+        delegation_id: null,
+        content: resultReadContent(answer.text),
+      });
+    });
+
+    /** Says a backend result; kept until the voice is live again. */
+    const say = Effect.fn("CeoVoice.say")(function* (
+      content: string,
+      delegationId: string | null,
+      nowMs: number,
+    ) {
       if (link === null) {
-        waitingCommentary.push(content);
-        return Effect.void;
+        waitingResults.push(content);
+        return;
       }
       holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
       if (HOLD_VOICE_UNTIL_RESULT) {
-        output = outputRelease(output, nowMs);
-        resultRead = { text: content, since: nowMs, heard: "" };
+        release(nowMs);
+        answer = { text: content, since: nowMs, heard: "", said: false, read: false };
+        if (READ_RESULT_AT_ONCE) return yield* readAnswer(nowMs);
       }
-      return sendLive({
+      yield* sendLive({
         type: "session.commentary.append",
         event_id: nextId("commentary"),
         delegation_id: delegationId,
         content,
       });
-    };
+    });
 
     const bargeIn = (nowMs: number) => {
       output = outputBargeIn(output, nowMs);
-      resultRead = null;
-      unsaid = null;
+      answer = null;
       return emit({ type: "audio.drop" });
     };
 
     const quiet = (nowMs: number) =>
-      turnsInFlight === 0 &&
-      resultRead === null &&
+      activeTurns.size === 0 &&
+      // A result still waiting for its word-for-word read goes before any card.
+      (answer === null || answer.said || answer.read) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
 
-    /** Records a closed link's billed seconds; runs once per link, whatever ended it. */
-    const watch = Effect.fn("CeoVoice.watch")(function* (opened: LiveLink, gen: number) {
-      const openedAt = yield* Clock.currentTimeMillis;
+    /** Closes and records a link once it ended, however it ended: by a close, the endpoint or a drop. */
+    const watch = Effect.fn("CeoVoice.watch")(function* (
+      opened: LiveLink,
+      gen: number,
+      usage: LinkUsage,
+    ) {
       yield* Effect.gen(function* () {
         const end = yield* opened.ended;
+        yield* opened.close;
         openLinks.delete(opened);
         const endedAt = yield* Clock.currentTimeMillis;
-        const seconds = end.seconds ?? Math.max(0, endedAt - openedAt) / 1_000;
+        const seconds = end.seconds ?? Math.max(0, endedAt - usage.startedAtMs) / 1_000;
+        usage.endedSeconds = seconds;
         const closedDay = yield* today;
         yield* store.addSession(closedDay, seconds, iso(endedAt));
+        recordClosed(usage, closedDay, seconds);
         sessionClosedSeconds += seconds;
-        todayClosed = (yield* store.day(day)).seconds;
         yield* Effect.logInfo("CEO mode voice session closed", {
           liveSessionId: opened.sessionId,
           seconds,
@@ -421,24 +588,15 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.forkIn(serviceScope));
     });
 
-    const resumeItems = (cardIsNew: boolean) => {
-      const lastUser = turns.findLast((turn) => turn.speaker === "user")?.text.trim();
-      const lastAssistant = turns.findLast((turn) => turn.speaker === "assistant")?.text.trim();
+    /** The last exchange, so a new session can follow on; typed text never reaches the voice. */
+    const resumeItems = () => {
+      const lastUser = transcript
+        .findLast((turn) => turn.speaker === "user" && turn.via === "voice")
+        ?.text.trim();
+      const lastAssistant = transcript
+        .findLast((turn) => turn.speaker === "assistant")
+        ?.text.trim();
       return [
-        {
-          type: "message",
-          role: "developer",
-          content: [
-            {
-              type: "input_text",
-              text: resumeMessage({
-                history: history.slice(-HISTORY_LINES),
-                card: presented?.spoken ?? null,
-                cardIsNew,
-              }),
-            },
-          ],
-        },
         ...(lastUser
           ? [{ type: "message", role: "user", content: [{ type: "input_text", text: lastUser }] }]
           : []),
@@ -454,18 +612,74 @@ const make = Effect.gen(function* () {
       ];
     };
 
+    const hangUp = Effect.fn("CeoVoice.hangUp")(function* (
+      nowMs: number,
+      nextPhase: "asleep" | "capped",
+    ) {
+      phase = nextPhase;
+      speech = QUIET;
+      buffered = [];
+      keepEverything = false;
+      output = OUTPUT_IDLE;
+      answerHeld = false;
+      answer = null;
+      yield* emitState;
+      // Before the link is dropped: its seconds count only once the close records them.
+      yield* emitUsage(nowMs);
+      const closingLink = link;
+      link = null;
+      if (closingLink !== null) yield* closingLink.close.pipe(Effect.forkIn(scope));
+    });
+
+    /** Stops requests that have not acted; one that has acted finishes, and Undo covers it. */
+    const cancelTurns = (which: (turn: Turn) => boolean) =>
+      Effect.forEach(
+        [...activeTurns],
+        (turn) => {
+          if (turn.acting || turn.cancelled || !which(turn)) return Effect.void;
+          turn.cancelled = true;
+          return turn.fiber === null
+            ? Effect.void
+            : Fiber.interrupt(turn.fiber).pipe(Effect.forkIn(scope), Effect.asVoid);
+        },
+        { discard: true },
+      );
+
+    const stopForCap = Effect.fn("CeoVoice.stopForCap")(function* (nowMs: number) {
+      note = `Voice stopped for today: it reached the $${capUsd} daily cap. Text mode until tomorrow.`;
+      yield* cancelTurns(() => true);
+      const hadLink = link !== null;
+      endAfterClose = true;
+      yield* hangUp(nowMs, "capped");
+      if (!hadLink) {
+        phase = "ended";
+        yield* Queue.end(outbox);
+      }
+    });
+
     const openLink = Effect.fn("CeoVoice.openLink")(function* (resume: boolean) {
       generation += 1;
       const gen = generation;
+      const nowMs = yield* Clock.currentTimeMillis;
+      // Other sessions spend from the same day; a session waking up checks before it bills.
+      if (capReached(yield* spend(nowMs, capUsd))) return yield* stopForCap(nowMs);
       phase = "connecting";
       yield* emitState;
       const settings = yield* serverSettings.getSettings.pipe(Effect.option);
-      if (Option.isSome(settings)) {
-        voice = settings.value.ceoVoice.voice;
-        url = liveSessionsUrl(settings.value.ceoVoice.endpointUrl) ?? url;
-      }
+      // A cleared or broken endpoint stops here: never the old address with a key meant for a new one.
+      const url = Option.isSome(settings)
+        ? liveSessionsUrl(settings.value.ceoVoice.endpointUrl)
+        : null;
+      if (Option.isSome(settings)) voice = settings.value.ceoVoice.voice;
       const apiKey = Option.isSome(settings) ? yield* readKey(settings.value.ceoVoice.apiKey) : "";
-      const input = resume ? resumeItems(pendingRead?.kind === "new") : [];
+      const input = resume ? resumeItems() : [];
+      resumeNote = resume
+        ? resumeMessage({
+            history: history.slice(-HISTORY_LINES),
+            card: presented?.spoken ?? null,
+            cardIsNew: pendingRead?.kind === "new",
+          })
+        : null;
       const session = {
         model: CEO_VOICE_MODEL,
         instructions: CEO_VOICE_INSTRUCTIONS,
@@ -477,8 +691,10 @@ const make = Effect.gen(function* () {
         delegation: { type: "client", acknowledgement_delay_ms: ACK_DELAY_MS },
         ...(input.length > 0 ? { input } : {}),
       };
+      const usage: LinkUsage = { startedAtMs: nowMs, reportedSeconds: 0, endedSeconds: null };
+      usages.add(usage);
       yield* Effect.uninterruptibleMask((restore) =>
-        (apiKey === ""
+        (url === null || apiKey === ""
           ? Effect.fail(new CeoVoiceError({ reason: "not_configured" }))
           : restore(
               transport.open({
@@ -491,14 +707,22 @@ const make = Effect.gen(function* () {
             )
         ).pipe(
           Effect.tap((opened) =>
-            Effect.sync(() => openLinks.add(opened)).pipe(Effect.andThen(watch(opened, gen))),
+            Effect.sync(() => openLinks.add(opened)).pipe(
+              Effect.andThen(watch(opened, gen, usage)),
+            ),
           ),
           Effect.matchEffect({
             onFailure: (error) =>
-              Queue.offer(inbox, { kind: "openFailed", generation: gen, error }),
+              Effect.sync(() => usages.delete(usage)).pipe(
+                Effect.andThen(Queue.offer(inbox, { kind: "openFailed", generation: gen, error })),
+              ),
             onSuccess: (opened) =>
-              Queue.offer(inbox, { kind: "opened", generation: gen, link: opened }),
+              Queue.offer(inbox, { kind: "opened", generation: gen, link: opened, usage }),
           }),
+          // Interrupted while opening: nothing was opened, so nothing is billed.
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit) ? Effect.void : Effect.sync(() => usages.delete(usage)),
+          ),
         ),
       ).pipe(Effect.forkIn(scope));
     });
@@ -507,36 +731,6 @@ const make = Effect.gen(function* () {
       if (phase !== "asleep" || closing) return;
       yield* Effect.logDebug("CEO mode voice reconnecting", { why });
       yield* openLink(true);
-    });
-
-    const hangUp = Effect.fn("CeoVoice.hangUp")(function* (
-      nowMs: number,
-      nextPhase: "asleep" | "capped",
-    ) {
-      phase = nextPhase;
-      speech = QUIET;
-      buffered = [];
-      keepEverything = false;
-      output = OUTPUT_IDLE;
-      resultRead = null;
-      unsaid = null;
-      yield* emitState;
-      // Before the link is dropped: its seconds count only once the close records them.
-      yield* emitUsage(nowMs);
-      const closingLink = link;
-      link = null;
-      if (closingLink !== null) yield* closingLink.close.pipe(Effect.forkIn(scope));
-    });
-
-    const stopForCap = Effect.fn("CeoVoice.stopForCap")(function* (nowMs: number) {
-      note = `Voice stopped for today: it reached the $${capUsd} daily cap. Text mode until tomorrow.`;
-      const hadLink = link !== null;
-      endAfterClose = true;
-      yield* hangUp(nowMs, "capped");
-      if (!hadLink) {
-        phase = "ended";
-        yield* Queue.end(outbox);
-      }
     });
 
     const messagesFor = (card: CeoCard) => {
@@ -553,78 +747,140 @@ const make = Effect.gen(function* () {
       );
     };
 
+    /** Waits for the user's latest words to be transcribed, so Claude never gets an older request. */
+    const settleTranscript = Effect.gen(function* () {
+      const handedOffAt = yield* Clock.currentTimeMillis;
+      for (;;) {
+        const at = yield* Clock.currentTimeMillis;
+        const heardLatest = lastUserTranscriptAt >= lastSpeechStartAt;
+        if (heardLatest && at - lastUserTranscriptAt >= TRANSCRIPT_SETTLE_MS) return;
+        const cap = heardLatest ? TRANSCRIPT_SETTLE_MAX_MS : TRANSCRIPT_WAIT_MAX_MS;
+        if (at - handedOffAt >= cap) return;
+        yield* Effect.sleep("50 millis");
+      }
+    });
+
+    /** The voice left the request's card since it began, or something acted on that card. */
+    const cardMovedOn = (turn: Turn) => {
+      const current = presented?.card;
+      if (
+        current === undefined ||
+        current.threadId !== turn.card.threadId ||
+        current.briefKey !== turn.card.briefKey ||
+        (current.skipped && !turn.card.skipped)
+      ) {
+        return true;
+      }
+      return (actedOn.get(turn.card.threadId) ?? -1) >= turn.startedAt;
+    };
+
+    /** Acts once, only for a request that still stands, on the card it was about. */
+    const actFor = Effect.fn("CeoVoice.actFor")(function* (turn: Turn, act: VoiceAct) {
+      // Talked over: it waits here until a newer request replaces it or it is decided again.
+      while (turn.interrupted && !turn.cancelled) yield* Effect.sleep("50 millis");
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (turn.cancelled) return REPLACED;
+          if (cardMovedOn(turn)) return CARD_MOVED;
+          turn.acting = true;
+          const result = yield* ceoMode.act({
+            threadId: turn.card.threadId,
+            briefKey: turn.card.briefKey,
+            action: act.action,
+            via: turn.via,
+            source: init.source,
+            clientActionId: `${actionPrefix}:${++actionCount}`,
+          });
+          if (result.outcome !== "stale") {
+            actedOn.set(turn.card.threadId, yield* Clock.currentTimeMillis);
+          }
+          return result;
+        }),
+      );
+    });
+
+    const runTurn = Effect.fn("CeoVoice.runTurn")(function* (turn: Turn, request: VoiceRequest) {
+      if (request.kind === "voice") yield* settleTranscript;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const { card } = turn;
+      const userContent = backendUserContent({
+        now: yield* nowText,
+        history: history.slice(-HISTORY_LINES),
+        card,
+        messages: yield* messagesFor(card),
+        turns: [...transcript],
+        request,
+      });
+      const result = yield* runVoiceTurn(
+        {
+          ask: claude.ask,
+          readMore: (what) => readMore(card, what),
+          act: (act) => actFor(turn, act),
+        },
+        { card, userContent, nowMs },
+      );
+      const acted = result.acted;
+      // Recorded before the next request starts, so it never repeats this one.
+      if (acted !== null && acted.result.outcome !== "stale") {
+        const summary =
+          acted.result.outcome === "pending" ? acted.result.summary : acted.act.readback;
+        history.push(`On "${card.title}": ${summary}`);
+        tally = countAction(tally, acted.act.action.kind);
+      }
+      yield* Effect.logInfo("CEO mode voice turn", {
+        via: turn.via,
+        claudeMs: result.calls.map((call) => call.ms),
+        route: result.calls.map((call) => call.route),
+        acted: acted?.act.action.kind ?? null,
+        outcome: acted?.result.outcome ?? null,
+        failure: result.failure,
+      });
+      return result;
+    });
+
     const startTurn = Effect.fn("CeoVoice.startTurn")(function* (
       request: VoiceRequest,
       delegationId: string | null,
+      nowMs: number,
+      card: CeoCard | undefined = presented?.card,
     ) {
-      const card = presented?.card;
       if (card === undefined) {
-        const nowMs = yield* Clock.currentTimeMillis;
         return yield* say("There is no card right now; nothing changed.", delegationId, nowMs);
       }
-      turnsInFlight += 1;
-      const via = request.kind === "typed" ? "typed" : "voice";
-      yield* turnLock
-        .withPermits(1)(
-          Effect.gen(function* () {
-            if (request.kind === "voice") {
-              const handedOffAt = yield* Clock.currentTimeMillis;
-              for (;;) {
-                const at = yield* Clock.currentTimeMillis;
-                if (at - lastUserTranscriptAt >= TRANSCRIPT_SETTLE_MS) break;
-                if (at - handedOffAt >= TRANSCRIPT_SETTLE_MAX_MS) break;
-                yield* Effect.sleep("50 millis");
-              }
-            }
-            const nowMs = yield* Clock.currentTimeMillis;
-            const userContent = backendUserContent({
-              now: yield* nowText,
-              history: history.slice(-HISTORY_LINES),
-              card,
-              messages: yield* messagesFor(card),
-              turns: [...turns],
-              request,
-            });
-            const result = yield* runVoiceTurn(
-              {
-                ask: claude.ask,
-                readMore: (what) => readMore(card, what),
-                act: (act) =>
-                  ceoMode.act({
-                    threadId: card.threadId,
-                    briefKey: card.briefKey,
-                    action: act.action,
-                    via,
-                    source: init.source,
-                    clientActionId: `${init.id.slice(0, 48)}:${++actionCount}`,
-                  }),
-              },
-              { card, userContent, nowMs },
-            );
-            const acted = result.acted;
-            // Recorded before the next turn starts, so it never repeats this one.
-            if (acted !== null && acted.result.outcome !== "stale") {
-              const summary =
-                acted.result.outcome === "pending" ? acted.result.summary : acted.act.readback;
-              history.push(`On "${card.title}": ${summary}`);
-              tally = countAction(tally, acted.act.action.kind);
-            }
-            yield* Effect.logInfo("CEO mode voice turn", {
-              via,
-              claudeMs: result.calls.map((call) => call.ms),
-              route: result.calls.map((call) => call.route),
-              acted: acted?.act.action.kind ?? null,
-              outcome: acted?.result.outcome ?? null,
-              failure: result.failure,
-            });
-            yield* Queue.offer(inbox, { kind: "turnDone", delegationId, card, result });
-          }),
-        )
-        .pipe(Effect.forkIn(scope));
+      const turn: Turn = {
+        card,
+        delegationId,
+        via: request.kind === "typed" ? "typed" : "voice",
+        startedAt: nowMs,
+        interrupted: false,
+        cancelled: false,
+        acting: false,
+        fiber: null,
+      };
+      activeTurns.add(turn);
+      turn.fiber = yield* turnLock
+        .withPermits(1)(runTurn(turn, request))
+        .pipe(
+          // However it ends, the session hears of it: a defect must not leave it busy forever.
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit)
+              ? Queue.offer(inbox, { kind: "turnEnded", turn, result: exit.value })
+              : Cause.hasInterruptsOnly(exit.cause)
+                ? Queue.offer(inbox, { kind: "turnEnded", turn, result: "cancelled" })
+                : Effect.logWarning("CEO mode voice turn failed", { cause: exit.cause }).pipe(
+                    Effect.andThen(
+                      Queue.offer(inbox, { kind: "turnEnded", turn, result: "failed" }),
+                    ),
+                  ),
+          ),
+          Effect.forkIn(scope),
+        );
     });
 
     const present = Effect.fn("CeoVoice.present")(function* (nowMs: number) {
       if (phase !== "live" || link === null || !quiet(nowMs)) return;
+      // A result the voice never said goes first, so it is not lost to what comes next.
+      const unsaid = answer !== null && !answer.said ? answer.text : null;
       if (pendingRead !== null) {
         const { card, kind } = pendingRead;
         pendingRead = null;
@@ -633,14 +889,16 @@ const make = Effect.gen(function* () {
         presented = { card, spoken };
         holdUntil = nowMs + SPEECH_START_HOLD_MS;
         lastActivity = nowMs;
+        answer = null;
+        release(nowMs);
+        markCard(card);
         // Quiet context asking for a word-for-word read, never an instruction; see CEO_VOICE_INSTRUCTIONS.
         yield* sendLive({
           type: "session.thinking.append",
           event_id: nextId("card"),
           delegation_id: null,
-          content: cardReadContent(spoken, kind, unsaid?.text ?? null),
+          content: cardReadContent(spoken, kind, unsaid),
         });
-        unsaid = null;
         yield* emit({ type: "card", threadId: card.threadId, briefKey: card.briefKey });
         yield* messagesFor(card).pipe(Effect.forkIn(scope));
         return;
@@ -648,9 +906,8 @@ const make = Effect.gen(function* () {
       if (lineEmptyPending) {
         lineEmptyPending = false;
         const empty = lineEmptyText(tally, line?.working ?? 0);
-        const before = unsaid?.text;
-        unsaid = null;
-        yield* say(before === undefined ? empty : `${before} ${empty}`, null, nowMs);
+        answer = null;
+        yield* say(unsaid === null ? empty : `${unsaid} ${empty}`, null, nowMs);
       }
     });
 
@@ -687,8 +944,12 @@ const make = Effect.gen(function* () {
       event: CeoVoiceClientEvent,
       nowMs: number,
     ) {
+      // Capped or ended: the stream is closing, and nothing new starts.
+      if (phase === "capped" || phase === "ended") return;
       switch (event.type) {
         case "audio": {
+          // Read-aloud ignores the mic entirely: it neither keeps the session awake nor holds cards.
+          if (muted) return;
           const bytes = decodeClientPcm(event.pcm);
           if (bytes === null) return;
           const ms = pcmDurationMs(bytes.length);
@@ -699,12 +960,19 @@ const make = Effect.gen(function* () {
           });
           speech = step.state;
           if (speech.speaking) lastActivity = nowMs;
-          if (muted || phase === "capped" || phase === "ended") return;
-          if (HOLD_VOICE_UNTIL_RESULT && step.started) {
-            resultRead = null;
-            unsaid = null;
+          if (step.started) {
+            lastSpeechStartAt = nowMs;
+            answer = null;
+            // What the user says now is heard; only a hand-off's hold stays.
+            if (answerHeld) release(nowMs);
+            for (const turn of activeTurns) {
+              if (turn.via === "voice" && !turn.acting && !turn.cancelled) turn.interrupted = true;
+            }
           }
-          if (step.ended) holdUntil = Math.max(holdUntil, nowMs + REPLY_WINDOW_MS);
+          if (step.ended) {
+            lastSpeechEndAt = nowMs;
+            holdUntil = Math.max(holdUntil, nowMs + REPLY_WINDOW_MS);
+          }
           if (phase === "live" && link !== null) {
             if (step.started && outputTalkingUntil(output) > nowMs) yield* bargeIn(nowMs);
             yield* sendLive({ type: "session.input_audio.append", audio: event.pcm });
@@ -736,7 +1004,7 @@ const make = Effect.gen(function* () {
         case "typed": {
           lastActivity = nowMs;
           yield* addTranscript("user", "typed", event.text);
-          yield* startTurn({ kind: "typed", text: event.text }, null);
+          yield* startTurn({ kind: "typed", text: event.text }, null, nowMs);
           yield* reconnect("typed");
           return;
         }
@@ -775,23 +1043,21 @@ const make = Effect.gen(function* () {
         }
         case "session.output_transcript.delta": {
           if (HOLD_VOICE_UNTIL_RESULT && outputDropping(output)) return;
-          if (resultRead !== null) {
-            const heard = resultRead.heard + event.delta;
-            resultRead = startedSaying(resultRead.text, heard) ? null : { ...resultRead, heard };
-          }
-          if (unsaid !== null) {
-            const heard = unsaid.heard + event.delta;
-            unsaid = startedSaying(unsaid.text, heard) ? null : { ...unsaid, heard };
+          if (answer !== null && !answer.said) {
+            answer.heard += event.delta;
+            answer.said = startedSaying(answer.text, answer.heard);
           }
           yield* addTranscript("assistant", "voice", event.delta);
           return;
         }
         case "session.delegation.created": {
           lastActivity = nowMs;
+          // A newer hand-off replaces any spoken request that has not acted yet.
+          yield* cancelTurns((turn) => turn.via === "voice");
           if (HOLD_VOICE_UNTIL_RESULT) {
+            if (answerHeld) release(nowMs);
             output = outputHold(output, nowMs);
-            resultRead = null;
-            unsaid = null;
+            answer = null;
           }
           // An empty append with the delegation's id cancels the automatic "Okay, doing that".
           yield* sendLive({
@@ -800,11 +1066,11 @@ const make = Effect.gen(function* () {
             delegation_id: event.delegation.id,
             content: "",
           });
-          yield* startTurn({ kind: "voice" }, event.delegation.id);
+          yield* startTurn({ kind: "voice" }, event.delegation.id, nowMs);
           return;
         }
         case "session.usage.updated": {
-          linkReported = event.usage.seconds;
+          if (linkUsage !== null) linkUsage.reportedSeconds = event.usage.seconds;
           yield* emitUsage(nowMs);
           return;
         }
@@ -820,56 +1086,66 @@ const make = Effect.gen(function* () {
       }
     });
 
-    /** Sends Claude's result the way cards go in: quiet context asking for a word-for-word read. */
-    const readResult = Effect.fn("CeoVoice.readResult")(function* (nowMs: number) {
-      if (resultRead === null) return;
-      const { text, since } = resultRead;
-      resultRead = null;
-      unsaid = { text, heard: "" };
-      holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
-      yield* Effect.logInfo("CEO mode voice read the result word for word", {
-        waitedMs: nowMs - since,
-      });
-      yield* sendLive({
-        type: "session.thinking.append",
-        event_id: nextId("result"),
-        delegation_id: null,
-        content: resultReadContent(text),
-      });
-    });
+    const flushEarly = (nowMs: number) => {
+      const ready = drainEarly(handleRef, nowMs);
+      return ready.length === 0
+        ? Effect.void
+        : Queue.offerAll(
+            inbox,
+            ready.map((event): Input => ({ kind: "client", event })),
+          ).pipe(Effect.asVoid);
+    };
 
     const onTick = Effect.fn("CeoVoice.onTick")(function* (nowMs: number) {
+      yield* flushEarly(nowMs);
       if (nowMs - lastSettingsRead >= SETTINGS_EVERY_MS) {
         lastSettingsRead = nowMs;
         const settings = yield* serverSettings.getSettings.pipe(Effect.option);
         if (Option.isSome(settings)) capUsd = settings.value.ceoVoice.dailyCapUsd;
-        const currentDay = yield* today;
-        if (currentDay !== day) {
-          day = currentDay;
-          todayClosed = (yield* store.day(day)).seconds;
-        }
       }
-      if (phase === "live" || phase === "connecting") {
-        const spend = {
-          closedSeconds: todayClosed,
-          openSeconds: openSeconds(nowMs) + openSecondsOfOthers(init.id, nowMs),
-          capUsd,
-        };
-        if (capReached(spend)) return yield* stopForCap(nowMs);
+      if ((phase === "live" || phase === "connecting") && capReached(yield* spend(nowMs, capUsd))) {
+        return yield* stopForCap(nowMs);
+      }
+      // Talked over and not replaced: Claude decides it again with everything the user said.
+      for (const turn of activeTurns) {
+        if (
+          turn.interrupted &&
+          !turn.cancelled &&
+          !turn.acting &&
+          !speech.speaking &&
+          nowMs - lastSpeechEndAt >= INTERRUPT_WAIT_MS
+        ) {
+          yield* cancelTurns((candidate) => candidate === turn);
+          yield* startTurn({ kind: "voice" }, turn.delegationId, nowMs, turn.card);
+        }
       }
       if (
         phase === "live" &&
-        turnsInFlight === 0 &&
+        activeTurns.size === 0 &&
         !speech.speaking &&
         nowMs - Math.max(lastActivity, outputTalkingUntil(output)) >= IDLE_HANG_UP_MS
       ) {
         return yield* hangUp(nowMs, "asleep");
       }
-      if (resultRead !== null && phase === "live") {
-        const waited = nowMs - resultRead.since;
+      if (HOLD_VOICE_UNTIL_RESULT && answer !== null && !answer.said && !answer.read) {
+        const waited = nowMs - answer.since;
         const talking = outputTalkingUntil(output) > nowMs;
-        if (waited >= RESULT_READ_WAIT_MS && (!talking || waited >= RESULT_READ_MAX_WAIT_MS)) {
-          yield* readResult(nowMs);
+        if (
+          phase === "live" &&
+          waited >= RESULT_READ_WAIT_MS &&
+          (!talking || waited >= RESULT_READ_MAX_WAIT_MS)
+        ) {
+          yield* readAnswer(nowMs);
+        }
+      }
+      if (HOLD_VOICE_UNTIL_RESULT && answer !== null) {
+        if (answerFinished(output, answer, nowMs, ANSWER_PAUSE_MS)) {
+          // Said once: what the voice adds after it, such as its own readback, is dropped.
+          output = outputHold(output, nowMs);
+          answerHeld = true;
+          answer = null;
+        } else if (!answer.said && nowMs - answer.since >= ANSWER_WAIT_MS) {
+          answer = null;
         }
       }
       yield* present(nowMs);
@@ -890,13 +1166,22 @@ const make = Effect.gen(function* () {
               return yield* input.link.close.pipe(Effect.forkIn(serviceScope));
             }
             link = input.link;
-            linkStartedAt = nowMs;
-            linkReported = 0;
+            linkUsage = input.usage;
             everOpened = true;
             openFailures = 0;
             phase = "live";
             note = null;
             lastActivity = nowMs;
+            // Background for the new session before the user's first words reach it.
+            if (resumeNote !== null) {
+              yield* sendLive({
+                type: "session.thinking.append",
+                event_id: nextId("resume"),
+                delegation_id: null,
+                content: resumeNote,
+              });
+              resumeNote = null;
+            }
             if (muted) {
               yield* sendLive({ type: "session.input_audio.mute", event_id: nextId("mute") });
             } else {
@@ -906,7 +1191,7 @@ const make = Effect.gen(function* () {
             }
             buffered = [];
             keepEverything = false;
-            for (const content of waitingCommentary.splice(0)) yield* say(content, null, nowMs);
+            for (const content of waitingResults.splice(0)) yield* say(content, null, nowMs);
             yield* emitState;
             return yield* emitUsage(nowMs);
           }
@@ -933,6 +1218,7 @@ const make = Effect.gen(function* () {
             if (link !== null) {
               // The endpoint ended it, not a hang-up.
               link = null;
+              linkUsage = null;
               phase = "asleep";
               note =
                 input.end.reason === "expired"
@@ -947,16 +1233,21 @@ const make = Effect.gen(function* () {
           case "ceoOff":
             phase = "ended";
             return yield* Queue.fail(outbox, input.error);
-          case "turnDone": {
-            turnsInFlight -= 1;
+          case "turnEnded": {
+            const { turn, result } = input;
+            activeTurns.delete(turn);
             lastActivity = nowMs;
-            const acted = input.result.acted;
+            // Replaced or decided again: the newer request speaks for it.
+            if (turn.cancelled || result === "cancelled") return;
+            if (result === "failed")
+              return yield* say(SOMETHING_WENT_WRONG, turn.delegationId, nowMs);
+            const acted = result.acted;
             if (acted !== null) {
               const outcome = acted.result;
               yield* emit({
                 type: "action",
-                threadId: input.card.threadId,
-                title: input.card.title,
+                threadId: turn.card.threadId,
+                title: turn.card.title,
                 outcome: outcome.outcome,
                 summary:
                   outcome.outcome === "pending"
@@ -968,7 +1259,7 @@ const make = Effect.gen(function* () {
                 commitsAt: outcome.outcome === "pending" ? outcome.commitsAt : null,
               });
             }
-            return yield* say(input.result.say, input.delegationId, nowMs);
+            return yield* say(result.say, turn.delegationId, nowMs);
           }
           case "tick":
             return yield* onTick(nowMs);
@@ -982,12 +1273,31 @@ const make = Effect.gen(function* () {
         ),
     );
 
+    /** Ends the session once: stops its fibers and closes every link it opened; `watch` records them. */
+    const shutdown = Effect.suspend(() => {
+      if (shutDown) return Effect.void;
+      shutDown = true;
+      closing = true;
+      if (sessions.get(init.id) === handleRef) sessions.delete(init.id);
+      link = null;
+      return Scope.close(scope, Exit.void).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.forEach([...openLinks], (open) => open.close, {
+              concurrency: "unbounded",
+              discard: true,
+            }),
+          ).pipe(Effect.forkIn(serviceScope)),
+        ),
+        Effect.asVoid,
+      );
+    });
+
     const handleRef: SessionHandle = {
       inbox,
-      openSeconds,
       stop: Effect.suspend(() => {
         phase = "ended";
-        return Queue.end(outbox).pipe(Effect.asVoid);
+        return Queue.end(outbox).pipe(Effect.andThen(shutdown));
       }),
       expectedSeq: 0,
       early: new Map(),
@@ -1009,18 +1319,6 @@ const make = Effect.gen(function* () {
     );
     yield* openLink(false);
 
-    /** Ends the session: stops its fibers and closes every link it opened; usage is recorded by `watch`. */
-    const shutdown = Effect.gen(function* () {
-      closing = true;
-      if (sessions.get(init.id) === handleRef) sessions.delete(init.id);
-      yield* Scope.close(scope, Exit.void);
-      link = null;
-      yield* Effect.forEach([...openLinks], (open) => open.close, {
-        concurrency: "unbounded",
-        discard: true,
-      });
-    });
-
     return { outbox, shutdown };
   });
 
@@ -1039,35 +1337,24 @@ const make = Effect.gen(function* () {
         if (url === null || apiKey === "") {
           return yield* new CeoVoiceError({ reason: "not_configured" });
         }
-        const day = yield* today;
-        const todayClosed = (yield* store.day(day)).seconds;
+        // A client reconnecting with the same id replaces its old session, which closes now.
+        const previous = sessions.get(input.voiceSessionId);
+        if (previous !== undefined) yield* previous.stop;
         const nowMs = yield* Clock.currentTimeMillis;
         const capUsd = settings.ceoVoice.dailyCapUsd;
-        if (
-          capReached({
-            closedSeconds: todayClosed,
-            openSeconds: openSecondsOfOthers(input.voiceSessionId, nowMs),
-            capUsd,
-          })
-        ) {
+        if (capReached(yield* spend(nowMs, capUsd))) {
           return yield* new CeoVoiceError({
             reason: "capped",
             detail: `Today's cap is $${capUsd}.`,
           });
         }
-        // A client reconnecting with the same id replaces its old session.
-        const previous = sessions.get(input.voiceSessionId);
-        if (previous !== undefined) yield* previous.stop;
         const session = yield* Effect.acquireRelease(
           startSession({
             id: input.voiceSessionId,
             muted: input.mode === "read",
             source: input.source ?? "web",
-            url,
             voice: settings.ceoVoice.voice,
             capUsd,
-            day,
-            todayClosed,
           }),
           (started) => started.shutdown,
         );
@@ -1079,18 +1366,19 @@ const make = Effect.gen(function* () {
     const handle = sessions.get(input.voiceSessionId);
     if (handle === undefined) return yield* new CeoVoiceError({ reason: "unknown_session" });
     if (input.seq < handle.expectedSeq || handle.early.has(input.seq)) return;
-    handle.early.set(input.seq, input.events);
-    // A batch that never came holds up the rest only so long; audio after it matters more.
-    if (handle.early.size > MAX_EARLY_BATCHES)
-      handle.expectedSeq = Math.min(...handle.early.keys());
-    for (;;) {
-      const events = handle.early.get(handle.expectedSeq);
-      if (events === undefined) return;
-      handle.early.delete(handle.expectedSeq);
-      handle.expectedSeq += 1;
+    const nowMs = yield* Clock.currentTimeMillis;
+    // A session far behind catches up by dropping mic audio, never taps, text or mutes.
+    const events =
+      Queue.sizeUnsafe(handle.inbox) > MAX_INBOX
+        ? input.events.filter((event) => event.type !== "audio")
+        : input.events;
+    handle.early.set(input.seq, { events, at: nowMs });
+    // Every batch now in order goes in at once, so a concurrent send cannot slip in between.
+    const ready = drainEarly(handle, nowMs);
+    if (ready.length > 0) {
       yield* Queue.offerAll(
         handle.inbox,
-        events.map((event): Input => ({ kind: "client", event })),
+        ready.map((event): Input => ({ kind: "client", event })),
       );
     }
   });
