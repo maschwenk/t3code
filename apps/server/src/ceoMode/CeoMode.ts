@@ -242,6 +242,7 @@ const make = Effect.gen(function* () {
 
   const toCard = (entry: LineCard): CeoCard => {
     const slot = briefs.get(entry.shell.id);
+    const question = questionFor(entry.shell);
     return {
       threadId: entry.shell.id,
       projectId: entry.shell.projectId,
@@ -251,7 +252,8 @@ const make = Effect.gen(function* () {
       runId: entry.runId,
       briefKey: entry.briefKey,
       skipped: entry.skipped,
-      question: questionFor(entry.shell),
+      question,
+      questionUnread: entry.shell.pendingRuntimeRequest !== null && question === null,
       brief: slot?.briefKey === entry.briefKey ? slot.state : { status: "queued" },
     };
   };
@@ -995,12 +997,11 @@ const make = Effect.gen(function* () {
       } satisfies CeoActResult;
     }
     const brief = card.brief.status === "ready" ? card.brief.brief : null;
-    const waitsOnRequest = shells.get(card.threadId)?.pendingRuntimeRequest != null;
     const plan = planCeoAction(input.action, {
       threadId: card.threadId,
       runId: card.runId,
       question: card.question,
-      questionUnread: waitsOnRequest && card.question === null,
+      questionUnread: card.questionUnread,
       options: brief?.options ?? [],
       settled: card.reason === "settled_too_early",
     });
