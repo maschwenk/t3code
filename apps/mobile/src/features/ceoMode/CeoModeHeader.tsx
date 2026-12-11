@@ -5,7 +5,7 @@ import { Pressable, View } from "react-native";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
-import { CEO_READY_VIEW_MODES, CEO_VIEW_MODES, type CeoViewMode } from "../../lib/ceoViewMode";
+import { CEO_VIEW_MODES, type CeoViewMode } from "../../lib/ceoViewMode";
 import { cn } from "../../lib/cn";
 import { CeoMotivators } from "./motivators/CeoMotivators";
 
@@ -25,6 +25,9 @@ export function CeoModeHeader(props: {
   readonly fleet: CeoFleetStats | null;
   readonly line: CeoLine | null;
   readonly mode: CeoViewMode;
+  /** The modes this phone and machine can run; the others show greyed out with `unavailableHint`. */
+  readonly readyModes: ReadonlySet<CeoViewMode>;
+  readonly unavailableHint: string;
   readonly onModeChange: (mode: CeoViewMode) => void;
   /** The machine's name, shown when CEO mode is on for more than one; tapping moves to the next. */
   readonly environment: { readonly label: string; readonly onNext: () => void } | null;
@@ -76,7 +79,12 @@ export function CeoModeHeader(props: {
           </Pressable>
         )}
       </View>
-      <CeoModeSwitch mode={props.mode} onModeChange={props.onModeChange} />
+      <CeoModeSwitch
+        mode={props.mode}
+        readyModes={props.readyModes}
+        unavailableHint={props.unavailableHint}
+        onModeChange={props.onModeChange}
+      />
       <CeoMotivators fleet={props.fleet} line={props.line} />
     </View>
   );
@@ -84,6 +92,8 @@ export function CeoModeHeader(props: {
 
 function CeoModeSwitch(props: {
   readonly mode: CeoViewMode;
+  readonly readyModes: ReadonlySet<CeoViewMode>;
+  readonly unavailableHint: string;
   readonly onModeChange: (mode: CeoViewMode) => void;
 }) {
   const gt = useGT();
@@ -95,14 +105,14 @@ function CeoModeSwitch(props: {
   return (
     <View className="flex-row gap-2" accessibilityRole="tablist">
       {CEO_VIEW_MODES.map((mode) => {
-        const ready = CEO_READY_VIEW_MODES.has(mode);
+        const ready = props.readyModes.has(mode);
         const selected = props.mode === mode;
         return (
           <Pressable
             key={mode}
             accessibilityRole="tab"
             accessibilityLabel={labels[mode]}
-            accessibilityHint={ready ? undefined : gt`Coming in a later version.`}
+            accessibilityHint={ready ? undefined : props.unavailableHint}
             accessibilityState={{ selected, disabled: !ready }}
             disabled={!ready}
             onPress={() => props.onModeChange(mode)}

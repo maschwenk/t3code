@@ -84,6 +84,8 @@ export function useCeoViewResubscribes(
 export interface CeoModeEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  /** The machine holds voice sessions (read aloud and voice). */
+  readonly voice: boolean;
 }
 
 /**
@@ -96,7 +98,13 @@ export function useCeoModeEnvironments(): ReadonlyArray<CeoModeEnvironment> {
     environment.connection.phase === "connected" &&
     environment.serverConfig?.environment.capabilities.ceoMode === true &&
     environment.serverConfig.settings.ceoModeEnabled === true
-      ? [{ environmentId: environment.environmentId, label: environment.label }]
+      ? [
+          {
+            environmentId: environment.environmentId,
+            label: environment.label,
+            voice: environment.serverConfig.environment.capabilities.ceoVoice === true,
+          },
+        ]
       : [],
   );
 }
