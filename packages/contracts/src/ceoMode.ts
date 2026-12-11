@@ -39,6 +39,9 @@ export type CeoOptionThen = typeof CeoOptionThen.Type;
 
 export const CEO_OPTION_LABEL_MAX_LENGTH = 48;
 export const CEO_BRIEF_MAX_OPTIONS = 4;
+/** Why a card whose question CEO mode has not read takes only skip and open. */
+export const CEO_QUESTION_UNREAD_REASON =
+  "CEO mode can't read what this thread asks yet. Open the thread to answer it.";
 
 // The card JSON calls `after` "then"; in code that name would make every option look like a promise.
 export const CeoBriefOption = Schema.Struct({
@@ -204,6 +207,11 @@ export const CeoCard = Schema.Struct({
   /** Skipped this session: it waits at the back of the line until the thread changes. */
   skipped: Schema.Boolean,
   question: Schema.NullOr(CeoPendingQuestion),
+  /**
+   * The thread waits on a question or approval CEO mode has not read yet, or cannot read. Until it
+   * can, the card takes only skip and open; the rest is refused with `CEO_QUESTION_UNREAD_REASON`.
+   */
+  questionUnread: Schema.Boolean,
   brief: CeoBriefState,
 });
 export type CeoCard = typeof CeoCard.Type;
