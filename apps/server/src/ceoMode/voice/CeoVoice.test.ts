@@ -240,10 +240,19 @@ const client = (voiceSessionId: string, mode: "talk" | "read" = "talk") =>
     };
   });
 
-const cardRead = (live: FakeLive) =>
-  live.sent.some(
-    (event) => typeof event.event_id === "string" && event.event_id.startsWith("card_"),
+/** What the session sent the voice under one kind of event id, such as `card` or `result`. */
+const sentOf = (live: FakeLive, kind: string) =>
+  live.sent.filter(
+    (event) => typeof event.event_id === "string" && event.event_id.startsWith(`${kind}_`),
   );
+
+const cardRead = (live: FakeLive) => sentOf(live, "card").length > 0;
+
+/** 100 ms of silence from the endpoint, which streams it between answers. */
+const OUTPUT_SILENCE: LiveServerEvent = {
+  type: "session.output_audio.delta",
+  delta: Buffer.alloc(4_800).toString("base64"),
+};
 
 describe("CEO mode voice session", () => {
   it.effect("acts only on the newer request when the user talks over one still in flight", () => {
@@ -395,6 +404,50 @@ describe("CEO mode voice session", () => {
       yield* until("the session to sleep", () => user.states().includes("asleep"));
       yield* advance(1_000);
       assert.strictEqual(live.closes, 1);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect(
+    "gives the voice Claude's result with its hand-off, and reads it word for word a second later when the voice has not started",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        world.replies.push({
+          calls: [toolCall("option", { number: 1, readback: "Merging the fix." })],
+        });
+        yield* client("voice-h");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card to be read", () => cardRead(live));
+        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+        yield* until("the result to go in", () => sentOf(live, "commentary").length > 0);
+        const [given] = sentOf(live, "commentary");
+        assert.strictEqual(given?.delegation_id, "del_1");
+
+        yield* advance(700);
+        assert.deepStrictEqual(sentOf(live, "result"), []);
+        yield* advance(500);
+        const [read] = sentOf(live, "result");
+        assert.include(String(read?.content), String(given?.content));
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect("does not read the result word for word once the voice starts saying it itself", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      world.replies.push({
+        calls: [toolCall("option", { number: 1, readback: "Merging the fix." })],
+      });
+      yield* client("voice-i");
+      const live = yield* linkAt(world, 0);
+      yield* until("the card to be read", () => cardRead(live));
+      yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+      yield* until("the result to go in", () => sentOf(live, "commentary").length > 0);
+
+      yield* live.push(OUTPUT_SILENCE);
+      yield* live.push({ type: "session.output_transcript.delta", delta: " Merging the fix." });
+      yield* advance(3_000);
+      assert.deepStrictEqual(sentOf(live, "result"), []);
     }).pipe(Effect.provide(layerVoice(world)));
   });
 });

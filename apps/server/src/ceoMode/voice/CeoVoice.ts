@@ -137,10 +137,19 @@ const TRANSCRIPT_WAIT_MAX_MS = 1_500;
 const INTERRUPT_WAIT_MS = 2_000;
 /**
  * D17: the voice's own words between a hand-off and Claude's result never reach the user (it
- * said "Merged." inside the undo window), and the result goes in at once as a word-for-word read.
- * False relays the voice as it talks and gives it the result to paraphrase.
+ * said "Merged." inside the undo window). False relays the voice as it talks and gives it the
+ * result to paraphrase.
  */
 const HOLD_VOICE_UNTIL_RESULT = true;
+/**
+ * True reads Claude's result word for word at once; false gives it to the voice with its hand-off
+ * and reads it `RESULT_READ_WAIT_MS` later if unsaid. At once was 1.3 s faster in testing but let
+ * the end of the voice's own guess through in 3 of 8 requests, once a wrong "Merged.".
+ */
+const READ_RESULT_AT_ONCE = false;
+const RESULT_READ_WAIT_MS = 1_000;
+/** While the voice talks without saying the result, how long to wait before reading it anyway. */
+const RESULT_READ_MAX_WAIT_MS = 3_000;
 /** Once the voice said the result and paused this long, what it adds is dropped. */
 const ANSWER_PAUSE_MS = 1_000;
 /** A result the voice has not started saying by then is left to the next card read. */
@@ -415,6 +424,8 @@ const make = Effect.gen(function* () {
       readonly since: number;
       heard: string;
       said: boolean;
+      /** Sent as a word-for-word read. */
+      read: boolean;
     } | null = null;
     /** Background for a reconnected session, sent as soon as it starts. */
     let resumeNote: string | null = null;
@@ -497,7 +508,23 @@ const make = Effect.gen(function* () {
       answerHeld = false;
     };
 
-    /** Says a backend result, word for word and at once; kept until the voice is live again. */
+    /** Sends Claude's result the way cards go in: quiet context asking for a word-for-word read. */
+    const readAnswer = Effect.fn("CeoVoice.readAnswer")(function* (nowMs: number) {
+      if (answer === null) return;
+      answer.read = true;
+      holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
+      yield* Effect.logInfo("CEO mode voice read the result word for word", {
+        waitedMs: nowMs - answer.since,
+      });
+      yield* sendLive({
+        type: "session.thinking.append",
+        event_id: nextId("result"),
+        delegation_id: null,
+        content: resultReadContent(answer.text),
+      });
+    });
+
+    /** Says a backend result; kept until the voice is live again. */
     const say = Effect.fn("CeoVoice.say")(function* (
       content: string,
       delegationId: string | null,
@@ -508,22 +535,16 @@ const make = Effect.gen(function* () {
         return;
       }
       holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
-      if (!HOLD_VOICE_UNTIL_RESULT) {
-        return yield* sendLive({
-          type: "session.commentary.append",
-          event_id: nextId("commentary"),
-          delegation_id: delegationId,
-          content,
-        });
+      if (HOLD_VOICE_UNTIL_RESULT) {
+        release(nowMs);
+        answer = { text: content, since: nowMs, heard: "", said: false, read: false };
+        if (READ_RESULT_AT_ONCE) return yield* readAnswer(nowMs);
       }
-      release(nowMs);
-      answer = { text: content, since: nowMs, heard: "", said: false };
-      // Quiet context asking for a word-for-word read, as cards go in: never the paraphrasing channel.
       yield* sendLive({
-        type: "session.thinking.append",
-        event_id: nextId("result"),
-        delegation_id: null,
-        content: resultReadContent(content),
+        type: "session.commentary.append",
+        event_id: nextId("commentary"),
+        delegation_id: delegationId,
+        content,
       });
     });
 
@@ -535,6 +556,8 @@ const make = Effect.gen(function* () {
 
     const quiet = (nowMs: number) =>
       activeTurns.size === 0 &&
+      // A result still waiting for its word-for-word read goes before any card.
+      (answer === null || answer.said || answer.read) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -1103,6 +1126,17 @@ const make = Effect.gen(function* () {
         nowMs - Math.max(lastActivity, outputTalkingUntil(output)) >= IDLE_HANG_UP_MS
       ) {
         return yield* hangUp(nowMs, "asleep");
+      }
+      if (HOLD_VOICE_UNTIL_RESULT && answer !== null && !answer.said && !answer.read) {
+        const waited = nowMs - answer.since;
+        const talking = outputTalkingUntil(output) > nowMs;
+        if (
+          phase === "live" &&
+          waited >= RESULT_READ_WAIT_MS &&
+          (!talking || waited >= RESULT_READ_MAX_WAIT_MS)
+        ) {
+          yield* readAnswer(nowMs);
+        }
       }
       if (HOLD_VOICE_UNTIL_RESULT && answer !== null) {
         if (answerFinished(output, answer, nowMs, ANSWER_PAUSE_MS)) {
