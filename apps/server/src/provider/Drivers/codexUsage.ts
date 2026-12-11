@@ -13,6 +13,7 @@ import {
 import type { UsageTokenTotals } from "@t3tools/contracts";
 
 import * as CodexUsageHistory from "../../usage/CodexUsageHistory.ts";
+import { codexSpeed } from "../CodexTurnTokenUsage.ts";
 import { resolveCodexHomeLayout } from "./CodexHomeLayout.ts";
 
 const TokenCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -479,13 +480,6 @@ function codexRequestRecord(
       : {}),
     dedupeKey: null,
   };
-}
-
-/** Missing, default and standard tiers bill as standard; fast aliases priority. */
-function codexSpeed(serviceTier: unknown): UsageSpeed {
-  if (serviceTier === "priority" || serviceTier === "fast") return "fast";
-  if (serviceTier === "ultrafast") return "ultrafast";
-  return "standard";
 }
 
 export const codexUsageFormat: TranscriptUsageFormat<CodexScanState> = {

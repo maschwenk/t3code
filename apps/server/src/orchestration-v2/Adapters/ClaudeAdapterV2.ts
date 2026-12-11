@@ -32,10 +32,12 @@ import { pastedUrl } from "@t3tools/shared/oauthCallback";
 import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
+  claudeLedgerTokenGrowth,
   claudeModelLedger,
   claudeReportedContextWindow,
   claudeReportedContextWindows,
   normalizeClaudeTurnTokenUsage,
+  ClaudeProcessSpend,
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
@@ -144,6 +146,7 @@ import {
   type RunId,
   type ResolvedMcpServer,
   type ThreadId,
+  type ThreadLoadTokens,
   resolveIdleCompaction,
   isDelegatedAppThread,
 } from "@t3tools/contracts";
@@ -393,6 +396,25 @@ function mergeClaudeStreamUsage(
       0,
   };
 }
+// Billing counts the whole message; claudeProviderTurnTokenUsage measures context from its last iteration.
+function claudeRequestTokens(usage: ClaudeMessageUsage) {
+  const cacheWrite = optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens) ?? 0;
+  const tokens: ThreadLoadTokens = {
+    input: optionalClaudeUsageTokenCount(usage.input_tokens) ?? 0,
+    cacheRead: optionalClaudeUsageTokenCount(usage.cache_read_input_tokens) ?? 0,
+    cacheWrite,
+    output: optionalClaudeUsageTokenCount(usage.output_tokens) ?? 0,
+  };
+  return {
+    tokens,
+    cacheWrite1h: Math.min(
+      cacheWrite,
+      optionalClaudeUsageTokenCount(usage.cache_creation?.ephemeral_1h_input_tokens) ?? 0,
+    ),
+    fast: Reflect.get(usage, "speed") === "fast",
+  };
+}
+
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
 const CLAUDE_SCRIPT_EXTENSIONS = [".js", ".mjs", ".tsx", ".ts", ".jsx"];
 // The SDK has no control-request deadline; the CLI waits up to 30 s per MCP server.
@@ -5813,6 +5835,7 @@ interface ActiveClaudeTurnContext {
   // `requestedAt` starts the request's prompt cache lifetime.
   streamUsage: {
     readonly messageId: string;
+    readonly model: string;
     requestedAt?: DateTime.Utc;
     usage: ClaudeMessageUsage | null;
   } | null;
@@ -5939,6 +5962,8 @@ interface ClaudeLiveQueryContext {
   handedOffSubagents: ReadonlySet<ActiveClaudeSubagent>;
   // The SDK's model ledger at the last result; only a fresh session starts at zero.
   modelLedger: ClaudeModelLedger | undefined;
+  // Requests reported live, checked against the ledger as each result is handled.
+  readonly spend: ClaudeProcessSpend;
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
@@ -6671,6 +6696,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
+        // Each model's ledger growth at a result, by kind of token; undefined when unknown.
+        const resultLedgerGrowth = new WeakMap<
+          SDKMessage,
+          { readonly growth: ReadonlyMap<string, ThreadLoadTokens> | undefined }
+        >();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
         // A worktree handoff changes the project settings even within one session.
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
@@ -7245,6 +7275,59 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
           });
         });
+
+        const emitModelRequest = (
+          context: ActiveClaudeTurnContext,
+          request: {
+            readonly requestId: string;
+            readonly model: string;
+            readonly tokens: ThreadLoadTokens;
+            readonly cacheWrite1h?: number;
+            readonly fast?: boolean;
+          },
+        ) =>
+          emitProviderEvent({
+            type: "model_request.updated",
+            driver: CLAUDE_PROVIDER,
+            threadId: context.input.threadId,
+            providerTurnId: context.providerTurnId,
+            requestId: request.requestId,
+            model: request.model,
+            tokens: request.tokens,
+            ...(request.cacheWrite1h ? { cacheWrite1h: request.cacheWrite1h } : {}),
+            ...(request.fast === true ? { speed: "fast" as const } : {}),
+          });
+
+        // Claude restates a message's usage across stream events and snapshots, so each update
+        // keeps the larger count of each kind. Runs for every usage frame, so it adds no span.
+        const reportModelRequest = Effect.fnUntraced(function* (
+          liveQuery: ClaudeLiveQueryContext,
+          context: ActiveClaudeTurnContext,
+          requestId: string,
+          model: string,
+          usage: ClaudeMessageUsage,
+        ) {
+          if (model.trim().length === 0 || model === "<synthetic>") return;
+          const { tokens, cacheWrite1h, fast } = claudeRequestTokens(usage);
+          if (tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output === 0) return;
+          yield* emitModelRequest(context, {
+            requestId,
+            model,
+            tokens: liveQuery.spend.request(requestId, model, tokens),
+            cacheWrite1h,
+            fast,
+          });
+        });
+
+        const reportRootRequest = (
+          liveQuery: ClaudeLiveQueryContext,
+          context: ActiveClaudeTurnContext,
+        ) => {
+          const stream = context.streamUsage;
+          return stream?.usage == null
+            ? Effect.void
+            : reportModelRequest(liveQuery, context, stream.messageId, stream.model, stream.usage);
+        };
 
         // Usage without input is a placeholder, not a context measurement.
         const emitContextUsage = Effect.fnUntraced(function* (
@@ -11927,6 +12010,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return;
           }
+          const ledgerGrowth = resultLedgerGrowth.get(message);
+          if (message.type === "result" && ledgerGrowth !== undefined) {
+            resultLedgerGrowth.delete(message);
+            for (const [model, tokens] of liveQuery.spend.settle(ledgerGrowth.growth)) {
+              yield* emitModelRequest(context, {
+                requestId: `ledger:${message.uuid}:${model}`,
+                model,
+                tokens,
+              });
+            }
+          }
           if (context === (yield* Ref.get(activeTurn))) {
             // The next tool round's request carries every notice held so far.
             if (
@@ -12069,14 +12163,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
               const usage: ClaudeMessageUsage = event.message.usage ?? {};
-              context.streamUsage = { messageId: event.message.id, usage };
+              context.streamUsage = {
+                messageId: event.message.id,
+                model: event.message.model,
+                usage,
+              };
               yield* emitContextUsage(context, usage, true);
+              yield* reportRootRequest(liveQuery, context);
             } else if (event.type === "message_delta") {
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
                 yield* emitContextUsage(context, stream.usage);
+                yield* reportRootRequest(liveQuery, context);
               }
             } else if (
               event.type === "content_block_start" &&
@@ -12547,8 +12647,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const snapshotUsage = message.message.usage;
               const stream = context.streamUsage;
               if (stream === null || stream.messageId !== message.message.id) {
-                context.streamUsage = { messageId: message.message.id, usage: snapshotUsage };
+                context.streamUsage = {
+                  messageId: message.message.id,
+                  model: message.message.model,
+                  usage: snapshotUsage,
+                };
                 yield* emitContextUsage(context, snapshotUsage);
+                yield* reportRootRequest(liveQuery, context);
               } else if (
                 stream.usage !== null &&
                 claudeMessageInputTokens(stream.usage) <= 0 &&
@@ -12562,9 +12667,25 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ),
                 };
                 yield* emitContextUsage(context, stream.usage);
+                yield* reportRootRequest(liveQuery, context);
               }
             }
             const parentToolUseId = message.parent_tool_use_id;
+            // Native subagents bill this thread. Their snapshots can understate output; the
+            // ledger check at the next result adds what they missed.
+            if (
+              parentToolUseId !== null &&
+              message.message.usage != null &&
+              typeof message.message.model === "string"
+            ) {
+              yield* reportModelRequest(
+                liveQuery,
+                context,
+                message.message.id,
+                message.message.model,
+                message.message.usage,
+              );
+            }
             const snapshotModel =
               typeof message.message.model === "string" ? message.message.model.trim() : "";
             // "<synthetic>" identifies CLI notices, not the subagent model.
@@ -14691,6 +14812,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
             ),
             modelLedger: shouldResume ? modelLedgers.get(nativeThreadId) : new Map(),
+            spend: new ClaudeProcessSpend(),
             taskOutputRoot: claudeTaskOutputRoot(
               adapterOptions.environment,
               path,
@@ -14781,6 +14903,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     }
                     const ledger = claudeModelLedger(message.modelUsage);
                     const growth = claudeLedgerDelta(context.modelLedger, ledger);
+                    // Applied when the result is handled, after any frames buffered ahead of it.
+                    resultLedgerGrowth.set(message, {
+                      growth: claudeLedgerTokenGrowth(context.modelLedger, ledger),
+                    });
                     if (growth !== undefined) resultLedgerUsage.set(message, growth);
                     // A ledger that went backwards cannot anchor the next turn's growth.
                     context.modelLedger =

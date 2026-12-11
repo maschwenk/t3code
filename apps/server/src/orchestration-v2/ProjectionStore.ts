@@ -692,6 +692,18 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  /** Provider turns that settled in `[since, until)` with token usage, and their run's model. Scans the table. */
+  readonly listProviderTurnsCompletedBetween: (
+    since: DateTime.Utc,
+    until: DateTime.Utc,
+  ) => Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly providerTurn: OrchestrationV2ProviderTurn;
+      readonly runModel: string | null;
+    }>,
+    ProjectionStoreV2Error
+  >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Every active thread, in shell order. */
@@ -10169,6 +10181,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listProviderTurnsCompletedBetween = Effect.fn(
+      "ProjectionStore.listProviderTurnsCompletedBetween",
+    )(function* (since: DateTime.Utc, until: DateTime.Utc) {
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly payload_json: string;
+        readonly run_model: string | null;
+      }>`
+          SELECT provider_turn.thread_id, provider_turn.payload_json,
+            json_extract(run.payload_json, '$.modelSelection.model') AS run_model
+          FROM orchestration_v2_projection_provider_turns AS provider_turn
+          LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
+            ON attempt.attempt_id = provider_turn.run_attempt_id
+          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
+          WHERE provider_turn.completed_at >= ${DateTime.formatIso(since)}
+            AND provider_turn.completed_at < ${DateTime.formatIso(until)}
+            AND json_extract(provider_turn.payload_json, '$.turnTokenUsage') IS NOT NULL
+        `;
+      return yield* Effect.forEach(rows, (row) =>
+        decodeProviderTurnPayload(row.payload_json).pipe(
+          Effect.map((providerTurn) => ({
+            threadId: ThreadId.make(row.thread_id),
+            providerTurn,
+            runModel: typeof row.run_model === "string" ? row.run_model : null,
+          })),
+        ),
+      );
+    }, Effect.mapError(shellSnapshotReadError));
+
     const countThreads = Effect.fn("ProjectionStore.countThreads")(function* () {
       const rows = yield* sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
@@ -10555,6 +10596,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
+      listProviderTurnsCompletedBetween: readOnReader(listProviderTurnsCompletedBetween),
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),

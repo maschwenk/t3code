@@ -1,4 +1,5 @@
-import type { TurnTokenUsage } from "@t3tools/contracts";
+import type { ThreadLoadTokens, TurnTokenUsage } from "@t3tools/contracts";
+import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 type CodexCumulativeTokenUsage = {
@@ -94,16 +95,17 @@ function codexTurnTokenUsageDelta(
   };
 }
 
+/** Returns the response this update adds to the live turn, or undefined when it adds none. */
 export function accumulateCodexTurnTokenUsage(
   state: CodexTurnTokenUsageState,
   turnId: string,
   usage: EffectCodexSchema.V2ThreadTokenUsageUpdatedNotification["tokenUsage"],
-): void {
+): CodexCumulativeTokenUsage | undefined {
   const current = codexTokenUsageBreakdown(usage.total);
   if (state.activeTurnId !== turnId) {
     // Every thread-wide total updates the baseline; late finished-turn updates do not count toward the live turn.
     state.baseline = current;
-    return;
+    return undefined;
   }
 
   const accumulator = getCodexTurnAccumulator(state, turnId);
@@ -114,14 +116,12 @@ export function accumulateCodexTurnTokenUsage(
   );
   state.baseline = current;
 
-  if (
+  const added =
     delta.inputTokens > 0 ||
     delta.cachedInputTokens > 0 ||
     delta.outputTokens > 0 ||
-    delta.reasoningTokens > 0
-  ) {
-    accumulator.observed = true;
-  }
+    delta.reasoningTokens > 0;
+  if (added) accumulator.observed = true;
   accumulator.inputTokens += delta.inputTokens;
   accumulator.cachedInputTokens += delta.cachedInputTokens;
   accumulator.outputTokens += delta.outputTokens;
@@ -131,6 +131,27 @@ export function accumulateCodexTurnTokenUsage(
   } else if (accumulator.cacheCreationTokens !== undefined) {
     accumulator.cacheCreationTokens += delta.cacheCreationTokens;
   }
+  return added ? delta : undefined;
+}
+
+/** One response's tokens by kind. Codex counts cache reads and writes inside `inputTokens`. */
+export function codexResponseTokens(response: CodexCumulativeTokenUsage): ThreadLoadTokens {
+  const input = Math.max(0, response.inputTokens);
+  const cacheRead = Math.min(input, Math.max(0, response.cachedInputTokens));
+  const cacheWrite = Math.min(input - cacheRead, Math.max(0, response.cacheCreationTokens ?? 0));
+  return {
+    input: input - cacheRead - cacheWrite,
+    cacheRead,
+    cacheWrite,
+    output: Math.max(0, response.outputTokens),
+  };
+}
+
+/** Missing, default and standard tiers bill as standard; fast aliases priority. */
+export function codexSpeed(serviceTier: unknown): UsageSpeed {
+  if (serviceTier === "priority" || serviceTier === "fast") return "fast";
+  if (serviceTier === "ultrafast") return "ultrafast";
+  return "standard";
 }
 
 /** `model` is the thread model Codex last reported, which a reroute replaces. */

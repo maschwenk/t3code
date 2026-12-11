@@ -1,11 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Tracer from "effect/Tracer";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 
 import type { ProviderReplayTranscript } from "@t3tools/contracts";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
+import * as ThreadSpend from "../../resourceTelemetry/ThreadSpend.ts";
+import * as UsageService from "../../usage/UsageService.ts";
 import { CodexOrchestratorReplayHarness } from "../Adapters/CodexAdapterV2.testkit.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
+import { projectionFor } from "./fixtures/shared.ts";
 import {
   findReplayFixture,
   itRunsReplayFixtures,
@@ -77,6 +82,50 @@ describe("Codex replay fixtures", () => {
       const projection = [...result.projections.values()][0];
       assert.equal(projection?.providerTurns[0]?.promptDropped, received ? undefined : true);
     }),
+  );
+
+  it.effect("counts each Codex response once, on the thread whose turn ran it", () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("subagent_v2_nested")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver: fixture.providers[0]!,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+      });
+      const spend = yield* ThreadSpend.ThreadSpend.use((threads) => threads.lastHour);
+      const rootId = projectionFor(result, fixture.name).thread.id;
+      // Sums of each native thread's per-response growth; the totals repeat the root's history.
+      assert.deepEqual(spend.get(rootId)?.tokens, {
+        input: 64_708 - 63_744,
+        cacheRead: 63_744,
+        cacheWrite: 0,
+        output: 109,
+      });
+      assert.sameDeepMembers(
+        [...spend].flatMap(([threadId, window]) => (threadId === rootId ? [] : [window.tokens])),
+        [
+          { input: 77_256 - 61_696, cacheRead: 61_696, cacheWrite: 0, output: 90 },
+          { input: 90_865 - 89_088, cacheRead: 89_088, cacheWrite: 0, output: 115 },
+          { input: 22_577 - 22_272, cacheRead: 22_272, cacheWrite: 0, output: 6 },
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        ThreadSpend.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(UsageService.UsageService)({ listPricer: Effect.succeed(() => 0) }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                listProviderTurnsCompletedBetween: () => Effect.succeed([]),
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 });
 

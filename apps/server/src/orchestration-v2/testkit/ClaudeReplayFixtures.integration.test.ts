@@ -8,8 +8,12 @@ import {
   type ProviderReplayEntry,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
+import * as ThreadSpend from "../../resourceTelemetry/ThreadSpend.ts";
+import * as UsageService from "../../usage/UsageService.ts";
 import { ClaudeOrchestratorReplayHarness } from "../Adapters/ClaudeAdapterV2.testkit.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../UserFacingErrors.ts";
@@ -120,6 +124,40 @@ describe("Claude Agent SDK replay fixtures", () => {
         Effect.scoped,
       );
     }),
+  );
+
+  it.effect("counts each request once and fills native subagent spend up to Claude's ledger", () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("claude_background_subagent_lifecycle")!;
+      const result = yield* runClaudeReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver: fixture.providers[0]!,
+      });
+      const spend = yield* ThreadSpend.ThreadSpend.use((threads) => threads.lastHour);
+      const threadId = projectionFor(result, fixture.name).thread.id;
+      // The CLI's per-model ledger (`modelUsage`) at the last result, Sonnet plus the Haiku subagent.
+      assert.deepEqual(spend.get(threadId)?.tokens, {
+        input: 33 + 20,
+        cacheRead: 423_875 + 34_966,
+        cacheWrite: 20_835 + 5_756,
+        output: 923 + 98,
+      });
+      assert.deepEqual([...spend.keys()], [threadId]);
+    }).pipe(
+      Effect.provide(
+        ThreadSpend.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(UsageService.UsageService)({ listPricer: Effect.succeed(() => 0) }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                listProviderTurnsCompletedBetween: () => Effect.succeed([]),
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 
   const afterRootFixture = findReplayFixture("claude_background_subagent_after_root");
