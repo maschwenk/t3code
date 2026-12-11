@@ -1,0 +1,121 @@
+name: Mobile Fork Simulator
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Simulator build of {0}', inputs.ref || github.ref_name) || '' }}
+
+# T3 Fork for the iOS Simulator, built in Release with its JavaScript bundle inside, so it runs
+# without Metro and without a Mac of our own: download the artifact and install it on agent-sim
+# (an iPhone simulator on an x86 Linux box) or on any Apple silicon Mac's Simulator.
+# `scripts/mobile-fork-release.ts simulator` builds it from the fork's app config, with
+# over-the-air updates off and with pairing links that connect by themselves.
+#
+# - push to a voice/** branch: builds each pushed head that touches the app.
+# - workflow_dispatch: builds any branch or commit (`ref`), once this file is on main.
+on:
+  push:
+    branches: ["voice/**"]
+    paths:
+      - apps/mobile/**
+      - packages/**
+      - native/**
+      - assets/**
+      - patches/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - scripts/mobile-fork-release.ts
+      - .github/workflows/mobile-fork-simulator.yml
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to build (default the branch picked above)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    name: iOS simulator app
+    if: github.repository == 'maschwenk/t3code'
+    # Apple silicon with Xcode 27; standard GitHub-hosted runners are free on a public repository.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    concurrency:
+      # A newer push to the same branch replaces its build still running.
+      group: mobile-fork-simulator-${{ inputs.ref || github.ref }}
+      cancel-in-progress: true
+    env:
+      # The runner has 7 GB of memory; the bundler and Hermes share it with Xcode.
+      NODE_OPTIONS: --max-old-space-size=6144
+      # Xcode 27.1 builds T3 Fork's TestFlight releases, so the simulator app matches them.
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      # The build runs dependency scripts; it gets no token.
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - id: build
+        name: Name the build
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "OUT=$RUNNER_TEMP/t3-fork-simulator" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile...
+
+      # Pods that are not in node_modules: React Native's prebuilt core, Hermes, Clerk's and
+      # Google's pods. A stale entry only costs the downloads it lacks.
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: fork-simulator-cocoapods-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/*/*.podspec', 'apps/mobile/modules/*/ios/*.podspec') }}
+          restore-keys: fork-simulator-cocoapods-v1-${{ runner.arch }}-
+
+      # Swift packages the voice module pulls in (FluidAudio), cloned by xcodebuild.
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/t3-fork-simulator/DerivedData/SourcePackages
+          key: fork-simulator-spm-v1-${{ runner.arch }}-${{ hashFiles('apps/mobile/modules/*/ios/*/Package.swift') }}
+          restore-keys: fork-simulator-spm-v1-${{ runner.arch }}-
+
+      - name: Build
+        run: node scripts/mobile-fork-release.ts simulator "$OUT"
+
+      - name: Upload the app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-fork-simulator-${{ steps.build.outputs.sha }}
+          path: ${{ runner.temp }}/t3-fork-simulator/*.zip
+          if-no-files-found: error
+          # Already a zip; compressing it again only costs time.
+          compression-level: 0
+          retention-days: 14
+
+      - name: Summary
+        env:
+          SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          zip="$(ls "$OUT"/*.zip)"
+          plist="$RUNNER_TEMP/Info.plist"
+          unzip -p "$zip" '*.app/Info.plist' > "$plist"
+          bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$plist")"
+          schemes="$(plutil -convert json -o - "$plist" | jq -r '[.CFBundleURLTypes[]?.CFBundleURLSchemes[]?] | join(", ")')"
+          {
+            echo "### T3 Fork simulator app"
+            echo
+            echo "Commit \`$SHA\`, bundle id \`$bundle_id\`, URL schemes: $schemes. $(du -h "$zip" | cut -f1) zipped, arm64 only."
+            echo
+            echo '```sh'
+            echo "gh run download $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY -n t3-fork-simulator-$SHA -D t3-fork-simulator-$SHA"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
