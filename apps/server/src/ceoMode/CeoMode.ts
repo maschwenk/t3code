@@ -85,6 +85,8 @@ const SNOOZE_TOMORROW: ReadonlyArray<SnoozePresetSetting> = [
 const CHANGE_BATCH = "250 millis";
 /** Briefs written at once. A strong model takes minutes per card, and the rest wait their turn. */
 const BRIEF_WRITES_AT_ONCE = 3;
+/** How long the quick summary stands in for a brief whose writer failed before it tries again. */
+const FALLBACK_RETRY_MS = 10 * 60_000;
 
 // A writer hands back decoded content (`after`, defaults filled), so the decoded side is what gets checked.
 const validateContent = Schema.decodeUnknownEffect(Schema.toType(CeoBriefContent));
@@ -122,6 +124,16 @@ interface PendingAction {
 interface BriefSlot {
   readonly briefKey: string;
   readonly state: CeoBriefState;
+}
+
+/** A fallback brief for `briefKey`, written at least `ageMs` ago. */
+function isFallback(slot: BriefSlot | undefined, briefKey: string, nowMs: number, ageMs = 0) {
+  return (
+    slot?.briefKey === briefKey &&
+    slot.state.status === "ready" &&
+    slot.state.brief.writer.fallback !== undefined &&
+    nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(slot.state.brief.writtenAt)) >= ageMs
+  );
 }
 
 export class CeoMode extends Context.Service<
@@ -329,11 +341,14 @@ const make = Effect.gen(function* () {
     function* (entry: LineCard) {
       const threadId = entry.shell.id;
       const startedAtMs = yield* Clock.currentTimeMillis;
-      briefs.set(threadId, {
-        briefKey: entry.briefKey,
-        state: { status: "writing", startedAt: iso(startedAtMs) },
-      });
-      yield* rebuild();
+      // A retried fallback stays on the card until the new brief replaces it.
+      if (!isFallback(briefs.get(threadId), entry.briefKey, startedAtMs)) {
+        briefs.set(threadId, {
+          briefKey: entry.briefKey,
+          state: { status: "writing", startedAt: iso(startedAtMs) },
+        });
+        yield* rebuild();
+      }
       const request = entry.shell.pendingRuntimeRequest;
       if (request !== null && !questions.has(request.id)) yield* loadQuestion(threadId, request.id);
       const written = yield* Effect.gen(function* () {
@@ -368,7 +383,8 @@ const make = Effect.gen(function* () {
           },
         };
         briefs.set(threadId, { briefKey: entry.briefKey, state: { status: "ready", brief } });
-        yield* store.putBrief(brief);
+        // A fallback is retried later, so only a writer's own brief outlives this process.
+        if (brief.writer.fallback === undefined) yield* store.putBrief(brief);
       } else {
         yield* Effect.logWarning("CEO mode brief failed", { threadId, cause: written.cause });
         briefs.set(threadId, {
@@ -409,9 +425,19 @@ const make = Effect.gen(function* () {
       onNone: () => 0,
       onSome: (value) => value.ceoReadAheadDepth,
     });
+    const nowMs = yield* Clock.currentTimeMillis;
     for (const entry of line.slice(0, depth)) {
       const threadId = entry.shell.id;
-      if (briefs.get(threadId)?.briefKey === entry.briefKey) continue;
+      const slot = briefs.get(threadId);
+      if (slot?.briefKey === entry.briefKey) {
+        if (
+          isFallback(slot, entry.briefKey, nowMs, FALLBACK_RETRY_MS) &&
+          !(yield* FiberMap.has(writes, threadId))
+        ) {
+          yield* FiberMap.run(writes, threadId, writeBrief(entry));
+        }
+        continue;
+      }
       const cached = yield* store.getBrief(threadId, entry.briefKey);
       if (Option.isSome(cached)) {
         briefs.set(threadId, {

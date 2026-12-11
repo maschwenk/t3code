@@ -168,8 +168,11 @@ function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
   };
 }
 
-/** A writer that answers at once, or, given a gate, only once the gate opens. */
-const layerWriter = (gate: Deferred.Deferred<void> | undefined) =>
+/**
+ * A writer that answers at once, or, given a gate, only once the gate opens. Its first
+ * `fallbacks` answers are the quick summary standing in, as the agent writer's are when it fails.
+ */
+const layerWriter = (gate: Deferred.Deferred<void> | undefined, fallbacks = 0) =>
   Layer.effect(
     BriefWriter.BriefWriter,
     Effect.gen(function* () {
@@ -179,11 +182,17 @@ const layerWriter = (gate: Deferred.Deferred<void> | undefined) =>
           Effect.sync(() => world.briefRequests.push(request)).pipe(
             Effect.andThen(Queue.offer(world.requests, request)),
             Effect.andThen(gate === undefined ? Effect.void : Deferred.await(gate)),
-            Effect.as({
-              content: briefFor(request),
-              writerKind: "test",
-              modelSelection: request.modelSelection,
-            }),
+            // Counted once this request is recorded, so each write gets its own answer.
+            Effect.andThen(
+              Effect.sync(() => ({
+                content: briefFor(request),
+                writerKind: "test",
+                modelSelection: request.modelSelection,
+                ...(world.briefRequests.length <= fallbacks
+                  ? { fallback: { reason: "timed_out" as const } }
+                  : {}),
+              })),
+            ),
           ),
       });
     }),
@@ -196,10 +205,11 @@ function layerCeoMode(
     readonly enabled?: boolean;
     readonly readAheadDepth?: number;
     readonly gate?: Deferred.Deferred<void>;
+    readonly fallbacks?: number;
   } = {},
 ) {
   return CeoMode.layer.pipe(
-    Layer.provide(layerWriter(options.gate)),
+    Layer.provide(layerWriter(options.gate, options.fallbacks)),
     Layer.provideMerge(
       Layer.mergeAll(
         CeoStore.layer,
@@ -340,6 +350,42 @@ describe("CeoMode", () => {
           const cached = yield* store.getBrief(after.cards[0]!.threadId, after.cards[0]!.briefKey);
           assert.isTrue(Option.isSome(cached));
         }),
+      ),
+  );
+
+  it.effect(
+    "shows a fallback brief without keeping it, and tries the writer again after 10 minutes",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          const store = yield* CeoStore.CeoStore;
+          yield* open(ceo);
+          const first = yield* lineWhere(ceo, briefsReady(1));
+          const card = first.cards[0]!;
+          assert.deepStrictEqual(
+            card.brief.status === "ready" ? card.brief.brief.writer.fallback : undefined,
+            { reason: "timed_out" },
+          );
+          // Shown, but not stored, so a restart doesn't keep it either.
+          assert.isTrue(Option.isNone(yield* store.getBrief(card.threadId, card.briefKey)));
+
+          yield* TestClock.adjust("9 minutes");
+          assert.strictEqual(world.briefRequests.length, 1);
+          yield* TestClock.adjust("1 minute");
+          const retried = yield* lineWhere(
+            ceo,
+            (line) =>
+              line.cards[0]?.brief.status === "ready" &&
+              line.cards[0].brief.brief.writer.fallback === undefined,
+          );
+          assert.strictEqual(world.briefRequests.length, 2);
+          assert.strictEqual(retried.cards[0]?.briefKey, card.briefKey);
+          assert.isTrue(Option.isSome(yield* store.getBrief(card.threadId, card.briefKey)));
+        }),
+        { readAheadDepth: 1, fallbacks: 1 },
       ),
   );
 
