@@ -378,6 +378,29 @@ describe("createCeoVoiceSession: the working cue", () => {
     expect(h.audio.cue).toEqual([true, false]);
   });
 
+  it("marks mic audio that heard the cue as not speech, so its echo is never a new request", async () => {
+    const h = harness();
+    h.state("live");
+    h.session.typed("Merge it");
+    h.clock.advance(900);
+    expect(h.session.getView().working).toBe(true);
+    // The cue's echo, loud enough to pass for talking by level alone.
+    for (let chunk = 0; chunk < 4; chunk++) {
+      h.session.micAudio({ pcm: `echo-${chunk}`, durationMs: 40, level: 2_000, heardCue: true });
+      h.clock.advance(40);
+    }
+    expect(h.session.getView().working).toBe(true);
+    expect(h.session.getView().userSpeaking).toBe(false);
+    await h.answerAll();
+    await h.answerAll();
+    const echoes = h.sentEvents().filter((event) => event.type === "audio");
+    expect(echoes).toHaveLength(4);
+    expect(echoes.every((event) => event.type === "audio" && event.speech === false)).toBe(true);
+    // Talking past the cue is still heard.
+    h.talk(120);
+    expect(h.session.getView().working).toBe(false);
+  });
+
   it("stops when the user starts talking again, and waits while the session reconnects", () => {
     const h = harness();
     h.state("asleep");

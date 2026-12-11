@@ -124,11 +124,15 @@ export interface CeoVoiceSession {
   /** Shaped for `useSyncExternalStore`: the same object until something changed. */
   readonly getView: () => CeoVoiceView;
   readonly subscribe: (listener: () => void) => () => void;
-  /** One mic chunk of 20 to 500 ms; `level` is its RMS on the 16-bit scale. */
+  /**
+   * One mic chunk of 20 to 500 ms; `level` is its RMS on the 16-bit scale. `heardCue`: the
+   * platform's working sound was audible while it was captured, so its echo is not the user.
+   */
   readonly micAudio: (chunk: {
     readonly pcm: string;
     readonly durationMs: number;
     readonly level: number;
+    readonly heardCue?: boolean;
   }) => void;
   /** The player started playing assistant audio, or its queue ran dry. */
   readonly playbackChanged: (playing: boolean) => void;
@@ -537,7 +541,9 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     micAudio: (chunk) => {
       // Muted, the server ignores the mic, so nothing goes up and the user's talk is not a request.
       if (closed || !micOn() || chunk.pcm.length === 0) return;
-      const step = nextSpeech(speech, chunk);
+      // The server takes a talking user for a new request; the cue's echo must not look like one.
+      const cueEcho = chunk.heardCue === true && !speech.speaking;
+      const step = nextSpeech(speech, cueEcho ? { durationMs: chunk.durationMs, level: 0 } : chunk);
       speech = step.state;
       if (step.started) {
         setView({ userSpeaking: true });
@@ -547,7 +553,12 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
         setView({ userSpeaking: false });
         awaitAnswer(false);
       }
-      const entry: Queued = { event: { type: "audio", pcm: chunk.pcm }, audioMs: chunk.durationMs };
+      const entry: Queued = {
+        event: cueEcho
+          ? { type: "audio", pcm: chunk.pcm, speech: false }
+          : { type: "audio", pcm: chunk.pcm },
+        audioMs: chunk.durationMs,
+      };
       // Asleep, the server keeps only the last moment before speech: send from just before it.
       if (view.phase === "asleep" && !sendingWhileAsleep) {
         heldWhileAsleep = trimAudio([...heldWhileAsleep, entry], PRE_ROLL_MS);
