@@ -12,6 +12,8 @@ const TRANSCRIPT_BEHIND_MS = 600;
 const WORD_OPEN_MS = 300;
 /** Once the last word of the result came this long ago, its audio has surely played. */
 const SAID_FALLBACK_MS = 2_500;
+/** A word's transcript comes up to this long before its audio: 612 ms at most in testing. */
+const WORD_AHEAD_MS = 700;
 const MAX_WORDS = 400;
 
 const NUMBERS: Readonly<Record<string, string>> = {
@@ -44,6 +46,20 @@ const NUMBERS: Readonly<Record<string, string>> = {
 };
 
 /** A text's words as the relay compares them: lower case, no punctuation, numbers as digits. */
+/**
+ * How many of the result's words from `from` on make up `norm`, or 0: the transcript sometimes
+ * runs two together ("at9" for "at 9").
+ */
+function covers(expected: ReadonlyArray<string>, from: number, norm: string): number {
+  let joined = "";
+  for (const [offset, word] of expected.slice(from).entries()) {
+    joined += word;
+    if (joined === norm) return offset + 1;
+    if (joined.length >= norm.length) return 0;
+  }
+  return 0;
+}
+
 function matchWords(text: string): Array<string> {
   const words =
     text
@@ -119,8 +135,11 @@ export interface ResultRelay {
   readonly matching: boolean;
   /** Whether the voice started saying the result word for word. */
   readonly started: boolean;
-  /** Silence at the end of the voice's audio so far, in ms. */
-  readonly quietMs: number;
+  /**
+   * How long the voice has been quiet, in ms. A word counts as speech from its transcript on:
+   * its audio can follow `WORD_AHEAD_MS` later.
+   */
+  quietFor(nowMs: number): number;
   /** The whole result was heard and its last word has played out. */
   said(nowMs: number): boolean;
   /** Everything the voice said since the result went to it, the part relayed, and why. */
@@ -151,6 +170,7 @@ const NOTHING: RelayStep = { decided: [], shown: "" };
 export function makeResultRelay(): ResultRelay {
   let pos = 0;
   let quietMs = STRETCH_PAUSE_MS;
+  let wordAt = Number.NEGATIVE_INFINITY;
   let stretch: Stretch | null = null;
   let previous: Stretch | null = null;
   let words: Array<Word> = [];
@@ -183,8 +203,9 @@ export function makeResultRelay(): ResultRelay {
 
   const step = (current: Match, norm: string): boolean => {
     if (current.phase === "inside") {
-      if (norm === current.expected[current.matched]) {
-        current.matched += 1;
+      const taken = covers(current.expected, current.matched, norm);
+      if (taken > 0) {
+        current.matched += taken;
         if (current.matched === current.expected.length) current.phase = "after";
         return true;
       }
@@ -192,9 +213,10 @@ export function makeResultRelay(): ResultRelay {
       return false;
     }
     // Before the result, after a divergence, or reading it again: it starts at its first word.
-    if (norm === current.expected[0]) {
-      current.matched = 1;
-      current.phase = current.expected.length === 1 ? "after" : "inside";
+    const taken = covers(current.expected, 0, norm);
+    if (taken > 0) {
+      current.matched = taken;
+      current.phase = taken === current.expected.length ? "after" : "inside";
       return true;
     }
     if (current.phase === "inside") current.phase = "diverged";
@@ -317,8 +339,8 @@ export function makeResultRelay(): ResultRelay {
     get started() {
       return match !== null && (match.phase === "inside" || match.phase === "after");
     },
-    get quietMs() {
-      return quietMs;
+    quietFor(nowMs) {
+      return Math.min(quietMs, nowMs - wordAt - WORD_AHEAD_MS);
     },
     said(nowMs) {
       const current = match;
@@ -372,6 +394,7 @@ export function makeResultRelay(): ResultRelay {
     reset() {
       pos = 0;
       quietMs = STRETCH_PAUSE_MS;
+      wordAt = Number.NEGATIVE_INFINITY;
       stretch = null;
       previous = null;
       words = [];
@@ -401,6 +424,7 @@ export function makeResultRelay(): ResultRelay {
       return drain(nowMs);
     },
     text(fragment, nowMs) {
+      if (fragment.text.trim() !== "") wordAt = nowMs;
       const pieces = fragment.text.split(/\s+/);
       const continues = !/^\s/.test(fragment.text);
       for (const [index, raw] of pieces.entries()) {

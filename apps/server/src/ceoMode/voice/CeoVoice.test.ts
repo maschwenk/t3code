@@ -1,9 +1,10 @@
-import type {
-  CeoActInput,
-  CeoActResult,
-  CeoStreamItem,
-  CeoVoiceClientEvent,
-  CeoVoiceServerEvent,
+import {
+  type CeoActInput,
+  type CeoActResult,
+  type CeoStreamItem,
+  type CeoVoiceClientEvent,
+  type CeoVoiceServerEvent,
+  ThreadId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -11,6 +12,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -74,7 +76,8 @@ const toolCall = (name: string, input: unknown): VoiceToolCall => ({
   input,
 });
 
-const layerVoice = (world: World, dailyCapUsd = 20) => {
+/** `lines` sends the lines after the first, when a test needs the line to change. */
+const layerVoice = (world: World, dailyCapUsd = 20, lines?: Queue.Queue<CeoStreamItem>) => {
   const line: CeoStreamItem = {
     kind: "line",
     line: {
@@ -87,7 +90,9 @@ const layerVoice = (world: World, dailyCapUsd = 20) => {
     },
   };
   const ceoMode = CeoMode.CeoMode.of({
-    subscribe: Stream.make(line).pipe(Stream.concat(Stream.never)),
+    subscribe: Stream.make(line).pipe(
+      Stream.concat(lines === undefined ? Stream.never : Stream.fromQueue(lines)),
+    ),
     // Like CEO mode itself, a repeated action id gets its first answer back instead of acting.
     act: (input) =>
       Effect.sync(() => {
@@ -485,6 +490,23 @@ describe("CEO mode voice while Claude's result is read", () => {
   const MERGE = "Sending option one: merge the fix.";
   /** Chunks of speech in "Sending option one: merge the fix.", six words of three chunks each. */
   const MERGE_SPEECH = 18;
+  /** The line once the pick is in: the next card waits to be read. */
+  const NEXT_LINE: CeoStreamItem = {
+    kind: "line",
+    line: {
+      asOf: "2026-12-10T15:00:10.000Z",
+      cards: [
+        voiceCard({
+          threadId: ThreadId.make("thread:billing"),
+          title: "Run the billing migration",
+        }),
+      ],
+      toGo: 1,
+      working: 0,
+      pending: [],
+      notes: [],
+    },
+  };
 
   it.effect("asks the voice to read Claude's result word for word as soon as it is in", () => {
     const world = makeWorld();
@@ -580,4 +602,38 @@ describe("CEO mode voice while Claude's result is read", () => {
       }).pipe(Effect.provide(layerVoice(world)));
     },
   );
+
+  it.effect("does not read the next card over a result the voice has just started", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const lines = yield* Queue.unbounded<CeoStreamItem>();
+      yield* Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(world, "voice-n", MERGE);
+        yield* Queue.offer(lines, NEXT_LINE);
+        // The result's first word is transcribed during the pause, before its audio comes.
+        yield* speak(live, 10_000, ["I will look at that one for you now.", 600, MERGE, 1_000]);
+        yield* until("the next card to be read", () => sentOf(live, "card").length > 1);
+
+        assert.include(heard(user.events()).words, MERGE);
+        assert.notInclude(String(sentOf(live, "card")[1]?.content), MERGE);
+      }).pipe(Effect.provide(layerVoice(world, 20, lines)));
+    });
+  });
+
+  it.effect("relays a result whose transcript runs two of its words together", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(
+        world,
+        "voice-o",
+        "Snoozing until Monday at 9 AM.",
+      );
+      // "9" comes without a space before it, so it joins "at" like the rest of a word would.
+      yield* speak(live, 10_000, ["Snoozing until Monday at|9 AM.", 1_000]);
+
+      const { speech, words } = heard(user.events());
+      assert.strictEqual(speech, 5 * 3);
+      assert.include(words, "Monday at9 AM.");
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
 });

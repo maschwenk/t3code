@@ -622,8 +622,9 @@ const make = Effect.gen(function* () {
       activeTurns.size === 0 &&
       // A result still waiting for its word-for-word read goes before any card.
       (answer === null || answer.said || answer.read) &&
-      // While a result is matched, the voice's dropped words still count as talking.
-      (!relay.matching || relay.quietMs >= QUIET_GAP_MS) &&
+      // While a result is matched, the voice's dropped words count as talking, and so do words
+      // whose audio has not come yet: a card read then would cut off a result just starting.
+      (!relay.matching || relay.quietFor(nowMs) >= QUIET_GAP_MS) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -1215,7 +1216,7 @@ const make = Effect.gen(function* () {
       if (HOLD_VOICE_UNTIL_RESULT && answer !== null && !started && !answer.read) {
         const waited = nowMs - answer.since;
         const talking = relay.matching
-          ? relay.quietMs < QUIET_GAP_MS
+          ? relay.quietFor(nowMs) < QUIET_GAP_MS
           : outputTalkingUntil(output) > nowMs;
         if (
           phase === "live" &&
@@ -1252,7 +1253,7 @@ const make = Effect.gen(function* () {
           answer.reads < 2 &&
           phase === "live" &&
           nowMs - answer.readAt >= RESULT_ASK_AGAIN_MS &&
-          relay.quietMs >= RESULT_ASK_QUIET_MS
+          relay.quietFor(nowMs) >= RESULT_ASK_QUIET_MS
         ) {
           yield* readAnswer(nowMs);
         }
