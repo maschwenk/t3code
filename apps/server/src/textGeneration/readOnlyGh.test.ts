@@ -51,10 +51,6 @@ const PLANTED = {
   HTTPS_PROXY: "http://127.0.0.1:9",
 };
 
-// Added on the way, not passed: the fake CLI's /bin/sh launcher sets the first four, and macOS
-// sets the last in any process that loads CoreFoundation, node among them.
-const ADDED_ON_THE_WAY = new Set(["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]);
-
 interface Ran {
   readonly args: ReadonlyArray<string>;
   readonly env: Readonly<Record<string, string>>;
@@ -200,10 +196,19 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
     )("runs `$command` with only the environment the CLI needs", ({ args }) =>
       Effect.gen(function* () {
         const gh = yield* fakeGh("");
+        // The CLI started by hand with only the variables ./gh passes, to measure what any
+        // process gets on top on this machine (the launcher shell's PWD, macOS's
+        // __CF_USER_TEXT_ENCODING, a test runner's file tracer re-adding LD_PRELOAD).
+        const passed = readOnlyGhEnv(yield* HostProcess.Environment);
+        yield* run("/usr/bin/env", [
+          "-i",
+          ...Object.entries(passed).map(([name, value]) => `${name}=${value}`),
+          gh.path,
+        ]);
         const result = yield* run(yield* script(gh), args);
         expect(result.stderr).toBe("");
         expect(result.exitCode).toBe(0);
-        const [ran] = yield* gh.ran;
+        const [byHand, ran] = yield* gh.ran;
         expect(ran?.args).toEqual(args);
         const env = ran?.env ?? {};
         expect(env).toMatchObject({
@@ -211,10 +216,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",
         });
-        const passed = new Set(Object.keys(readOnlyGhEnv(yield* HostProcess.Environment)));
-        expect(
-          Object.keys(env).filter((name) => !passed.has(name) && !ADDED_ON_THE_WAY.has(name)),
-        ).toEqual([]);
+        const expected = new Set(Object.keys(byHand?.env ?? {}));
+        expect(Object.keys(env).filter((name) => !expected.has(name))).toEqual([]);
         for (const name of Object.keys(PLANTED).filter((name) => name !== "GH_PAGER")) {
           expect(env[name]).toBeUndefined();
         }
