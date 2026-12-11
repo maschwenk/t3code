@@ -1,3 +1,4 @@
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 
@@ -24,9 +25,12 @@ export function CeoFixedActions(props: {
   const gt = useGT();
   const { allows } = props;
   const inThread =
-    allows.replyOff === "approval"
-      ? gt`Open the thread to answer an approval.`
-      : gt`Open the thread to answer this question.`;
+    allows.replyOff === "unread"
+      ? // Untranslated on purpose: the server's refusal, word for word.
+        CEO_QUESTION_UNREAD_REASON
+      : allows.replyOff === "approval"
+        ? gt`Open the thread to answer an approval.`
+        : gt`Open the thread to answer this question.`;
   return (
     <View className="flex-row gap-1 px-2 pt-2">
       <FixedAction
@@ -36,7 +40,7 @@ export function CeoFixedActions(props: {
         hint={
           allows.settle
             ? undefined
-            : allows.replyOff === "approval"
+            : allows.replyOff === "approval" || allows.replyOff === "unread"
               ? inThread
               : gt`It waits on your answer. Answer or snooze it first.`
         }

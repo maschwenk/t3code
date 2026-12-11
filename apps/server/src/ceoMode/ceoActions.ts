@@ -2,6 +2,7 @@ import {
   type CeoBriefOption,
   type CeoCardAction,
   type CeoPendingQuestion,
+  CEO_QUESTION_UNREAD_REASON,
   CommandId,
   type DirectPushQuickReplyAction,
   type NextStepPill,
@@ -89,8 +90,6 @@ const choicePills = (question: CeoPendingQuestion): ReadonlyArray<NextStepPill> 
 const refused = (reason: string): CeoActionPlan => ({ kind: "refused", reason });
 
 const SIGN_OUT_REFUSAL = "CEO mode never signs a provider out. Send that from the thread.";
-const UNREAD_REFUSAL =
-  "CEO mode can't read what this thread asks yet. Open the thread to answer it.";
 const APPROVAL_REFUSAL = "Approvals are answered in the thread. Open it to approve or deny.";
 const IN_THREAD_REFUSAL = "This question can only be answered in the thread. Open it to answer.";
 const CHOICES_ONLY_REFUSAL =
@@ -128,7 +127,7 @@ function deliver(card: CeoCardContext, text: string): CeoStep | string {
 export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoActionPlan {
   if (action.kind === "skip") return { kind: "skip" };
   if (action.kind === "open") return { kind: "open" };
-  if (card.questionUnread) return refused(UNREAD_REFUSAL);
+  if (card.questionUnread) return refused(CEO_QUESTION_UNREAD_REASON);
   const question = card.question;
   if (question?.kind === "approval") return refused(APPROVAL_REFUSAL);
   const offered = optionPills(card.options);

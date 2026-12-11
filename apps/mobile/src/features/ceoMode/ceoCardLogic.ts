@@ -60,6 +60,18 @@ export function ceoSwipeHintProgress(along: number, across: number, extent: numb
 }
 
 /**
+ * Whether a committed drag springs back instead: right settles and up snoozes, which the card may
+ * not take now. Left skips and down leaves, which always work.
+ */
+export function ceoSwipeBlocked(
+  direction: CeoSwipeDirection,
+  allows: Pick<CeoCardAllows, "settle" | "snooze">,
+): boolean {
+  "worklet";
+  return (direction === "right" && !allows.settle) || (direction === "up" && !allows.snooze);
+}
+
+/**
  * What a swipe does: right settles, left skips, up snoozes to 8 AM tomorrow (the server's default
  * without a time). A swipe never sends: only a tap sends a message or answers a question.
  */
@@ -86,19 +98,26 @@ export interface CeoCardChoice {
 }
 
 /**
- * What a card can take, by the server's rules for a thread waiting on an answer: an approval
- * takes nothing (it is answered in the thread); a question can be settled only when the next
- * message answers it; a typed reply goes out as that message or as the question's own answer.
+ * What a card can take, by the server's rules for a thread waiting on an answer: a question CEO
+ * mode has not read, or an approval, takes nothing (open the thread instead); a question can be
+ * settled only when the next message answers it; a typed reply goes out as that message or as
+ * the question's own answer. Skip and open always work.
  */
 export interface CeoCardAllows {
   readonly settle: boolean;
   readonly snooze: boolean;
   readonly reply: boolean;
-  /** Why a typed reply is off: an approval, a question only the thread answers, or choices only. */
-  readonly replyOff: "approval" | "thread" | "choices" | null;
+  /**
+   * Why a typed reply is off: a question CEO mode can't read yet, an approval, a question only the
+   * thread answers, or choices only.
+   */
+  readonly replyOff: "unread" | "approval" | "thread" | "choices" | null;
 }
 
 export function ceoCardAllows(card: CeoCard): CeoCardAllows {
+  if (card.questionUnread) {
+    return { settle: false, snooze: false, reply: false, replyOff: "unread" };
+  }
   const question = card.question;
   if (question === null) return { settle: true, snooze: true, reply: true, replyOff: null };
   if (question.kind === "approval") {
@@ -122,7 +141,7 @@ export function ceoCardAllows(card: CeoCard): CeoCardAllows {
  */
 export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
   const question = card.question;
-  if (question?.kind === "approval") return [];
+  if (card.questionUnread || question?.kind === "approval") return [];
   if (
     question !== null &&
     question.answeredBy === "card" &&
