@@ -26,6 +26,7 @@ import {
   ceoSessionSummary,
   ceoChimeStep,
   ceoSwipeAction,
+  ceoSwipeBlocked,
   ceoSwipeDirection,
   type CeoTallyKind,
   ceoTallyKind,
@@ -454,6 +455,30 @@ describe("what a card shows", () => {
       { label: "Postgres", action: { kind: "choice", index: 0 }, recommended: false },
       { label: "SQLite", action: { kind: "choice", index: 1 }, recommended: false },
     ]);
+  });
+
+  it("takes only skip and open until CEO mode can read what the thread asks", () => {
+    // The thread waits on a question the machine hasn't read yet; the brief still has options.
+    const unread = card("w", { reason: "waiting", questionUnread: true });
+    const allows = ceoCardAllows(unread);
+
+    expect(allows).toEqual({ settle: false, snooze: false, reply: false, replyOff: "unread" });
+    expect(ceoCardChoices(unread)).toEqual([]);
+    // Right would settle and up would snooze: both spring back. Left skips and down leaves.
+    expect(
+      (["right", "up", "left", "down"] as const).map((way) => ceoSwipeBlocked(way, allows)),
+    ).toEqual([true, true, false, false]);
+
+    // The next line carries the question it read; the card takes its answers again.
+    const read = { ...unread, questionUnread: false, question: question(["Postgres", "SQLite"]) };
+    expect(ceoCardAllows(read)).toEqual({
+      settle: false,
+      snooze: true,
+      reply: true,
+      replyOff: null,
+    });
+    expect(ceoSwipeBlocked("up", ceoCardAllows(read))).toBe(false);
+    expect(ceoCardChoices(read).map((choice) => choice.label)).toEqual(["Postgres", "SQLite"]);
   });
 
   it("offers only the actions the server takes while a thread waits on an answer", () => {
