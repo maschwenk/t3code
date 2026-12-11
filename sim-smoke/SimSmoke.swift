@@ -24,6 +24,7 @@ struct SimSmokeApp: App {
         }
         HStack {
           Button("Legacy speech") { Task { await runner.legacySpeech() } }
+          Button("Dictation file") { Task { await runner.dictationFile() } }
         }
         ScrollView {
           VStack(alignment: .leading, spacing: 4) {
@@ -172,6 +173,51 @@ final class Runner: ObservableObject {
     } catch {
       log("speech: asset install FAILED after \(Int(Date().timeIntervalSince(start))) s: \(error)")
       return nil
+    }
+  }
+
+  /// DictationTranscriber, Apple's fallback module where SpeechTranscriber is unavailable.
+  func dictationFile() async {
+    guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
+      log("dictation file: en-US not supported")
+      return
+    }
+    let module = DictationTranscriber(locale: locale, preset: .longDictation)
+    let status = await AssetInventory.status(forModules: [module])
+    log("dictation file: en-US asset status \(status)")
+    if status != .installed {
+      let start = Date()
+      do {
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+          try await request.downloadAndInstall()
+        }
+        log(String(format: "dictation file: assets ready in %.0f s", Date().timeIntervalSince(start)))
+      } catch {
+        log("dictation file: asset install FAILED \(error)")
+        return
+      }
+    }
+    guard let url = Bundle.main.url(forResource: "speech", withExtension: "wav") else { return }
+    let start = Date()
+    do {
+      let audioFile = try AVAudioFile(forReading: url)
+      let analyzer = SpeechAnalyzer(modules: [module])
+      let collector = Task { () throws -> [String] in
+        var texts: [String] = []
+        for try await result in module.results where result.isFinal {
+          texts.append(String(result.text.characters))
+        }
+        return texts
+      }
+      if let last = try await analyzer.analyzeSequence(from: audioFile) {
+        try await analyzer.finalizeAndFinish(through: last)
+      } else {
+        await analyzer.cancelAndFinishNow()
+      }
+      let text = try await collector.value.joined(separator: " ")
+      log(String(format: "dictation file: OK in %.1f s: \"%@\"", Date().timeIntervalSince(start), text))
+    } catch {
+      log("dictation file: FAILED \(error)")
     }
   }
 
