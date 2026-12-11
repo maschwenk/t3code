@@ -27,6 +27,8 @@ export function CeoVoicePanel(props: {
   readonly echoCancellation: boolean;
   /** The user chose read-aloud: the mic is off. */
   readonly muted: boolean;
+  /** A call or another app took the audio; Resume takes it back. */
+  readonly paused: boolean;
   /** Set when the voice is on another card than the one shown. */
   readonly voiceCardTitle: string | null;
   /** Actions still inside their undo window, by the line. */
@@ -36,22 +38,24 @@ export function CeoVoicePanel(props: {
   readonly onToggleMic: () => void;
   readonly onWake: () => void;
   readonly onRetry: () => void;
+  readonly onResume: () => void;
 }) {
   const gt = useGT();
   const view = props.view;
   const action = view?.actions.at(-1) ?? null;
   const usage = view?.usage ?? null;
+  const paused = props.paused && props.problem === null;
   return (
     <View className="gap-2 px-3 pb-1">
       <View className="flex-row items-center gap-2">
-        <StateDot view={view} problem={props.problem} />
+        <StateDot view={view} problem={props.problem} paused={paused} />
         <AppText
           textRole="footnote"
           className="min-w-0 flex-1 font-t3-semibold text-foreground"
           numberOfLines={1}
           accessibilityLiveRegion="polite"
         >
-          <CeoVoiceStateText view={view} problem={props.problem} />
+          <CeoVoiceStateText view={view} problem={props.problem} paused={paused} />
         </AppText>
         {props.route === null || props.route.output === "" ? null : (
           <View className="max-w-32 flex-row items-center gap-1">
@@ -113,6 +117,9 @@ export function CeoVoicePanel(props: {
             }}
           />
         )}
+        {paused ? (
+          <Button size="compact" tone="primary" label={gt`Resume`} onPress={props.onResume} />
+        ) : null}
         <Button
           size="compact"
           tone={props.muted ? "primary" : "secondary"}
@@ -136,30 +143,36 @@ export function CeoVoicePanel(props: {
 function StateDot(props: {
   readonly view: CeoVoiceView | null;
   readonly problem: CeoVoiceProblem | null;
+  readonly paused: boolean;
 }) {
   const phase = props.view?.phase ?? "starting";
   const className =
     props.problem !== null || phase === "ended" || phase === "capped"
       ? "bg-danger-foreground"
-      : phase === "live"
-        ? "bg-primary"
-        : phase === "asleep"
-          ? "bg-foreground-muted"
-          : "bg-warning-foreground";
+      : props.paused
+        ? "bg-warning-foreground"
+        : phase === "live"
+          ? "bg-primary"
+          : phase === "asleep"
+            ? "bg-foreground-muted"
+            : "bg-warning-foreground";
   return <View className={cn("size-2 rounded-full", className)} />;
 }
 
 function CeoVoiceStateText(props: {
   readonly view: CeoVoiceView | null;
   readonly problem: CeoVoiceProblem | null;
+  readonly paused: boolean;
 }) {
   const gt = useGT();
   const { view, problem } = props;
   if (problem?.kind === "busy") return gt`Voice is off while a dictation records.`;
   if (problem?.kind === "permission") {
-    return gt`Voice needs the microphone. Allow it for T3 in Settings.`;
+    return gt`Talking needs the microphone. Allow it for T3 in Settings.`;
   }
   if (problem?.kind === "audio") return gt`Audio stopped: ${{ message: problem.message }}`;
+  if (problem?.kind === "ended") return problem.message ?? gt`Voice ended.`;
+  if (props.paused) return gt`Paused: a call or another app has the audio.`;
   if (view === null) return gt`Starting voice`;
   switch (view.phase) {
     case "starting":

@@ -89,6 +89,28 @@ export interface CeoModeEnvironment {
 }
 
 /**
+ * One machine for CEO mode voice: whether it is connected now, and whether its last-known config
+ * offers voice with CEO mode on (null before any config arrived).
+ */
+export function useCeoVoiceMachine(environmentId: EnvironmentId): {
+  readonly connected: boolean;
+  readonly voice: boolean | null;
+} {
+  const { environments } = useEnvironments();
+  const environment = environments.find((entry) => entry.environmentId === environmentId);
+  const config = environment?.serverConfig ?? null;
+  return {
+    connected: environment?.connection.phase === "connected",
+    voice:
+      config === null
+        ? null
+        : config.environment.capabilities.ceoMode === true &&
+          config.environment.capabilities.ceoVoice === true &&
+          config.settings.ceoModeEnabled === true,
+  };
+}
+
+/**
  * The connected machines that offer CEO mode and have its Labs switch on. Everywhere else CEO
  * mode stays hidden.
  */

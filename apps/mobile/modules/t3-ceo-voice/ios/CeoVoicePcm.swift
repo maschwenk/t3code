@@ -73,6 +73,17 @@ struct PcmChunker {
   mutating func reset() {
     pending.removeAll(keepingCapacity: true)
   }
+
+  /// Samples held for the next chunk.
+  var pendingCount: Int { pending.count }
+
+  /// When each of `count` chunks just cut ended, in seconds, given that the samples appended
+  /// last end at `bufferEnd` and `pendingCount` of them wait for the next chunk.
+  func chunkEnds(count: Int, bufferEnd: Double, sampleRate: Double) -> [Double] {
+    let last = bufferEnd - Double(pending.count) / sampleRate
+    let chunkSeconds = Double(chunkFrames) / sampleRate
+    return (0..<count).map { last - Double(count - 1 - $0) * chunkSeconds }
+  }
 }
 
 /// The soft "working" sound while Claude works: one short, quiet blip per period, never words.
@@ -86,13 +97,18 @@ enum WorkingCue {
   static let echoSeconds = 0.2
 
   /// Whether a mic chunk captured from `start` to `end` could hold a blip, or its echo, of a cue
-  /// that began looping at `cueStart` (all in seconds on one clock).
-  static func heard(chunkStart start: Double, end: Double, cueStart: Double) -> Bool {
+  /// that began looping at `cueStart` and, if `cueStop` is set, stopped then (all in seconds on
+  /// one clock). A blip that started before the stop still echoes after it.
+  static func heard(
+    chunkStart start: Double, end: Double, cueStart: Double, cueStop: Double? = nil
+  ) -> Bool {
     guard end > cueStart else { return false }
     let audible = blipSeconds + echoSeconds
     // The first blip still audible when the chunk starts; blips are further apart than `audible`.
     let first = max(0, ((start - audible - cueStart) / periodSeconds).rounded(.down) + 1)
-    return cueStart + first * periodSeconds < end
+    let blip = cueStart + first * periodSeconds
+    if let cueStop, blip >= cueStop { return false }
+    return blip < end
   }
 
   static func period(sampleRate: Double) -> [Float] {

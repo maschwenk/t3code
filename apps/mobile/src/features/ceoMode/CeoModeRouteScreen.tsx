@@ -55,12 +55,14 @@ import {
   isCeoModeOff,
   useCeoModeEnvironments,
   useCeoViewResubscribes,
+  useCeoVoiceMachine,
 } from "./ceoModeState";
 import { CeoStatusStrip } from "./CeoStatusStrip";
 import { CeoSummaryText } from "./CeoSummaryText";
 import { CeoSwipeCard } from "./CeoSwipeCard";
 import { showCeoWrapUp } from "./ceoWrapUp";
 import { CeoVoicePanel } from "./voice/CeoVoicePanel";
+import { ceoActionWakesVoice, ceoVoiceOffered } from "./voice/ceoVoiceRules";
 import { useCeoVoice } from "./voice/useCeoVoice";
 
 /**
@@ -151,10 +153,12 @@ function CeoModeScreen(props: {
     return () => setCeoModeEnvironmentOnScreen(null);
   }, [props.environmentId]);
 
-  const voiceHere =
-    environments.find((environment) => environment.environmentId === props.environmentId)?.voice ===
-    true;
-  const readyModes = ceoReadyViewModes(ceoVoiceAudio !== null && voiceHere);
+  const voiceMachine = useCeoVoiceMachine(props.environmentId);
+  // Set once voice ran on this visit: from then on it stays through a dropped connection.
+  const [voiceUsed, setVoiceUsed] = useState(false);
+  const readyModes = ceoReadyViewModes(
+    ceoVoiceAudio !== null && ceoVoiceOffered(voiceMachine, voiceUsed),
+  );
   // Why voice fell back to text on this visit (capped, not set up); kept until a mode is picked.
   const [voiceStopped, setVoiceStopped] = useState<string | null>(null);
   const mode: CeoViewMode =
@@ -164,13 +168,20 @@ function CeoModeScreen(props: {
           AsyncResult.isSuccess(preferences) ? preferences.value.ceoModeLastMode : undefined,
           readyModes,
         );
+  const changeMode = (next: CeoViewMode) => {
+    if (!readyModes.has(next)) return;
+    setVoiceStopped(null);
+    if (next !== mode) void savePreferences({ ceoModeLastMode: next });
+  };
   const voice = useCeoVoice({
     environmentId: props.environmentId,
     active: mode !== "text",
     muted: mode === "readAloud",
     soundsMuted,
     title: gt`CEO mode`,
+    onMuteChange: (next) => changeMode(next ? "readAloud" : "voice"),
   });
+  if (voice.session !== null && !voiceUsed) setVoiceUsed(true);
   const voiceView = voice.view;
   if (voiceView?.textFallback === true && voiceStopped === null) {
     setVoiceStopped(voiceView.note ?? voiceView.failure?.message ?? gt`Voice stopped.`);
@@ -183,11 +194,6 @@ function CeoModeScreen(props: {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
   }, [voiceWorking]);
-  const changeMode = (next: CeoViewMode) => {
-    if (!readyModes.has(next)) return;
-    setVoiceStopped(null);
-    if (next !== mode) void savePreferences({ ceoModeLastMode: next });
-  };
   const voiceUnavailableHint =
     Platform.OS !== "ios"
       ? gt`Voice is on iPhone only for now.`
@@ -206,8 +212,8 @@ function CeoModeScreen(props: {
 
   /** Sends an action on a card already claimed, and gives the claim back once it is answered. */
   const send = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
-    // A tap counts as activity: it wakes a sleeping voice, which then reads the next card.
-    voice.session?.wake();
+    // A tap that acts counts as activity: it wakes a sleeping voice, which then reads the next card.
+    if (ceoActionWakesVoice(action)) voice.session?.wake();
     const cardKey = ceoCardKey(card);
     const clientActionId = uuidv4();
     const changesLine = action.kind !== "open";
@@ -399,6 +405,7 @@ function CeoModeScreen(props: {
           route={voice.route}
           echoCancellation={voice.echoCancellation}
           muted={mode === "readAloud"}
+          paused={voice.paused}
           voiceCardTitle={voiceCardTitle}
           undoableIds={new Set(undoable.map((action) => action.actionId))}
           undoneIds={voiceUndone}
@@ -406,6 +413,7 @@ function CeoModeScreen(props: {
           onToggleMic={() => changeMode(mode === "readAloud" ? "voice" : "readAloud")}
           onWake={() => voice.session?.wake()}
           onRetry={voice.retry}
+          onResume={voice.resume}
         />
       )}
       {voiceStopped === null || switchedOff ? null : (
