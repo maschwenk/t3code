@@ -129,12 +129,15 @@ function withSpend<A, E>(
       readonly runModel: string | null;
     }>;
     readonly asked?: Array<readonly [number, number]>;
+    readonly listPricer?: UsageService.UsageService["Service"]["listPricer"];
   } = {},
 ) {
   const layer = ThreadSpend.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(UsageService.UsageService)({ listPricer: Effect.succeed(pricer) }),
+        Layer.mock(UsageService.UsageService)({
+          listPricer: seed.listPricer ?? Effect.succeed(pricer),
+        }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           listProviderTurnsCompletedBetween: (since, until) =>
             Effect.sync(() => {
@@ -298,6 +301,41 @@ describe("ThreadSpend", () => {
       }),
     ),
   );
+
+  it.effect("never counts negative uncached input when subagent shares round up", () =>
+    withSpend(
+      Effect.gen(function* () {
+        const recorder = yield* ThreadSpendRecorder.ThreadSpendRecorder;
+        // Half reads, half writes, and three subagent tokens: both shares round 1.5 up to 2.
+        yield* recorder.turnCompleted({
+          driver: CLAUDE,
+          threadId: ThreadId.make("rounding"),
+          providerTurn: providerTurn(
+            "t-round",
+            turnUsage(tokens(0, 1, 1, 0), { inputTokens: 3, outputTokens: 7 }),
+            { startedMinutesAgo: 5, completedMinutesAgo: 0 },
+          ),
+        });
+        assert.deepStrictEqual((yield* spendOf("rounding"))?.tokens, tokens(0, 3, 2, 7));
+      }),
+    ),
+  );
+
+  it.effect("prices spend recorded before the rate table loaded once it has", () => {
+    let loaded = false;
+    return withSpend(
+      Effect.gen(function* () {
+        const recorder = yield* ThreadSpendRecorder.ThreadSpendRecorder;
+        yield* recorder.requestUpdated(
+          request("early", "t-early", "msg_early", tokens(0, 0, 0, 1_000)),
+        );
+        assert.strictEqual((yield* spendOf("early"))?.usd, 0);
+        loaded = true;
+        assert.closeTo((yield* spendOf("early"))?.usd ?? -1, 1_000 * 2e-5, 1e-12);
+      }),
+      { listPricer: Effect.sync(() => (loaded ? pricer : () => 0)) },
+    );
+  });
 
   it.effect("keeps an hour of spend and never recounts a long live turn", () =>
     withSpend(

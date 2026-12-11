@@ -14,7 +14,6 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -37,10 +36,9 @@ const SAMPLE_INTERVAL_MS = 30_000;
 const MAX_SAMPLE_GAP_MS = 75_000;
 // With no earlier sample to compare against, a second one this soon gives the first CPU reading.
 const BASELINE_GAP = "5 seconds";
-const READ_TIMEOUT = "15 seconds";
 const MAX_ENTRIES = 10;
 /**
- * A published family stays published until it falls below this share of every floor, so a
+ * A floor a family was published over keeps it published down to this share of that floor, so a
  * thread hovering at a floor does not make its badge blink every sample.
  */
 const HOLD_RATIO = 0.8;
@@ -56,8 +54,6 @@ export class ThreadLoad extends Context.Service<
   {
     /** Changes only; samples every 30 seconds while someone listens. */
     readonly stream: Stream.Stream<ThreadLoadSnapshot>;
-    /** The latest sample, taking one when none is recent; null where threads cannot be sampled. */
-    readonly read: Effect.Effect<ThreadLoadSnapshot | null>;
   }
 >()("t3/resourceTelemetry/ThreadLoad") {}
 
@@ -95,14 +91,14 @@ export interface ThreadLoadState {
   readonly previous:
     | (CpuInterval & { readonly cpuMsByThread: ReadonlyMap<ThreadId, number> })
     | null;
-  /** Families published last sample; they keep their badge down to `HOLD_RATIO` of a floor. */
-  readonly published: ReadonlySet<ThreadId>;
+  /** What each family published last sample was over; it holds those down to `HOLD_RATIO`. */
+  readonly published: ReadonlyMap<ThreadId, ReadonlyArray<ThreadLoadReason>>;
 }
 
 export const initialThreadLoadState: ThreadLoadState = {
   tracker: null,
   previous: null,
-  published: new Set(),
+  published: new Map(),
 };
 
 /**
@@ -370,11 +366,12 @@ export function measureThreadLoad(
       }),
       { cpuCores: 0, memoryBytes: 0, usdPerHour: 0 },
     );
-    const ratio = state.published.has(root) ? HOLD_RATIO : 1;
+    const held = state.published.get(root) ?? [];
+    const ratio = (reason: ThreadLoadReason) => (held.includes(reason) ? HOLD_RATIO : 1);
     const over: Record<ThreadLoadReason, boolean> = {
-      cpu: total.cpuCores >= THREAD_LOAD_FLOORS.cpuCores * ratio,
-      memory: total.memoryBytes >= THREAD_LOAD_FLOORS.memoryBytes * ratio,
-      spend: total.usdPerHour >= THREAD_LOAD_FLOORS.usdPerHour * ratio,
+      cpu: total.cpuCores >= THREAD_LOAD_FLOORS.cpuCores * ratio("cpu"),
+      memory: total.memoryBytes >= THREAD_LOAD_FLOORS.memoryBytes * ratio("memory"),
+      spend: total.usdPerHour >= THREAD_LOAD_FLOORS.usdPerHour * ratio("spend"),
     };
     const reasons = THREAD_LOAD_REASONS.filter((reason) => over[reason]);
     if (reasons.length === 0) continue;
@@ -404,7 +401,7 @@ export function measureThreadLoad(
   return {
     state: {
       tracker,
-      published: new Set(published.map((family) => family.threadId)),
+      published: new Map(published.map((family) => [family.threadId, family.reasons])),
       previous:
         interval === null
           ? null
@@ -479,18 +476,19 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threadSpend = yield* ThreadSpend.ThreadSpend;
   const state = yield* Ref.make(initialThreadLoadState);
-  // Only ids seen in the last sample stay, so threads of other T3 servers are asked about once.
+  // Only ids seen in the last sample stay. Unknown ids are asked about again each sample, in one
+  // batched lookup, since a thread's row can land after its agent's first process is sampled.
   const lineageCache = yield* Ref.make<Lineages>(new Map());
-  const latest = yield* Ref.make<{ readonly load: ThreadLoadSnapshot; readonly at: number } | null>(
-    null,
-  );
+  // Whether the last sample published any family, so a failed one clears badges instead of
+  // freezing them, and a sidecar that never samples publishes nothing at all.
+  const showing = yield* Ref.make(false);
 
   const resolveLineages = Effect.fnUntraced(function* (threadIds: ReadonlySet<ThreadId>) {
     const cache = yield* Ref.get(lineageCache);
     const resolved = new Map<ThreadId, OrchestrationV2AppThreadLineage | null>();
     let pending = [...threadIds];
     for (let depth = 0; pending.length > 0 && depth < MAX_LINEAGE_DEPTH; depth++) {
-      const missing = pending.filter((id) => !resolved.has(id) && !cache.has(id));
+      const missing = pending.filter((id) => !resolved.has(id) && (cache.get(id) ?? null) === null);
       const fetched =
         missing.length === 0
           ? new Map<ThreadId, OrchestrationV2AppThreadLineage>()
@@ -498,7 +496,7 @@ const make = Effect.gen(function* () {
       const parents: Array<ThreadId> = [];
       for (const id of pending) {
         if (resolved.has(id)) continue;
-        const lineage = cache.has(id) ? (cache.get(id) ?? null) : (fetched.get(id) ?? null);
+        const lineage = cache.get(id) ?? fetched.get(id) ?? null;
         resolved.set(id, lineage);
         if (lineage !== null && !isListedThreadLineage(lineage) && lineage.parentThreadId) {
           parents.push(lineage.parentThreadId);
@@ -539,19 +537,30 @@ const make = Effect.gen(function* () {
       floors: THREAD_LOAD_FLOORS,
       threads: threadLoadEntries(measured.families, liveThreadIds, globalThis.process.pid),
     };
-    yield* Ref.set(latest, { load, at: yield* Clock.currentTimeMillis });
     return { load, baseline: measured.state.previous === null };
   });
 
   const tick = Effect.gen(function* () {
     const first = yield* sampleOnce();
-    if (!first.baseline) return first.load;
-    yield* Effect.sleep(BASELINE_GAP);
-    return (yield* sampleOnce()).load;
+    const load = first.baseline
+      ? yield* Effect.andThen(Effect.sleep(BASELINE_GAP), sampleOnce())
+      : first;
+    yield* Ref.set(showing, load.load.threads.length > 0);
+    return load.load;
   }).pipe(
-    // A sidecar without thread usage, or one restarting, publishes nothing until it can.
+    // A sidecar without thread usage publishes nothing. One that stops answering clears what was
+    // showing rather than leave old numbers up, then publishes again once it can.
     Effect.catch((error) =>
-      Effect.logDebug("Thread load sample skipped", { reason: error._tag }).pipe(Effect.as(null)),
+      Effect.gen(function* () {
+        yield* Effect.logDebug("Thread load sample skipped", { reason: error._tag });
+        if (!(yield* Ref.getAndSet(showing, false))) return null;
+        return {
+          sampledAt: yield* Clock.currentTimeMillis,
+          intervalMs: SAMPLE_INTERVAL_MS,
+          floors: THREAD_LOAD_FLOORS,
+          threads: [],
+        } satisfies ThreadLoadSnapshot;
+      }),
     ),
   );
 
@@ -564,18 +573,7 @@ const make = Effect.gen(function* () {
     Stream.share({ capacity: 1, strategy: "sliding", replay: 1 }),
   );
 
-  const read = Effect.gen(function* () {
-    const recent = yield* Ref.get(latest);
-    if (recent !== null && (yield* Clock.currentTimeMillis) - recent.at <= 2 * SAMPLE_INTERVAL_MS) {
-      return recent.load;
-    }
-    const head = yield* Stream.runHead(stream).pipe(Effect.timeoutOption(READ_TIMEOUT));
-    return Option.isSome(head) && Option.isSome(head.value)
-      ? head.value.value
-      : ((yield* Ref.get(latest))?.load ?? null);
-  });
-
-  return ThreadLoad.of({ stream, read });
+  return ThreadLoad.of({ stream });
 });
 
 export const layer = Layer.effect(ThreadLoad, make);

@@ -258,13 +258,22 @@ describe("measureThreadLoad", () => {
     );
   });
 
-  it("keeps a published family until it drops below 80% of every floor", () => {
+  it("holds a published family down to 80% of the floors it was over, and only those", () => {
     const thread = id("hovering");
     const lineages = new Map([[thread, listed(thread)]]);
     const at = (sampledAt: number, footprintBytes: number) =>
       usage(sampledAt, [proc({ pid: 10, threadId: thread, footprintBytes })]);
-    const published = (state: ThreadLoadState, sampledAt: number, footprintBytes: number) =>
-      sample(state, { lineages, usage: at(sampledAt, footprintBytes) });
+    const published = (
+      state: ThreadLoadState,
+      sampledAt: number,
+      footprintBytes: number,
+      usd = 0,
+    ) =>
+      sample(state, {
+        lineages,
+        usage: at(sampledAt, footprintBytes),
+        spend: new Map([[thread, { usd, tokens: NO_TOKENS }]]),
+      });
 
     const under = published(initialThreadLoadState, 100_000, 3.5 * GiB);
     assert.deepEqual(under.entries, []);
@@ -273,7 +282,8 @@ describe("measureThreadLoad", () => {
       over.entries.map((entry) => entry.reasons),
       [["memory"]],
     );
-    const dipped = published(over.state, 160_000, 3.5 * GiB);
+    // Spend at 90% of its floor was never over it, so the hold does not flag it.
+    const dipped = published(over.state, 160_000, 3.5 * GiB, 0.9 * THREAD_LOAD_FLOORS.usdPerHour);
     assert.deepEqual(
       dipped.entries.map((entry) => entry.reasons),
       [["memory"]],
@@ -465,9 +475,37 @@ describe("ThreadLoad", () => {
   it.effect("publishes nothing from a sidecar that cannot sample threads", () =>
     Effect.gen(function* () {
       const threadLoad = yield* ThreadLoad;
-      const read = yield* Effect.forkChild(threadLoad.read);
-      yield* TestClock.adjust("15 seconds");
-      assert.isNull(yield* Fiber.join(read));
+      const published = yield* Stream.take(threadLoad.stream, 1).pipe(
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* TestClock.adjust("95 seconds");
+      assert.isUndefined(published.pollUnsafe());
     }).pipe(Effect.provide(layerWith())),
   );
+
+  it.effect("clears what it showed when the sidecar stops answering", () => {
+    let calls = 0;
+    const threadUsage = Effect.suspend(() => {
+      const index = calls++;
+      return index < 2
+        ? Effect.succeed(
+            usage(index * 5_000, [proc({ pid: 10, threadId: root, footprintBytes: 5 * GiB })]),
+          )
+        : Effect.fail(new NativeTelemetryClient.NativeTelemetryExited({ exitCode: 1 }));
+    });
+    return Effect.gen(function* () {
+      const threadLoad = yield* ThreadLoad;
+      const published = yield* Stream.take(threadLoad.stream, 2).pipe(
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* TestClock.adjust("35 seconds");
+      const loads = yield* Fiber.join(published);
+      assert.deepEqual(
+        loads.map((load) => load.threads.length),
+        [1, 0],
+      );
+    }).pipe(Effect.provide(layerWith(threadUsage)));
+  });
 });

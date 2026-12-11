@@ -46,11 +46,15 @@ const WRITE_PRUNE_INTERVAL_MS = 60 * 1000;
 const ONE_HOUR_CACHE_MS = 60 * 60 * 1000;
 const NO_TOKENS: ThreadLoadTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
+/** Priced when read, so records made before the rate table loads are not stuck at $0. */
 interface SpendRecord {
   readonly atMs: number;
-  readonly usd: number;
   readonly tokens: ThreadLoadTokens;
   readonly cacheWrite1h: number;
+  readonly driver: string;
+  readonly model: string;
+  readonly speed: UsageSpeed;
+  readonly modelCalls?: number;
 }
 
 interface LiveTurn {
@@ -90,17 +94,7 @@ const scaleTokens = (tokens: ThreadLoadTokens, fraction: number): ThreadLoadToke
 const tokenCount = (tokens: ThreadLoadTokens) =>
   tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output;
 
-function priceTokens(
-  price: ListPricer,
-  input: {
-    readonly driver: string;
-    readonly model: string;
-    readonly tokens: ThreadLoadTokens;
-    readonly cacheWrite1h: number;
-    readonly speed: UsageSpeed;
-    readonly modelCalls?: number;
-  },
-): number {
+function priceTokens(price: ListPricer, input: SpendRecord): number {
   return price({
     driver: input.driver,
     model: input.model,
@@ -139,8 +133,12 @@ function turnTokens(usage: TurnTokenUsage): {
   if (other === undefined) return { own, other: NO_TOKENS };
   const readShare = ownInput > 0 ? cacheRead / ownInput : 0;
   const writeShare = ownInput > 0 ? cacheWrite / ownInput : 0;
-  const otherRead = Math.round(other.inputTokens * readShare);
-  const otherWrite = Math.round(other.inputTokens * writeShare);
+  // Rounded shares can overshoot the total by a token; uncached input never goes below zero.
+  const otherRead = Math.min(other.inputTokens, Math.round(other.inputTokens * readShare));
+  const otherWrite = Math.min(
+    other.inputTokens - otherRead,
+    Math.round(other.inputTokens * writeShare),
+  );
   return {
     own,
     other: {
@@ -199,7 +197,6 @@ const make = Effect.gen(function* () {
   };
 
   const addTurnRecord = (input: {
-    readonly price: ListPricer;
     readonly thread: ThreadState;
     readonly driver: ProviderDriverKind | undefined;
     readonly providerTurn: OrchestrationV2ProviderTurn;
@@ -227,16 +224,12 @@ const make = Effect.gen(function* () {
           : DateTime.toEpochMillis(input.providerTurn.completedAt),
       tokens,
       cacheWrite1h,
-      usd: priceTokens(input.price, {
-        driver: input.driver ?? "",
-        model:
-          input.providerTurn.model ?? input.usage.models?.[0] ?? input.fallbackModel ?? "unknown",
-        tokens,
-        cacheWrite1h,
-        speed: "standard",
-        // Context tiers apply per request; a turn's last prompt stands in for each of its requests.
-        ...(lastPrompt > 0 ? { modelCalls: Math.max(1, Math.round(prompt / lastPrompt)) } : {}),
-      }),
+      driver: input.driver ?? "",
+      model:
+        input.providerTurn.model ?? input.usage.models?.[0] ?? input.fallbackModel ?? "unknown",
+      speed: "standard",
+      // Context tiers apply per request; a turn's last prompt stands in for each of its requests.
+      ...(lastPrompt > 0 ? { modelCalls: Math.max(1, Math.round(prompt / lastPrompt)) } : {}),
     });
   };
 
@@ -245,7 +238,6 @@ const make = Effect.gen(function* () {
     update: ThreadSpendRecorder.ModelRequestUpdate,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
-    const price = yield* usage.listPricer;
     const thread = stateFor(update.threadId, nowMs);
     const key = `request:${update.requestId}`;
     const previous = thread.records.get(key);
@@ -263,14 +255,10 @@ const make = Effect.gen(function* () {
       atMs: nowMs,
       tokens,
       cacheWrite1h,
-      usd: priceTokens(price, {
-        driver: update.driver,
-        model: update.model,
-        tokens,
-        cacheWrite1h,
-        speed: update.speed ?? "standard",
-        modelCalls: 1,
-      }),
+      driver: update.driver,
+      model: update.model,
+      speed: update.speed ?? "standard",
+      modelCalls: 1,
     });
   });
 
@@ -288,7 +276,6 @@ const make = Effect.gen(function* () {
       return;
     }
     addTurnRecord({
-      price: yield* usage.listPricer,
       thread,
       driver: report.driver,
       providerTurn: report.providerTurn,
@@ -305,12 +292,10 @@ const make = Effect.gen(function* () {
       DateTime.makeUnsafe(startedAtMs - WINDOW_MS),
       until,
     );
-    const price = yield* usage.listPricer;
     for (const { threadId, providerTurn, runModel } of turns) {
       const turnUsage = providerTurn.turnTokenUsage;
       if (turnUsage === undefined) continue;
       addTurnRecord({
-        price,
         thread: stateFor(threadId, startedAtMs),
         driver: providerTurn.nativeTurnRef?.driver,
         providerTurn,
@@ -330,6 +315,7 @@ const make = Effect.gen(function* () {
   const lastHour = Effect.gen(function* () {
     yield* Fiber.join(seeding);
     const nowMs = yield* Clock.currentTimeMillis;
+    const price = yield* usage.listPricer;
     const spend = new Map<ThreadId, ThreadSpendWindow>();
     for (const [threadId, thread] of threads) {
       prune(threadId, thread, nowMs);
@@ -337,7 +323,7 @@ const make = Effect.gen(function* () {
       let usd = 0;
       let tokens = NO_TOKENS;
       for (const record of thread.records.values()) {
-        usd += record.usd;
+        usd += priceTokens(price, record);
         tokens = addTokens(tokens, record.tokens);
       }
       spend.set(threadId, { usd, tokens });
