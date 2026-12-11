@@ -20,7 +20,8 @@ public final class T3CeoVoiceModule: Module, CeoVoiceEngineDelegate {
 
     Events("onMic", "onPlayback", "onRemoteCommand", "onInterruption", "onRoute", "onError")
 
-    // A reloaded JS runtime creates a new module before the old one is released, so the newest wins.
+    // A reloaded JS runtime creates a new module before the old one is released: the newest wins,
+    // and a call the old runtime left running stops.
     OnCreate { [weak self] in
       if let self { CeoVoiceEngine.shared.attach(self) }
     }
@@ -75,8 +76,8 @@ public final class T3CeoVoiceModule: Module, CeoVoiceEngineDelegate {
     sendEvent("onRemoteCommand", ["command": command])
   }
 
-  func ceoVoiceInterruption(interrupted: Bool) {
-    sendEvent("onInterruption", ["interrupted": interrupted])
+  func ceoVoiceInterruption(interrupted: Bool, echoCancellation: Bool) {
+    sendEvent("onInterruption", ["interrupted": interrupted, "echoCancellation": echoCancellation])
   }
 
   func ceoVoiceRoute(_ route: [String: Any]) {

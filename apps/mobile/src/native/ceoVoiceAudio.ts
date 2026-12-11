@@ -24,8 +24,11 @@ interface CeoVoiceAudioEvents {
   readonly onPlayback: { readonly playing: boolean };
   /** A headset press or the lock screen's play button. */
   readonly onRemoteCommand: { readonly command: "togglePlayPause" | "play" | "pause" };
-  /** A call or Siri took the audio, or gave it back. */
-  readonly onInterruption: { readonly interrupted: boolean };
+  /**
+   * A call, Siri or another app took the audio, or it came back. `echoCancellation`: false only
+   * when it came back with the microphone open and no echo cancellation.
+   */
+  readonly onInterruption: { readonly interrupted: boolean; readonly echoCancellation: boolean };
   readonly onRoute: CeoVoiceRoute;
   readonly onError: { readonly message: string };
 }
@@ -47,10 +50,11 @@ export interface CeoVoiceAudioModule {
   setWorkingCue(on: boolean): void;
   /**
    * Opens (talk) or closes (read-aloud) the microphone, switching the audio session; resolves
-   * with whether echo cancellation runs.
+   * false only when the microphone is now open without echo cancellation. While paused, the
+   * switch waits for the audio to come back, and `onInterruption` reports echo cancellation then.
    */
   setCapture(on: boolean): Promise<boolean>;
-  /** Takes the audio back after a call or another app paused voice. */
+  /** Takes the audio back after a call or another app paused voice; `onInterruption` follows. */
   resume(): Promise<void>;
   addListener<K extends keyof CeoVoiceAudioEvents>(
     event: K,

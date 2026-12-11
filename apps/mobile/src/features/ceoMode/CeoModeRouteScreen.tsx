@@ -199,7 +199,7 @@ function CeoModeScreen(props: {
   /** Sends an action on a card already claimed, and gives the claim back once it is answered. */
   const send = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
     // A tap that acts counts as activity: it wakes a sleeping voice, which then reads the next card.
-    if (ceoActionWakesVoice(action)) voice.session?.wake();
+    if (ceoActionWakesVoice(action)) voice.wake();
     const cardKey = ceoCardKey(card);
     const clientActionId = uuidv4();
     const changesLine = action.kind !== "open";
@@ -397,7 +397,7 @@ function CeoModeScreen(props: {
           undoneIds={voiceUndone}
           onUndo={(actionId) => void undoAction(actionId)}
           onToggleMic={() => changeMode(mode === "readAloud" ? "voice" : "readAloud")}
-          onWake={() => voice.session?.wake()}
+          onWake={voice.wake}
           onRetry={voice.retry}
           onResume={voice.resume}
         />

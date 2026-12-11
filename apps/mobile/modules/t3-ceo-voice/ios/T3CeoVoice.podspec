@@ -8,6 +8,8 @@ Pod::Spec.new do |s|
   s.source = { :path => '.' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.source_files = '*.swift'
+  # The Swift engine calls the Objective-C exception catcher through the module's own header.
+  s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
+  s.source_files = '*.{h,m,swift}'
   s.frameworks = 'AVFoundation', 'MediaPlayer'
 end
