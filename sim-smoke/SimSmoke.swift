@@ -22,6 +22,9 @@ struct SimSmokeApp: App {
           Button("Mic 8s") { Task { await runner.micTest(seconds: 8) } }
           Button("Live speech 15s") { Task { await runner.liveSpeech(seconds: 15) } }
         }
+        HStack {
+          Button("Legacy speech") { Task { await runner.legacySpeech() } }
+        }
         ScrollView {
           VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(runner.lines.enumerated()), id: \.offset) { _, line in
@@ -169,6 +172,44 @@ final class Runner: ObservableObject {
     } catch {
       log("speech: asset install FAILED after \(Int(Date().timeIntervalSince(start))) s: \(error)")
       return nil
+    }
+  }
+
+  func legacySpeech() async {
+    let dictationLocales = await DictationTranscriber.supportedLocales
+    log("dictation: DictationTranscriber \(dictationLocales.count) supported locales")
+    let status = await withCheckedContinuation { continuation in
+      SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+    }
+    log("legacy: authorization \(status.rawValue)")
+    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) else {
+      log("legacy: no en-US recognizer")
+      return
+    }
+    log("legacy: isAvailable=\(recognizer.isAvailable) supportsOnDevice=\(recognizer.supportsOnDeviceRecognition)")
+    guard let url = Bundle.main.url(forResource: "speech", withExtension: "wav") else { return }
+    for onDevice in [true, false] {
+      let request = SFSpeechURLRecognitionRequest(url: url)
+      request.requiresOnDeviceRecognition = onDevice
+      let start = Date()
+      do {
+        let text: String = try await withCheckedThrowingContinuation { continuation in
+          var finished = false
+          recognizer.recognitionTask(with: request) { result, error in
+            if finished { return }
+            if let error {
+              finished = true
+              continuation.resume(throwing: error)
+            } else if let result, result.isFinal {
+              finished = true
+              continuation.resume(returning: result.bestTranscription.formattedString)
+            }
+          }
+        }
+        log(String(format: "legacy onDevice=%@: OK in %.1f s: \"%@\"", "\(onDevice)", Date().timeIntervalSince(start), text))
+      } catch {
+        log("legacy onDevice=\(onDevice): FAILED \(error)")
+      }
     }
   }
 
