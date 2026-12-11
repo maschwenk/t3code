@@ -15,23 +15,18 @@ import {
   preferredMicrophoneInput,
   rememberMicrophones,
 } from "../../lib/microphonePriority";
-import {
-  getLocalVoiceTranscriber,
-  type OnDeviceVoiceEngine,
-} from "../../native/voiceTranscription";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
+import { addLiveWordsListener, voiceCaptureContinuesInBackground } from "../../native/voiceCapture";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
-import {
-  voiceInputBlocksSubmission,
-  type VoiceTranscriber,
-} from "@t3tools/client-runtime/voice-input";
+import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
+import { dictationRouteAtom, type DictationEngineId } from "./dictationEngine";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
+import { liveWordsStore } from "./liveWords";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
 import { reportVoiceDictation, voiceRouteAtom } from "./voiceDestination";
-import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -60,28 +55,8 @@ function keepScreenAwake(tag: string): () => void {
 export const deviceMicrophoneOrder = (saved?: ReadonlyArray<MicrophoneEntry>) =>
   microphoneOrder(saved, Platform.OS === "android" ? "android" : "ios");
 
-export const localVoiceTranscribers = Atom.family((engine: OnDeviceVoiceEngine) =>
-  makePermissionStatusAtom<VoiceTranscriber | null | "checking">({
-    label: `mobile:voice-input:transcriber:${engine}`,
-    initial: "checking",
-    read: () => getLocalVoiceTranscriber(engine).catch(() => null),
-  }),
-);
-
-/**
- * "checking" until preferences load and the chosen engine's first availability probe settles;
- * re-probed on foreground. Waiting for preferences keeps a Parakeet choice from starting on Apple.
- */
-export const localVoiceTranscriberAtom = Atom.make((get) => {
-  const preferences = get(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(preferences)) return "checking";
-  return get(localVoiceTranscribers(preferences.value.onDeviceVoiceEngine ?? "system"));
-}).pipe(Atom.keepAlive);
-
 const voiceInputAvailableAtom = Atom.make((get) => {
-  const route = get(voiceRouteAtom);
-  if (route) return route.transcriber !== null;
-  const transcriber = get(localVoiceTranscriberAtom);
+  const { transcriber } = get(dictationRouteAtom);
   return transcriber !== null && transcriber !== "checking";
 });
 
@@ -99,13 +74,19 @@ export const voiceInputAtom = Atom.make((get) => {
   let keepAwakeSequence = 0;
   let audioToken: ReturnType<typeof acquireAudioSession> | null = null;
   let recordingMicrophoneOrder: ReadonlyArray<MicrophoneEntry> | null = null;
+  // The engine the current dictation started with.
+  let dictationEngine: DictationEngineId | null = null;
   const permission = createVoiceRecordingPermission(() => {
+    // iOS's native recorder keeps recording in the background and with the screen locked.
+    if (voiceCaptureContinuesInBackground && session.controller.currentState.phase !== "preparing")
+      return;
     void session.controller.appMovedToBackground();
   });
   const recorder = createLazyVoiceRecorder({
     getDestination: () => (registry.get(voiceRouteAtom) === null ? "local" : "environment"),
+    // On iOS the native recorder's WAV serves the Mac too.
     create: (destination) =>
-      destination === "local"
+      destination === "local" || Platform.OS === "ios"
         ? createVoiceRecorder(VOICE_RECORDING_OPTIONS)
         : new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS),
     onStatus: (status: RecordingStatus) => {
@@ -133,10 +114,9 @@ export const voiceInputAtom = Atom.make((get) => {
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
     getTranscriber: () => {
-      const route = registry.get(voiceRouteAtom);
-      if (route) return route.transcriber;
-      const transcriber = registry.get(localVoiceTranscriberAtom);
-      return transcriber === "checking" ? null : transcriber;
+      const route = registry.get(dictationRouteAtom);
+      dictationEngine = route.engine;
+      return route.transcriber === "checking" ? null : route.transcriber;
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {
@@ -177,16 +157,28 @@ export const voiceInputAtom = Atom.make((get) => {
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
     onOutcome: reportVoiceDictation,
   });
-  get.subscribe(voiceRouteAtom, (route) =>
+  get.subscribe(voiceRouteAtom, (route) => {
+    // A dictation Parakeet V2 reads on this iPhone doesn't depend on the Mac's connection.
+    if (dictationEngine === "parakeet-v2") return;
     session.controller.cancel(
       route === null
         ? "voice input switched to on-device"
         : route.transcriber === null
           ? "the environment connection dropped"
           : "the environment connection was replaced",
-    ),
-  );
+    );
+  });
+  // Live words show while recording only; words a finished recording reports late are dropped.
+  const liveWords = addLiveWordsListener((words) => {
+    if (session.controller.currentState.phase === "recording" && words.uri === recorder.uri)
+      liveWordsStore.set({ settled: words.settled, tentative: words.tentative });
+  });
+  const clearLiveWords = session.subscribe(() => {
+    if (session.getSnapshot().state.phase !== "recording") liveWordsStore.set(null);
+  });
   get.addFinalizer(() => {
+    liveWords?.remove();
+    clearLiveWords();
     permission.dispose();
     session.dispose();
     recorder.release();

@@ -183,6 +183,8 @@ export interface Preferences {
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly onDeviceVoiceEngine?: OnDeviceVoiceEngine;
+  /** On: English dictation uses Parakeet V2 on this iPhone once it is downloaded. Unset means off. */
+  readonly parakeetV2English?: boolean;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
   readonly toolCallVisibility?: ToolCallVisibility;
@@ -287,6 +289,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     onDeviceVoiceEngine?: OnDeviceVoiceEngine;
+    parakeetV2English?: boolean;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
@@ -440,6 +443,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (parsed.onDeviceVoiceEngine === "system" || parsed.onDeviceVoiceEngine === "parakeet") {
     preferences.onDeviceVoiceEngine = parsed.onDeviceVoiceEngine;
+  }
+  if (typeof parsed.parakeetV2English === "boolean") {
+    preferences.parakeetV2English = parsed.parakeetV2English;
   }
   if (typeof parsed.projectGroupingEnabled === "boolean") {
     preferences.projectGroupingEnabled = parsed.projectGroupingEnabled;
