@@ -36,6 +36,7 @@ import {
   buildPrContentPrompt,
   buildSettlementReplyPrompt,
   buildNextStepProfilePrompt,
+  buildCeoVoiceTurnPrompt,
   buildNextStepsPrompt,
   buildThreadTitlePrompt,
   buildWatchReviewPrompt,
@@ -454,6 +455,15 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       modelSelection: input.modelSelection,
     });
   });
+  const ceoVoiceTurn: ProviderTextGeneration["ceoVoiceTurn"] = Effect.fn(
+    "MuseTextGeneration.ceoVoiceTurn",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "ceoVoiceTurn",
+      ...buildCeoVoiceTurnPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+  });
   return {
     generateCommitMessage,
     generatePrContent,
@@ -466,6 +476,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     checkSettlementReply,
     suggestNextPrompt,
     summarizeNextStepProfile,
+    ceoVoiceTurn,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
 });

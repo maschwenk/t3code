@@ -82,6 +82,7 @@ const CODEX_THREAD_SOURCE = {
   suggestNextPrompt: "suggest_next_prompt",
   summarizeNextStepProfile: "summarize_next_step_profile",
   writeCeoBrief: "write_ceo_brief",
+  ceoVoiceTurn: "ceo_voice_turn",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (

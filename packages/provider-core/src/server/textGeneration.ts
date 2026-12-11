@@ -225,6 +225,20 @@ export interface NextStepProfileResult {
   learned: string;
 }
 
+export interface CeoVoiceTurnInput {
+  cwd: string;
+  /** One spoken request as a single prompt: the instructions, the tools and the conversation. */
+  prompt: string;
+  modelSelection: ModelSelection;
+}
+
+export interface CeoVoiceTurnResult {
+  /** A spoken answer when no tool is called; empty otherwise. */
+  say: string;
+  /** Each tool to call, with its input written as a JSON object in a string. */
+  toolCalls: ReadonlyArray<{ readonly name: string; readonly input: string }>;
+}
+
 export interface ReviewGuideStackLayer {
   readonly number: number;
   readonly title: string | null;
@@ -344,4 +358,9 @@ export interface ProviderTextGeneration {
   readonly writeCeoBrief?: (
     input: CeoBriefInput,
   ) => Effect.Effect<CeoBriefCardJson, TextGenerationError>;
+
+  /** Answers one request in CEO mode's voice with the tools to call, which the server checks. */
+  readonly ceoVoiceTurn: (
+    input: CeoVoiceTurnInput,
+  ) => Effect.Effect<CeoVoiceTurnResult, TextGenerationError>;
 }

@@ -77,6 +77,7 @@ const dependencies = Layer.mergeAll(
       checkSettlementReply: () => Effect.die("not used"),
       suggestNextPrompt: () => Effect.die("not used"),
       summarizeNextStepProfile: () => Effect.die("not used"),
+      ceoVoiceTurn: () => Effect.die("not used"),
     }),
   ),
 );
@@ -480,6 +481,7 @@ effectIt.effect("tells the client why transcript cleanup failed", () =>
           checkSettlementReply: () => Effect.die("not used"),
           suggestNextPrompt: () => Effect.die("not used"),
           summarizeNextStepProfile: () => Effect.die("not used"),
+          ceoVoiceTurn: () => Effect.die("not used"),
         }),
       ),
     );
