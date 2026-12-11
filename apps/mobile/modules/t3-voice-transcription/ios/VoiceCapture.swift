@@ -59,11 +59,8 @@ enum VoiceLog {
       .appendingPathComponent("voice-capture.log")
     let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
     lock.withLock { _ in
-      if let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int,
-        size > 512_000
-      {
-        try? FileManager.default.removeItem(at: url)
-      }
+      let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+      if size > 512_000 { try? FileManager.default.removeItem(at: url) }
       if let handle = try? FileHandle(forWritingTo: url) {
         handle.seekToEndOfFile()
         handle.write(Data(line.utf8))
@@ -102,7 +99,7 @@ protocol VoiceCaptureListener: AnyObject {
 final class VoiceCaptureRecorder: SharedObject {
   private static let target = AVAudioFormat(
     commonFormat: .pcmFormatInt16, sampleRate: Double(WavWriter.sampleRate), channels: 1,
-    interleaved: true)!
+    interleaved: true)
 
   private let queue = DispatchQueue(label: "t3.voice.capture", qos: .userInitiated)
   private let makeListener: (URL) -> VoiceCaptureListener?
@@ -262,14 +259,15 @@ final class VoiceCaptureRecorder: SharedObject {
   }
 
   private func convert(_ buffer: AVAudioPCMBuffer, ending: Bool = false) -> AVAudioPCMBuffer? {
+    guard let target = Self.target else { return nil }
     if converter?.inputFormat != buffer.format {
-      converter = AVAudioConverter(from: buffer.format, to: Self.target)
+      converter = AVAudioConverter(from: buffer.format, to: target)
       converter?.downmix = true
     }
     guard let converter else { return nil }
-    let ratio = Self.target.sampleRate / buffer.format.sampleRate
+    let ratio = target.sampleRate / buffer.format.sampleRate
     let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up) + 64)
-    guard let output = AVAudioPCMBuffer(pcmFormat: Self.target, frameCapacity: capacity) else {
+    guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
       return nil
     }
     let input = OneShotInput(buffer, ending: ending)
@@ -312,8 +310,7 @@ final class VoiceCaptureRecorder: SharedObject {
     // The resampler holds a few milliseconds back until it is told the stream ended.
     if recording, let converter, let writer,
       let empty = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: 1),
-      let tail = convert(empty, ending: true), let channel = tail.int16ChannelData?[0]
-    {
+      let tail = convert(empty, ending: true), let channel = tail.int16ChannelData?[0] {
       let count = min(Int(tail.frameLength), limitFrames - writer.frames)
       if count > 0 { try? writer.append(UnsafeBufferPointer(start: channel, count: count)) }
     }
@@ -333,8 +330,7 @@ final class VoiceCaptureRecorder: SharedObject {
     let center = NotificationCenter.default
     let session = AVAudioSession.sharedInstance()
     observers.append(
-      center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) {
-        [weak self] note in
+      center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { [weak self] note in
         guard
           let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
           AVAudioSession.InterruptionType(rawValue: raw) == .began
@@ -346,8 +342,7 @@ final class VoiceCaptureRecorder: SharedObject {
         }
       })
     observers.append(
-      center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) {
-        [weak self] _ in
+      center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
         self?.queue.async {
           VoiceLog.note("capture: media services were reset")
           self?.finishByItself()

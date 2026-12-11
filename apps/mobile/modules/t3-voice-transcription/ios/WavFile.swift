@@ -100,10 +100,10 @@ final class WavWriter {
   }
 
   private static func write(_ descriptor: Int32, _ bytes: UnsafeRawBufferPointer, at offset: Int) throws {
+    guard let base = bytes.baseAddress else { return }
     var written = 0
     while written < bytes.count {
-      let result = pwrite(
-        descriptor, bytes.baseAddress! + written, bytes.count - written, off_t(offset + written))
+      let result = pwrite(descriptor, base + written, bytes.count - written, off_t(offset + written))
       if result < 0 {
         if errno == EINTR { continue }
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

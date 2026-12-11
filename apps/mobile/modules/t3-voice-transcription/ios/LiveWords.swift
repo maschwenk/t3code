@@ -51,7 +51,11 @@ enum LiveWords {
       VoiceLog.note("live words: speech transcription isn't available on this device")
       return nil
     }
-    return AppleLiveWords(onUpdate: onUpdate)
+    guard let recorded = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: Double(WavWriter.sampleRate), channels: 1,
+      interleaved: true)
+    else { return nil }
+    return AppleLiveWords(inputFormat: recorded, onUpdate: onUpdate)
   }
 
   static let assetRequest = Mutex(false)
@@ -61,9 +65,6 @@ enum LiveWords {
 private final class AppleLiveWords: VoiceCaptureListener, @unchecked Sendable {
   /// Audio held while the recogniser gets ready; past this it gives up for this recording.
   private static let maximumPendingSeconds = 6.0
-  private static let inputFormat = AVAudioFormat(
-    commonFormat: .pcmFormatInt16, sampleRate: Double(WavWriter.sampleRate), channels: 1,
-    interleaved: true)!
 
   private struct State {
     var stopped = false
@@ -77,13 +78,16 @@ private final class AppleLiveWords: VoiceCaptureListener, @unchecked Sendable {
   }
 
   private let state = Locked(State())
+  /// The recorder's samples: 16 kHz mono 16-bit.
+  private let inputFormat: AVAudioFormat
   private let input: AsyncStream<AnalyzerInput>
   private let continuation: AsyncStream<AnalyzerInput>.Continuation
   private let onUpdate: @Sendable (LiveWordsUpdate) -> Void
   private var setup: Task<Void, Never>?
   private var reading: Task<Void, Never>?
 
-  init(onUpdate: @escaping @Sendable (LiveWordsUpdate) -> Void) {
+  init(inputFormat: AVAudioFormat, onUpdate: @escaping @Sendable (LiveWordsUpdate) -> Void) {
+    self.inputFormat = inputFormat
     self.onUpdate = onUpdate
     (input, continuation) = AsyncStream.makeStream(
       of: AnalyzerInput.self, bufferingPolicy: .bufferingNewest(128))
@@ -106,30 +110,8 @@ private final class AppleLiveWords: VoiceCaptureListener, @unchecked Sendable {
       requestAssets(for: transcriber, status: status, locale: locale)
       return giveUp("\(locale.identifier) model not on this device (\(status))")
     }
-    guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-      return giveUp("no audio format for \(locale.identifier)")
-    }
-    let analyzer = SpeechAnalyzer(
-      modules: [transcriber],
-      options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse))
-    do {
-      try await analyzer.prepareToAnalyze(in: format)
-    } catch {
-      return giveUp("prepare failed: \(error)")
-    }
-    let ready = state.withLock { state -> Bool in
-      guard !state.stopped else { return false }
-      state.analyzer = analyzer
-      state.analyzerFormat = format
-      if format != Self.inputFormat {
-        state.converter = AVAudioConverter(from: Self.inputFormat, to: format)
-      }
-      return true
-    }
-    guard ready else {
-      await analyzer.cancelAndFinishNow()
-      return
-    }
+    guard let prepared = await prepareAnalyzer(for: transcriber, locale: locale) else { return }
+    let (analyzer, format) = prepared
     reading = Task { [weak self] in
       do {
         for try await result in transcriber.results {
@@ -144,6 +126,48 @@ private final class AppleLiveWords: VoiceCaptureListener, @unchecked Sendable {
     } catch {
       return giveUp("start failed: \(error)")
     }
+    feedHeldAudio()
+    VoiceLog.note(
+      "live words: \(locale.identifier) ready in \(Int((ContinuousClock.now - started) / .milliseconds(1))) ms, \(Int(format.sampleRate)) Hz"
+    )
+  }
+
+  /// The analyzer, prepared and kept in `state`; nil when this recording gets no live words.
+  private func prepareAnalyzer(
+    for transcriber: SpeechTranscriber, locale: Locale
+  ) async -> (SpeechAnalyzer, AVAudioFormat)? {
+    guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+      giveUp("no audio format for \(locale.identifier)")
+      return nil
+    }
+    let analyzer = SpeechAnalyzer(
+      modules: [transcriber],
+      options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse))
+    do {
+      try await analyzer.prepareToAnalyze(in: format)
+    } catch {
+      giveUp("prepare failed: \(error)")
+      return nil
+    }
+    let inputFormat = self.inputFormat
+    let ready = state.withLock { state -> Bool in
+      guard !state.stopped else { return false }
+      state.analyzer = analyzer
+      state.analyzerFormat = format
+      if format != inputFormat {
+        state.converter = AVAudioConverter(from: inputFormat, to: format)
+      }
+      return true
+    }
+    guard ready else {
+      await analyzer.cancelAndFinishNow()
+      return nil
+    }
+    return (analyzer, format)
+  }
+
+  /// Audio recorded while the analyzer was getting ready.
+  private func feedHeldAudio() {
     let held = state.withLock { state -> [[Int16]] in
       defer {
         state.pending = []
@@ -154,9 +178,6 @@ private final class AppleLiveWords: VoiceCaptureListener, @unchecked Sendable {
     for chunk in held {
       chunk.withUnsafeBufferPointer { feed($0) }
     }
-    VoiceLog.note(
-      "live words: \(locale.identifier) ready in \(Int((ContinuousClock.now - started) / .milliseconds(1))) ms, \(Int(format.sampleRate)) Hz"
-    )
   }
 
   func append(_ samples: UnsafeBufferPointer<Int16>) {
@@ -194,18 +215,19 @@ private final class AppleLiveWords: VoiceCaptureListener, @unchecked Sendable {
   private func feed(_ samples: UnsafeBufferPointer<Int16>) {
     guard !samples.isEmpty,
       let source = AVAudioPCMBuffer(
-        pcmFormat: Self.inputFormat, frameCapacity: AVAudioFrameCount(samples.count))
+        pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(samples.count))
     else { return }
     source.frameLength = AVAudioFrameCount(samples.count)
     if let target = source.int16ChannelData?[0], let base = samples.baseAddress {
       target.update(from: base, count: samples.count)
     }
+    let inputRate = inputFormat.sampleRate
     let prepared = state.withLock { state -> (AVAudioPCMBuffer, CMTime)? in
       guard !state.stopped, let format = state.analyzerFormat else { return nil }
       var buffer = source
       if let converter = state.converter {
         let capacity = AVAudioFrameCount(
-          (Double(samples.count) * format.sampleRate / Self.inputFormat.sampleRate).rounded(.up) + 64)
+          (Double(samples.count) * format.sampleRate / inputRate).rounded(.up) + 64)
         guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
           return nil
         }
