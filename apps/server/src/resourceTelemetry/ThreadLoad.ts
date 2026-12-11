@@ -231,8 +231,8 @@ interface ProcessLoad {
   readonly threadId: ThreadId;
   readonly cpuCores: number;
   readonly memoryBytes: number;
-  readonly ppid: number;
-  readonly parentSampled: boolean;
+  /** The parent of its topmost sampled ancestor: 1 once that ancestor was orphaned. */
+  readonly rootPpid: number;
 }
 
 /** A root thread and its children over at least one floor, before rounding. */
@@ -293,7 +293,16 @@ export function measureThreadLoad(
   const windowMs = interval === null ? 0 : interval.elapsedMs + (previous?.elapsedMs ?? 0);
   const cores = (cpuMs: number) => (windowMs > 0 ? cpuMs / windowMs : 0);
   const owners = attributeProcesses(usage.processes, lineages);
-  const sampledPids = new Set(usage.processes.map((process) => process.pid));
+  const byPid = new Map(usage.processes.map((process) => [process.pid, process]));
+  const rootPpid = (pid: number) => {
+    let current = byPid.get(pid);
+    for (let depth = 0; current !== undefined && depth < 64; depth++) {
+      const parent = byPid.get(current.ppid);
+      if (parent === undefined) return current.ppid;
+      current = parent;
+    }
+    return current?.ppid ?? 0;
+  };
 
   const members = new Map<
     ThreadId,
@@ -322,8 +331,7 @@ export function measureThreadLoad(
       threadId: owner,
       cpuCores: cores(cpuMs + (previous?.cpuMsByProcess.get(key) ?? 0)),
       memoryBytes: process.footprintBytes,
-      ppid: process.ppid,
-      parentSampled: sampledPids.has(process.ppid),
+      rootPpid: rootPpid(process.pid),
     });
     processesByThread.set(owner, list);
   }
@@ -438,7 +446,7 @@ export function threadLoadEntries(
     leftRunning:
       family.processes.length > 0 &&
       !family.memberIds.some((id) => liveThreadIds.has(id)) &&
-      !family.processes.some((process) => process.ppid === serverPid),
+      !family.processes.some((process) => process.rootPpid === serverPid),
     reasons: family.reasons,
     children: family.children
       .map((child) => ({ threadId: child.threadId, ...roundUsage(child) }))
@@ -452,11 +460,10 @@ export function threadLoadEntries(
           threadId: process.threadId,
           cpuCores: rounded.cpuCores,
           memoryBytes: rounded.memoryBytes,
+          // The whole tree under an orphaned process was left behind with it.
           leftRunning:
-            process.ppid <= 1 ||
-            (!process.parentSampled &&
-              process.ppid !== serverPid &&
-              !liveThreadIds.has(process.threadId)),
+            process.rootPpid <= 1 ||
+            (process.rootPpid !== serverPid && !liveThreadIds.has(process.threadId)),
         };
       })
       .filter((process) => process.cpuCores > 0 || process.memoryBytes > 0)

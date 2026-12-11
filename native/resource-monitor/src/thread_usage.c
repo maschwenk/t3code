@@ -49,6 +49,27 @@ long t3_process_env_value(int pid, const char *assignment, char *buffer, size_t 
     return 0;
 }
 
+// argv[0] from the same KERN_PROCARGS2 layout. Returns its length (setting *value_offset),
+// 0 when absent, -1 when unreadable.
+long t3_process_argv0(int pid, char *buffer, size_t capacity, size_t *value_offset) {
+    int mib[] = {CTL_KERN, KERN_PROCARGS2, pid};
+    size_t len = capacity;
+    if (sysctl(mib, 3, buffer, &len, NULL, 0) != 0 || len < sizeof(int)) return -1;
+    int argc = 0;
+    memcpy(&argc, buffer, sizeof(argc));
+    if (argc < 1) return 0;
+    const char *cursor = buffer + sizeof(argc);
+    const char *end = buffer + len;
+    const char *nul = memchr(cursor, '\0', (size_t)(end - cursor));
+    if (!nul) return 0;
+    cursor = nul;
+    while (cursor < end && *cursor == '\0') cursor++;
+    if (cursor >= end) return 0;
+    nul = memchr(cursor, '\0', (size_t)(end - cursor));
+    *value_offset = (size_t)(cursor - buffer);
+    return (long)(nul ? (size_t)(nul - cursor) : (size_t)(end - cursor));
+}
+
 struct t3_process_usage {
     uint64_t cpu_time_ns;
     uint64_t child_cpu_time_ns;

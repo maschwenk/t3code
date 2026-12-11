@@ -66,6 +66,27 @@ struct Usage {
 struct CachedThreadId {
     identity: Identity,
     thread_id: Option<String>,
+    /// argv[0]'s file name, read only when the short name is a bare version number.
+    display_name: Option<String>,
+}
+
+/// Claude Code runs from a binary named after its version, such as `2.1.327`.
+fn is_version_name(name: &[u8]) -> bool {
+    name.first().is_some_and(u8::is_ascii_digit)
+        && name.contains(&b'.')
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b'.')
+}
+
+fn command_file_name(argv0: &[u8]) -> Option<String> {
+    let name = argv0.rsplit(|&byte| byte == b'/').next()?;
+    (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
+}
+
+fn short_name_bytes(identity: &Identity) -> &[u8] {
+    let len = identity.1.iter().position(|&byte| byte == 0);
+    &identity.1[..len.unwrap_or(identity.1.len())]
 }
 
 #[derive(Default)]
@@ -108,20 +129,25 @@ impl ThreadUsageCollector {
         let mut reader = platform::EnvironmentReader::default();
         let mut roots = HashSet::new();
         for row in &rows {
-            let thread_id = match previous.remove(&row.pid) {
-                Some(cached) if cached.identity == row.identity => cached.thread_id,
-                _ => reader.thread_id(row.pid),
+            let cached = match previous.remove(&row.pid) {
+                Some(cached) if cached.identity == row.identity => cached,
+                _ => {
+                    let thread_id = reader.thread_id(row.pid);
+                    let display_name = (thread_id.is_some()
+                        && is_version_name(short_name_bytes(&row.identity)))
+                    .then(|| reader.argv0(row.pid).as_deref().and_then(command_file_name))
+                    .flatten();
+                    CachedThreadId {
+                        identity: row.identity,
+                        thread_id,
+                        display_name,
+                    }
+                }
             };
-            if thread_id.is_some() {
+            if cached.thread_id.is_some() {
                 roots.insert(row.pid);
             }
-            self.thread_ids.insert(
-                row.pid,
-                CachedThreadId {
-                    identity: row.identity,
-                    thread_id,
-                },
-            );
+            self.thread_ids.insert(row.pid, cached);
         }
 
         let tree = rows
@@ -134,20 +160,18 @@ impl ThreadUsageCollector {
             .filter(|row| included.contains(&row.pid))
             .filter_map(|row| {
                 let usage = platform::usage(row)?;
-                let name_len = row.identity.1.iter().position(|&byte| byte == 0);
-                let name = &row.identity.1[..name_len.unwrap_or(row.identity.1.len())];
+                let cached = self.thread_ids.get(&row.pid);
+                let name = cached
+                    .and_then(|cached| cached.display_name.clone())
+                    .unwrap_or_else(|| {
+                        String::from_utf8_lossy(short_name_bytes(&row.identity)).into_owned()
+                    });
                 Some(ThreadUsageProcess {
                     pid: row.pid,
                     ppid: row.ppid,
                     start_time_ms: row.start_time_ms,
-                    name: truncate_utf8(
-                        String::from_utf8_lossy(name).into_owned(),
-                        MAX_PROCESS_NAME_BYTES,
-                    ),
-                    thread_id: self
-                        .thread_ids
-                        .get(&row.pid)
-                        .and_then(|cached| cached.thread_id.clone()),
+                    name: truncate_utf8(name, MAX_PROCESS_NAME_BYTES),
+                    thread_id: cached.and_then(|cached| cached.thread_id.clone()),
                     cpu_time_ms: usage.cpu_time_ms,
                     child_cpu_time_ms: usage.child_cpu_time_ms,
                     footprint_bytes: usage.footprint_bytes,
@@ -198,6 +222,12 @@ mod platform {
             value_offset: *mut usize,
         ) -> c_long;
         fn t3_process_usage(pid: c_int, out: *mut ProcessUsage) -> c_int;
+        fn t3_process_argv0(
+            pid: c_int,
+            buffer: *mut c_char,
+            capacity: usize,
+            value_offset: *mut usize,
+        ) -> c_long;
     }
 
     extern "C" fn visit(
@@ -254,6 +284,23 @@ mod platform {
             };
             let len = usize::try_from(len).ok()?;
             thread_id_from_bytes(self.buffer.get(offset..offset.checked_add(len)?)?)
+        }
+
+        pub fn argv0(&mut self, pid: u32) -> Option<Vec<u8>> {
+            if self.buffer.is_empty() {
+                self.buffer = vec![0; unsafe { t3_args_max() }];
+            }
+            let mut offset = 0usize;
+            let len = unsafe {
+                t3_process_argv0(
+                    pid as c_int,
+                    self.buffer.as_mut_ptr().cast(),
+                    self.buffer.len(),
+                    &mut offset,
+                )
+            };
+            let len = usize::try_from(len).ok().filter(|len| *len > 0)?;
+            Some(self.buffer.get(offset..offset.checked_add(len)?)?.to_vec())
         }
     }
 
@@ -401,6 +448,16 @@ mod platform {
                 .find_map(|entry| entry.strip_prefix(assignment))
                 .and_then(thread_id_from_bytes)
         }
+
+        pub fn argv0(&mut self, pid: u32) -> Option<Vec<u8>> {
+            self.buffer.clear();
+            File::open(format!("/proc/{pid}/cmdline"))
+                .ok()?
+                .read_to_end(&mut self.buffer)
+                .ok()?;
+            let first = self.buffer.split(|&byte| byte == 0).next()?;
+            (!first.is_empty()).then(|| first.to_vec())
+        }
     }
 
     /// Resident plus swapped pages, the closest Linux match to the macOS footprint.
@@ -427,6 +484,23 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_a_version_named_binary_by_its_command() {
+        assert!(super::is_version_name(b"2.1.327"));
+        assert!(!super::is_version_name(b"node"));
+        assert!(!super::is_version_name(b"python3.14"));
+        assert!(!super::is_version_name(b"2024"));
+        assert_eq!(
+            super::command_file_name(b"/Users/me/.local/bin/claude").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            super::command_file_name(b"claude").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(super::command_file_name(b"/usr/bin/"), None);
+    }
 
     #[test]
     fn decodes_the_command_and_encodes_the_event() {

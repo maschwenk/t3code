@@ -371,9 +371,10 @@ describe("measureThreadLoad", () => {
       {
         threadId: idle,
         leftRunning: true,
+        // A child of a left-behind process was left behind with it.
         processes: [
           ["p300", true],
-          ["p301", false],
+          ["p301", true],
         ],
       },
     ]);
