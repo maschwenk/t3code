@@ -1,0 +1,166 @@
+import type { CeoCard, CeoLineReason } from "@t3tools/contracts";
+import { useGT } from "gt-react-native";
+import { Pressable, View } from "react-native";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { AppText } from "../../components/ui/AppText";
+import { useNowMinuteMs } from "../../lib/clock";
+import { cn } from "../../lib/cn";
+import { relativeTime } from "../../lib/time";
+import {
+  ceoBriefNotice,
+  ceoCardChoices,
+  ceoCardText,
+  type CeoBriefNotice,
+  type CeoCardChoice,
+} from "./ceoCardLogic";
+
+const REASON_ICONS: Record<CeoLineReason, AppSymbolName> = {
+  waiting: "questionmark.bubble",
+  finished: "checkmark.circle",
+  idle: "clock",
+  settled_too_early: "exclamationmark.circle",
+};
+
+/** What one card says: why it is in the line, what happened, what it needs, and the answers. */
+export function CeoCardContent(props: {
+  readonly card: CeoCard;
+  readonly onChoice: (choice: CeoCardChoice) => void;
+}) {
+  const gt = useGT();
+  const nowMs = useNowMinuteMs();
+  const { card } = props;
+  const text = ceoCardText(card);
+  const choices = ceoCardChoices(card);
+  const notice = ceoBriefNotice(card);
+  const reason =
+    card.reason === "waiting"
+      ? gt`Waiting on you`
+      : card.reason === "finished"
+        ? gt`Finished`
+        : card.reason === "idle"
+          ? gt({ context: "a thread the user has seen that is not running" })`Still open`
+          : gt`Settled too early`;
+  return (
+    <View className="flex-1 gap-3 px-5 pt-5 pb-4">
+      <View className="flex-row items-center gap-2">
+        <View className="flex-row items-center gap-1.5 rounded-full bg-secondary px-2.5 py-1">
+          <SymbolView
+            name={REASON_ICONS[card.reason]}
+            size={13}
+            tintColorClassName="accent-secondary-foreground"
+          />
+          <AppText textRole="caption" className="font-t3-semibold text-secondary-foreground">
+            {reason}
+          </AppText>
+        </View>
+        <AppText textRole="caption" className="text-foreground-muted">
+          {relativeTime(card.since, nowMs)}
+        </AppText>
+      </View>
+      <AppText
+        textRole="footnote"
+        className="font-t3-semibold text-foreground-secondary"
+        numberOfLines={2}
+      >
+        {card.title}
+      </AppText>
+      {text.headline === null ? null : (
+        <AppText textRole="title" className="font-t3-bold" numberOfLines={7}>
+          {text.headline}
+        </AppText>
+      )}
+      {text.needs === null ? null : (
+        <View className="gap-0.5">
+          <AppText textRole="label" className="font-t3-semibold text-foreground-muted">
+            {gt({ context: "label before what a thread needs from the user" })`Needs`}
+          </AppText>
+          <AppText textRole="body" numberOfLines={5}>
+            {text.needs}
+          </AppText>
+        </View>
+      )}
+      {text.question === null ? null : (
+        <View className="gap-0.5">
+          <AppText textRole="label" className="font-t3-semibold text-foreground-muted">
+            {gt({ context: "label before the question a thread asked" })`Asks`}
+          </AppText>
+          <AppText textRole="body" className="text-foreground-secondary" numberOfLines={4}>
+            {text.question}
+          </AppText>
+        </View>
+      )}
+      {notice === null ? null : <BriefNotice notice={notice} />}
+      {card.question?.kind === "approval" ? (
+        <AppText textRole="footnote" className="text-foreground-muted">
+          {gt`Approvals are answered in the thread. Open it to approve or deny.`}
+        </AppText>
+      ) : null}
+      {choices.length > 0 ? (
+        <View className="mt-1 gap-2">
+          {choices.map((choice) => (
+            <ChoiceButton
+              key={`${choice.action.kind}:${choice.action.index}`}
+              choice={choice}
+              onPress={() => props.onChoice(choice)}
+            />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function BriefNotice(props: { readonly notice: CeoBriefNotice }) {
+  const gt = useGT();
+  return (
+    <View className="flex-row items-center gap-2">
+      {props.notice === "writing" ? (
+        <AppActivityIndicator colorClassName="accent-foreground-muted" />
+      ) : (
+        <SymbolView
+          name={props.notice === "failed" ? "exclamationmark.triangle" : "info.circle"}
+          size={15}
+          tintColorClassName="accent-icon-muted"
+        />
+      )}
+      <AppText textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+        {props.notice === "writing"
+          ? gt`Writing the brief. Settle, snooze, skip, open and reply work now.`
+          : props.notice === "failed"
+            ? gt`The brief could not be written. The fixed actions still work.`
+            : gt`Quick brief from the run summary; nothing was checked.`}
+      </AppText>
+    </View>
+  );
+}
+
+function ChoiceButton(props: { readonly choice: CeoCardChoice; readonly onPress: () => void }) {
+  const gt = useGT();
+  const { choice } = props;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityHint={choice.recommended ? gt`The brief suggests this answer.` : undefined}
+      onPress={props.onPress}
+      className={cn(
+        "min-h-12 flex-row items-center gap-2 rounded-2xl px-4 py-3 active:opacity-70",
+        choice.recommended ? "bg-primary" : "bg-secondary",
+      )}
+    >
+      <AppText
+        className={cn(
+          "min-w-0 flex-1 font-t3-semibold",
+          choice.recommended ? "text-primary-foreground" : "text-secondary-foreground",
+        )}
+        numberOfLines={2}
+      >
+        {choice.label}
+      </AppText>
+      {choice.recommended ? (
+        <SymbolView name="star.fill" size={13} tintColorClassName="accent-primary-foreground" />
+      ) : null}
+    </Pressable>
+  );
+}

@@ -1,0 +1,343 @@
+import { useAtomValue } from "@effect/atom-react";
+import { CommonActions, type StaticScreenProps, useNavigation } from "@react-navigation/native";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  type CeoActInput,
+  type CeoCard,
+  type CeoCardAction,
+  CeoModeError,
+  EnvironmentId,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import * as Schema from "effect/Schema";
+import { useGT, useMessages } from "gt-react-native";
+import { useEffect, useReducer, useState } from "react";
+import { View } from "react-native";
+import { KeyboardStickyView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { CEO_READY_VIEW_MODES, ceoViewModeToOpen, type CeoViewMode } from "../../lib/ceoViewMode";
+import { uuidv4 } from "../../lib/uuid";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { ENVIRONMENT_REQUEST_INTERRUPTED, useEnvironmentQuery } from "../../state/query";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { setCeoModeEnvironmentOnScreen } from "../agent-awareness/notificationNavigation";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { CeoFixedActions, CeoReplyComposer } from "./CeoCardActions";
+import { CeoCardContent } from "./CeoCardContent";
+import {
+  ceoCardKey,
+  ceoChimeStep,
+  ceoSessionReducer,
+  ceoSessionSummary,
+  type CeoSessionSummary,
+  ceoSwipeAction,
+  type CeoSwipeDirection,
+  ceoTallyKind,
+  ceoUndoToasts,
+  ceoVisibleCards,
+  EMPTY_CEO_SESSION,
+  NO_CEO_CHIMES,
+} from "./ceoCardLogic";
+import { playCeoChime } from "./ceoChime";
+import { CeoModeHeader } from "./CeoModeHeader";
+import { ceoModeEnvironment, useCeoModeEnvironments } from "./ceoModeState";
+import { CeoStatusStrip } from "./CeoStatusStrip";
+import { CeoSummaryText } from "./CeoSummaryText";
+import { CeoSwipeCard } from "./CeoSwipeCard";
+import { showCeoWrapUp } from "./ceoWrapUp";
+
+const isCeoModeError = Schema.is(CeoModeError);
+
+type CeoModeRouteScreenProps = StaticScreenProps<{ readonly environmentId: string }>;
+
+/** CEO mode's full-screen card view for one machine. Swiping down, or the chevron, leaves it. */
+export function CeoModeRouteScreen({ route }: CeoModeRouteScreenProps) {
+  const navigation = useNavigation();
+  const environmentId = EnvironmentId.make(route.params.environmentId);
+  return (
+    <CeoModeScreen
+      key={environmentId}
+      environmentId={environmentId}
+      onLeave={() => navigation.goBack()}
+      onShowEnvironment={(next) =>
+        navigation.dispatch(CommonActions.setParams({ environmentId: String(next) }))
+      }
+    />
+  );
+}
+
+function CeoModeScreen(props: {
+  readonly environmentId: EnvironmentId;
+  readonly onLeave: () => void;
+  readonly onShowEnvironment: (environmentId: EnvironmentId) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const insets = useSafeAreaInsets();
+  const selectDetail = useSelectWorkspaceDetail();
+  const environments = useCeoModeEnvironments();
+  const view = useEnvironmentQuery(
+    ceoModeEnvironment.view({ environmentId: props.environmentId, input: {} }),
+  );
+  const act = useAtomCommand(ceoModeEnvironment.act, { reportFailure: false });
+  const undo = useAtomCommand(ceoModeEnvironment.undo, { reportFailure: false });
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const [session, dispatch] = useReducer(ceoSessionReducer, EMPTY_CEO_SESSION);
+  const [chimes, setChimes] = useState(NO_CEO_CHIMES);
+  const [reply, setReply] = useState<{ readonly cardKey: string; readonly text: string } | null>(
+    null,
+  );
+
+  const line = view.data?.line ?? null;
+  if (line !== null && line.asOf !== session.lineAsOf) dispatch({ type: "line", asOf: line.asOf });
+  const cards = line === null ? null : ceoVisibleCards(line, session);
+  if (cards !== null) {
+    const next = ceoChimeStep(chimes, cards);
+    if (next !== chimes) setChimes(next);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the chime, a native sound, each time a new card lands on the empty line
+  useEffect(() => {
+    if (chimes.count > 0) playCeoChime();
+  }, [chimes.count]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the notification handler which machine's card view is open, until it closes
+  useEffect(() => {
+    setCeoModeEnvironmentOnScreen(props.environmentId);
+    return () => setCeoModeEnvironmentOnScreen(null);
+  }, [props.environmentId]);
+
+  const mode = ceoViewModeToOpen(
+    AsyncResult.isSuccess(preferences) ? preferences.value.ceoModeLastMode : undefined,
+  );
+  const changeMode = (next: CeoViewMode) => {
+    if (CEO_READY_VIEW_MODES.has(next) && next !== mode) {
+      void savePreferences({ ceoModeLastMode: next });
+    }
+  };
+
+  const failureText = (result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag === "Success") return "";
+    if (isAtomCommandInterrupted(result)) return m(ENVIRONMENT_REQUEST_INTERRUPTED);
+    const error = squashAtomCommandFailure(result);
+    return error instanceof Error && error.message.trim() !== ""
+      ? error.message
+      : gt`The request failed.`;
+  };
+
+  const runAction = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
+    const cardKey = ceoCardKey(card);
+    const clientActionId = uuidv4();
+    const changesLine = action.kind !== "open";
+    if (changesLine) dispatch({ type: "acting", cardKey });
+    const result = await act({
+      environmentId: props.environmentId,
+      input: {
+        threadId: card.threadId,
+        briefKey: card.briefKey,
+        action,
+        via,
+        source: "mobile",
+        clientActionId,
+      },
+    });
+    if (!changesLine) return;
+    if (result._tag === "Success") {
+      dispatch({
+        type: "acted",
+        cardKey,
+        clientActionId,
+        result: result.value,
+        tally: ceoTallyKind(action, card),
+      });
+    } else {
+      dispatch({ type: "actFailed", cardKey, message: failureText(result) });
+    }
+  };
+
+  const undoAction = async (actionId: string) => {
+    dispatch({ type: "undoing", actionId });
+    const result = await undo({ environmentId: props.environmentId, input: { actionId } });
+    if (result._tag === "Success") {
+      dispatch({ type: "undoAnswered", actionId, undone: result.value.outcome === "undone" });
+    } else {
+      dispatch({ type: "undoFailed", actionId, message: failureText(result) });
+    }
+  };
+
+  const wrapUp = () => {
+    const summary = ceoSessionSummary(session);
+    if (summary !== null) showCeoWrapUp(summary, line?.working ?? 0, Date.now());
+  };
+  const leave = () => {
+    wrapUp();
+    props.onLeave();
+  };
+  const openThread = (card: CeoCard) => {
+    void runAction(card, { kind: "open" }, "tap");
+    wrapUp();
+    selectDetail({
+      name: "Thread",
+      params: { environmentId: String(props.environmentId), threadId: String(card.threadId) },
+    });
+  };
+  const onSwipe = (card: CeoCard, direction: CeoSwipeDirection) => {
+    if (direction === "down") leave();
+    else void runAction(card, ceoSwipeAction(direction), "swipe");
+  };
+
+  const current = cards?.[0] ?? null;
+  const currentKey = current === null ? null : ceoCardKey(current);
+  const replying = reply !== null && reply.cardKey === currentKey;
+  const sendReply = () => {
+    if (current === null || reply === null) return;
+    const text = reply.text.trim();
+    if (text === "") return;
+    setReply(null);
+    void runAction(current, { kind: "reply", text }, "typed");
+  };
+
+  const index = environments.findIndex(
+    (environment) => environment.environmentId === props.environmentId,
+  );
+  const nextEnvironment =
+    environments.length > 1 && index >= 0
+      ? environments[(index + 1) % environments.length]
+      : undefined;
+  const switchedOff = isCeoModeError(view.failure) && view.failure.reason === "disabled";
+  const settleLabel =
+    current?.reason === "settled_too_early"
+      ? gt({ context: "leave a thread settled" })`Keep settled`
+      : gt({ context: "verb, settle a thread" })`Settle`;
+
+  return (
+    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top + 4 }}>
+      <CeoModeHeader
+        counts={line === null ? null : { toGo: cards?.length ?? 0, working: line.working }}
+        fleet={view.data?.fleet ?? null}
+        mode={mode}
+        onModeChange={changeMode}
+        environment={
+          nextEnvironment === undefined || index < 0
+            ? null
+            : {
+                label: environments[index]!.label,
+                onNext: () => props.onShowEnvironment(nextEnvironment.environmentId),
+              }
+        }
+        onLeave={leave}
+      />
+      <View className="flex-1 px-3">
+        {switchedOff ? (
+          <CeoModeOff onLeave={leave} />
+        ) : line === null ? (
+          <CeoLineLoading error={view.error} />
+        ) : current === null ? (
+          <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
+        ) : (
+          <CeoSwipeCard
+            key={currentKey}
+            settleLabel={settleLabel}
+            onSwipe={(direction) => onSwipe(current, direction)}
+          >
+            <CeoCardContent
+              card={current}
+              onChoice={(choice) => void runAction(current, choice.action, "tap")}
+            />
+          </CeoSwipeCard>
+        )}
+      </View>
+      <KeyboardStickyView offset={{ closed: 0, opened: insets.bottom }}>
+        <CeoStatusStrip
+          toasts={line === null ? [] : ceoUndoToasts(line.pending, session.undoing)}
+          note={line === null ? null : (line.notes[line.notes.length - 1] ?? null)}
+          flash={session.flash === null ? null : { flash: session.flash, key: session.flashCount }}
+          onUndo={(actionId) => void undoAction(actionId)}
+          onFlashDismiss={() => dispatch({ type: "flashSeen" })}
+        />
+        {current === null || switchedOff ? null : (
+          <View className="bg-screen">
+            {replying ? (
+              <CeoReplyComposer
+                value={reply.text}
+                answersQuestion={current.question?.acceptsTypedAnswer === true}
+                onChange={(text) => setReply({ cardKey: ceoCardKey(current), text })}
+                onSend={sendReply}
+                onCancel={() => setReply(null)}
+              />
+            ) : null}
+            <CeoFixedActions
+              settleLabel={settleLabel}
+              replying={replying}
+              replyDisabled={current.question?.kind === "approval"}
+              onSettle={() => void runAction(current, { kind: "settle" }, "tap")}
+              onSnooze={() => void runAction(current, { kind: "snooze" }, "tap")}
+              onSkip={() => void runAction(current, { kind: "skip" }, "tap")}
+              onOpen={() => openThread(current)}
+              onReply={() => setReply(replying ? null : { cardKey: ceoCardKey(current), text: "" })}
+            />
+          </View>
+        )}
+        <View style={{ height: Math.max(insets.bottom, 12) }} />
+      </KeyboardStickyView>
+    </View>
+  );
+}
+
+function CeoLineLoading(props: { readonly error: string | null }) {
+  const gt = useGT();
+  return (
+    <View className="flex-1 items-center justify-center gap-3 px-6">
+      {props.error === null ? <AppActivityIndicator /> : null}
+      <AppText textRole="body" className="text-center text-foreground-muted">
+        {props.error === null
+          ? gt`Loading the line`
+          : gt`Could not load the line: ${{ error: props.error }}`}
+      </AppText>
+    </View>
+  );
+}
+
+/** The line is empty: every stalled thread got an answer. The next card chimes in. */
+function CeoEmptyLine(props: {
+  readonly working: number;
+  readonly summary: CeoSessionSummary | null;
+}) {
+  const gt = useGT();
+  return (
+    <View className="flex-1 items-center justify-center gap-3 px-8">
+      <AppText textRole="display" className="text-center font-t3-bold tabular-nums">
+        {props.working > 0
+          ? gt`All ${{ count: String(props.working) }} working`
+          : gt`Nothing waiting`}
+      </AppText>
+      <AppText textRole="body" className="text-center text-foreground-muted">
+        {gt`The next card shows up here, with a chime, as soon as a thread needs you.`}
+      </AppText>
+      {props.summary === null ? null : (
+        <AppText textRole="footnote" className="text-center text-foreground-secondary">
+          <CeoSummaryText summary={props.summary} working={props.working} />
+        </AppText>
+      )}
+    </View>
+  );
+}
+
+function CeoModeOff(props: { readonly onLeave: () => void }) {
+  const gt = useGT();
+  return (
+    <View className="flex-1 items-center justify-center gap-4 px-8">
+      <AppText textRole="body" className="text-center text-foreground-muted">
+        {gt`CEO mode was turned off on this machine.`}
+      </AppText>
+      <Button label={gt`Back to threads`} onPress={props.onLeave} />
+    </View>
+  );
+}

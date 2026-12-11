@@ -56,6 +56,11 @@ export function acquireAudioSession(
   return token;
 }
 
+/** Whether a recording, a reply read aloud or other playback holds the session now. */
+export function isAudioSessionHeld(): boolean {
+  return owner !== null && !owner.released;
+}
+
 export function isAudioSessionOwner(token: AudioSessionToken): boolean {
   return owner === token && !token.released;
 }
