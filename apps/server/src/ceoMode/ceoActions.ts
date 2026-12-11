@@ -227,10 +227,14 @@ export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoA
       }
       const step = deliver(card, action.text);
       if (typeof step === "string") return refused(step);
+      const verb = step.kind === "quickReply" && step.action.kind === "answer" ? "Answered" : "Sent";
       return {
         kind: "commit",
-        steps: [step],
-        summary: `${step.kind === "quickReply" && step.action.kind === "answer" ? "Answered" : "Sent"}: ${clipped(action.text)}`,
+        steps:
+          action.snoozeAfter === undefined
+            ? [step]
+            : [step, { kind: "snoozeAfterSend", snoozeUntil: action.snoozeAfter.until ?? null }],
+        summary: `${verb}: ${clipped(action.text)}${action.snoozeAfter === undefined ? "" : ", then snooze"}`,
         offered,
         outcome: { kind: "typed", text: action.text },
         backOfLine: false,
@@ -247,9 +251,16 @@ export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoA
         text: message === "" ? option.label : message,
         editRatio: 0,
       };
+      // A snooze asked for with the pick replaces the option's own time, but never turns a settle
+      // into a snooze.
+      const askedSnooze = action.snoozeAfter !== undefined && option.after !== "settle";
+      const snoozes = option.after === "snooze" || askedSnooze;
+      const snoozeUntil = askedSnooze ? (action.snoozeAfter?.until ?? null) : option.snoozeUntil;
+      const summary =
+        askedSnooze && option.after !== "snooze" ? `${option.label}, then snooze` : option.label;
       if (message === "") {
         if (option.after === "settle") return settledPlan(option.label, outcome);
-        if (option.after === "snooze") return snoozePlan(option.label, option.snoozeUntil, outcome);
+        if (snoozes) return snoozePlan(summary, snoozeUntil, outcome);
         return {
           kind: "commit",
           steps: [],
@@ -267,11 +278,8 @@ export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoA
       if (typeof step === "string") return refused(step);
       return {
         kind: "commit",
-        steps:
-          option.after === "snooze"
-            ? [step, { kind: "snoozeAfterSend", snoozeUntil: option.snoozeUntil }]
-            : [step],
-        summary: option.label,
+        steps: snoozes ? [step, { kind: "snoozeAfterSend", snoozeUntil }] : [step],
+        summary,
         offered,
         outcome,
         backOfLine: false,
