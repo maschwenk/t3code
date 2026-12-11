@@ -21,7 +21,8 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
   if (
     config.environmentThemes === undefined &&
     config.usageLimitSources === undefined &&
-    config.hostPressure === undefined
+    config.hostPressure === undefined &&
+    config.threadLoad === undefined
   ) {
     return config;
   }
@@ -29,6 +30,7 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
     environmentThemes: _themes,
     usageLimitSources: _sources,
     hostPressure: _pressure,
+    threadLoad: _threadLoad,
     ...rest
   } = config;
   return rest;
@@ -207,6 +209,15 @@ export function applyServerConfigProjection(
           source: "live",
         });
       });
+    case "threadLoadUpdated":
+      return Option.map(current, (projection) => ({
+        config: {
+          ...projection.config,
+          threadLoad: reuseUnchanged(projection.config.threadLoad, event.payload),
+        },
+        latestEvent: event,
+        source: "live",
+      }));
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({
         config: {
