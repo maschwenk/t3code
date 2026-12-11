@@ -131,7 +131,8 @@ export function readRestartSnapshot(db: NodeSqlite.DatabaseSync): RestartSnapsho
         delegatedTasks.push({
           threadId: row.threadId,
           title: titles.get(row.threadId)!,
-          taskId: row.itemId,
+          // The subagents table keys tasks by their node id, which the item carries.
+          taskId: text(item.subagentId) ?? row.itemId,
           childThreadId,
           label: text(item.title) ?? "delegated task",
         });
@@ -317,36 +318,38 @@ export function auditRestart(
     `SELECT next_check_at_ms AS nextCheckAtMs FROM command_watches WHERE watch_id = ?`,
   );
   for (const entry of snapshot.commandWatches) {
+    // Watches live in the database, so a restart cannot delete one: a missing row was ended on
+    // purpose (unwatch, an archived thread, its end time). One that stopped checking is the risk.
     const row = commandWatch.get(entry.watchId) as { nextCheckAtMs: number | null } | undefined;
-    const ended = entry.endsAtMs !== null && entry.endsAtMs <= nowMs;
     const overdue = row?.nextCheckAtMs != null && row.nextCheckAtMs < nowMs - OVERDUE_MS;
-    const ok = row === undefined ? ended : !overdue;
     add({
       area: "command watch",
-      ok,
+      ok: !overdue,
       threadId: entry.threadId,
       title: entry.title,
-      detail: ok
-        ? `"${entry.label}" ${row === undefined ? "ended on schedule" : "still checking"}`
-        : `"${entry.label}" ${row === undefined ? "lost" : "stopped checking"}`,
+      detail: `"${entry.label}" ${row === undefined ? "ended" : overdue ? "stopped checking" : "still checking"}`,
     });
   }
 
+  // Only schedules that came due around the restart: one overdue for longer, or still running,
+  // is not the restart's doing.
   const overdueSchedules = db
     .prepare(
       `SELECT title FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at < ?`,
+        WHERE enabled = 1 AND next_run_at >= ? AND next_run_at < ?
+          AND coalesce(last_run_status, '') <> 'running'`,
     )
-    .all(new Date(nowMs - OVERDUE_MS).toISOString()) as unknown as ReadonlyArray<{
-    title: string;
-  }>;
+    .all(
+      new Date(Date.parse(quitAt) - OVERDUE_MS).toISOString(),
+      new Date(nowMs - OVERDUE_MS).toISOString(),
+    ) as unknown as ReadonlyArray<{ title: string }>;
   for (const schedule of overdueSchedules) {
     add({
       area: "schedule",
       ok: false,
       threadId: null,
       title: schedule.title,
-      detail: "scheduled task is overdue and did not run",
+      detail: "came due around the restart and did not run",
     });
   }
 
@@ -407,7 +410,7 @@ export function restartNudge(finding: AuditFinding, quitAtLabel: string): string
     case "PR watch":
       return `${opening} Your ${finding.detail.replace(/ lost$/, "")} was lost. Watch it again if you still need it.`;
     case "command watch":
-      return `${opening} Your watch ${finding.detail} after it. Start it again if you still need it.`;
+      return `${opening} Your watch ${finding.detail.replace(/ stopped checking$/, "")} has not checked since. Start it again if you still need it.`;
     case "stuck turn":
     case "continued turn":
       return `${opening} Your turn was cut short and did not continue. Continue where you left off; before repeating anything that changes state, check that it did not already take effect.`;

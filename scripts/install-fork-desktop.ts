@@ -277,16 +277,10 @@ interface ConnectStatus {
 }
 
 function readConnectStatus(installedApp: string): ConnectStatus | null {
-  const result = NodeChildProcess.spawnSync(
-    NodePath.join(installedApp, "Contents/MacOS", PRODUCT_NAME),
-    [
-      NodePath.join(installedApp, "Contents/Resources/app.asar/apps/server/dist/bin.mjs"),
-      "connect",
-      "status",
-      "--json",
-    ],
-    { encoding: "utf8", env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 30_000 },
-  );
+  const result = runInstalledCli(["connect", "status", "--json"], {
+    app: installedApp,
+    timeoutMs: 30_000,
+  });
   if (result.status !== 0) return null;
   try {
     return JSON.parse(result.stdout) as ConnectStatus;
@@ -458,6 +452,7 @@ interface RestartRecord {
   readonly nudged: Array<{
     readonly threadId: string;
     readonly area: string;
+    readonly detail: string;
     readonly sent: boolean;
   }>;
 }
@@ -579,13 +574,18 @@ function reportResumes(record: RestartRecord) {
 }
 
 /**
- * Checks that everything the quit stopped came back or that its agent was told, so no agent keeps
- * waiting on work that is gone. Sends each agent left in the dark one message about it. The final
- * pass, ten minutes after the relaunch, also catches continued turns that failed, and shows a
- * notification only when something is still wrong.
+ * Checks that everything the quit stopped came back or that its agent was told. The first pass only
+ * logs, since the server may still be sending its own notes; the final pass messages each agent
+ * left in the dark and notifies only when something is still wrong.
  */
-function checkRestart(record: RestartRecord, pass: "first" | "final") {
+function checkRestart(record: RestartRecord, pass: "first" | "final", version: string) {
   if (record.snapshot === null) return;
+  // A newer install may have quit the app since; its own check covers that restart, and a CLI
+  // started while the app is closed could hold the database and stop the relaunch.
+  if (!installedServerIsUp(version) || installerIsRunning()) {
+    console.log(`[fork-install] Skipped the ${pass} restart check: the app restarted again since`);
+    return;
+  }
   let findings: ReadonlyArray<AuditFinding> | null = null;
   for (let attempt = 0; attempt < 6 && findings === null; attempt++) {
     try {
@@ -621,13 +621,21 @@ function checkRestart(record: RestartRecord, pass: "first" | "final") {
     console.log(
       `[fork-install] Restart check: ${finding.area}, "${finding.title}": ${finding.detail}`,
     );
+    if (pass !== "final") continue;
     const message = restartNudge(finding, quitAtLabel);
     if (message === null || finding.threadId === null) continue;
     const threadId = finding.threadId;
-    if (record.nudged.some((sent) => sent.threadId === threadId && sent.area === finding.area))
+    if (
+      record.nudged.some(
+        (sent) =>
+          sent.threadId === threadId &&
+          sent.area === finding.area &&
+          sent.detail === finding.detail,
+      )
+    )
       continue;
     const sent = sendToThread(threadId, message);
-    record.nudged.push({ threadId, area: finding.area, sent });
+    record.nudged.push({ threadId, area: finding.area, detail: finding.detail, sent });
     console.log(
       sent
         ? `[fork-install]   told the agent in that thread`
@@ -644,32 +652,51 @@ function checkRestart(record: RestartRecord, pass: "first" | "final") {
 
 /** Messages a thread through the installed app's own CLI; a busy thread gets it as its next turn. */
 function sendToThread(threadId: string, message: string): boolean {
-  const result = NodeChildProcess.spawnSync(
-    NodePath.join(INSTALLED_APP, "Contents", "MacOS", PRODUCT_NAME),
-    [
-      NodePath.join(
-        INSTALLED_APP,
-        "Contents",
-        "Resources",
-        "app.asar",
-        "apps",
-        "server",
-        "dist",
-        "bin.mjs",
-      ),
-      "thread",
-      "send",
-      threadId,
-      "-",
-    ],
+  return runInstalledCli(["thread", "send", threadId, "-"], { input: message }).status === 0;
+}
+
+/** Runs the installed app's bundled `t3` CLI, with the dev-only variables already stripped. */
+function runInstalledCli(
+  cliArgs: ReadonlyArray<string>,
+  options: { readonly app?: string; readonly input?: string; readonly timeoutMs?: number } = {},
+) {
+  const app = options.app ?? INSTALLED_APP;
+  return NodeChildProcess.spawnSync(
+    NodePath.join(app, "Contents/MacOS", PRODUCT_NAME),
+    [NodePath.join(app, "Contents/Resources/app.asar/apps/server/dist/bin.mjs"), ...cliArgs],
     {
-      input: message,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       encoding: "utf8",
-      timeout: 60_000,
+      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+      timeout: options.timeoutMs ?? 60_000,
+      ...(options.input === undefined ? {} : { input: options.input }),
     },
   );
-  return result.status === 0;
+}
+
+function installerIsRunning(): boolean {
+  if (!NodeFS.existsSync(INSTALL_LOCK)) return false;
+  const holder = NodeFS.readFileSync(INSTALL_LOCK, "utf8").trim();
+  return (
+    /^\d+$/.test(holder) &&
+    holder !== String(process.pid) &&
+    capture("ps", ["-p", holder, "-o", "command="]).includes("install-fork-desktop.ts")
+  );
+}
+
+function installedServerIsUp(version: string): boolean {
+  const runtime = NodeFS.existsSync(SERVER_RUNTIME_FILE)
+    ? NodeFS.readFileSync(SERVER_RUNTIME_FILE, "utf8")
+    : null;
+  return isInstalledServerRunning(runtime, version, processIsAlive);
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function notify(title: string, message: string) {
@@ -844,26 +871,15 @@ function rollBack() {
  * holding the lock the relaunched app needs; the app then refuses to start. So nothing calls
  * the CLI until the new build's server is up.
  */
-function waitForInstalledServer() {
+function waitForInstalledServer(): string {
   const version = installedAppVersion();
   if (version === null) throw new Error(`Could not read the version of ${INSTALLED_APP}.`);
   console.log(`[fork-install] Waiting for the ${version} server to start`);
-  const isAlive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
   const deadline = Date.now() + SERVER_START_WAIT_MS;
   while (Date.now() < deadline) {
-    const runtime = NodeFS.existsSync(SERVER_RUNTIME_FILE)
-      ? NodeFS.readFileSync(SERVER_RUNTIME_FILE, "utf8")
-      : null;
-    if (isInstalledServerRunning(runtime, version, isAlive)) {
+    if (installedServerIsUp(version)) {
       console.log("[fork-install] The server is up");
-      return;
+      return version;
     }
     NodeChildProcess.spawnSync("sleep", ["2"]);
   }
@@ -944,7 +960,13 @@ function pruneOlderRestorePoints() {
   }
 }
 
-function installBuiltApp(builtApp: string) {
+interface Relaunch {
+  readonly restart: RestartRecord;
+  readonly atMs: number;
+  readonly version: string;
+}
+
+function installBuiltApp(builtApp: string): Relaunch | null {
   const identity = resolveSigningIdentity();
   if (identity) {
     console.log(`[fork-install] Signing with "${identity}"`);
@@ -953,20 +975,20 @@ function installBuiltApp(builtApp: string) {
     console.log("[fork-install] No signing identity; keeping the ad-hoc signature.");
   }
   const releaseInstallLock = holdInstallLock();
-  let relaunched: { readonly restart: RestartRecord; readonly atMs: number } | null;
   try {
-    relaunched = replaceInstalledApp(builtApp);
+    return replaceInstalledApp(builtApp);
   } finally {
     releaseInstallLock();
   }
-  // Outside the lock, so a newer install need not wait for it.
-  if (relaunched) {
-    sleepUntil(relaunched.atMs + FIRST_RESTART_CHECK_MS);
-    checkRestart(relaunched.restart, "first");
-    console.log(`[fork-install] Checking the restart again ten minutes after the relaunch`);
-    sleepUntil(relaunched.atMs + FINAL_RESTART_CHECK_MS);
-    checkRestart(relaunched.restart, "final");
-  }
+}
+
+/** Runs after the install lock is released and the unpacked app deleted, so neither waits on it. */
+function checkRestartTwice(relaunch: Relaunch) {
+  sleepUntil(relaunch.atMs + FIRST_RESTART_CHECK_MS);
+  checkRestart(relaunch.restart, "first", relaunch.version);
+  console.log(`[fork-install] Checking the restart again ten minutes after the relaunch`);
+  sleepUntil(relaunch.atMs + FINAL_RESTART_CHECK_MS);
+  checkRestart(relaunch.restart, "final", relaunch.version);
 }
 
 function sleepUntil(atMs: number) {
@@ -974,10 +996,8 @@ function sleepUntil(atMs: number) {
   if (waitMs > 0) NodeChildProcess.spawnSync("sleep", [String(Math.ceil(waitMs / 1_000))]);
 }
 
-/** Replaces the app; returns the restart it caused once the new app is up, if it was running. */
-function replaceInstalledApp(
-  builtApp: string,
-): { readonly restart: RestartRecord; readonly atMs: number } | null {
+/** Replaces the app; returns the restart it caused once the new app is up, if there is any to check. */
+function replaceInstalledApp(builtApp: string): Relaunch | null {
   let restart: RestartRecord | null = null;
   let point: RestorePoint | null = null;
   const replacing = NodeFS.existsSync(INSTALLED_APP);
@@ -1013,12 +1033,19 @@ function replaceInstalledApp(
   }
 
   if (launch) {
-    waitForInstalledServer();
+    const version = waitForInstalledServer();
     const relaunchedAtMs = Date.now();
     if (restart) reportResumes(restart);
     if (!allowNoConnect) assertConnectReachable(INSTALLED_APP);
     if (point) pruneOlderRestorePoints();
-    return restart?.snapshot ? { restart, atMs: relaunchedAtMs } : null;
+    if (
+      restart?.snapshot &&
+      (snapshotHasEntries(restart.snapshot) ||
+        restart.threads.some((thread) => !thread.waitingOnUser))
+    ) {
+      return { restart, atMs: relaunchedAtMs, version };
+    }
+    return null;
   }
   if (restart?.threads.some((thread) => !thread.waitingOnUser)) {
     console.log("[fork-install] The app continues the cut turns when it next launches.");
@@ -1043,6 +1070,7 @@ if (backgroundInstall) {
 }
 
 const extractDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-fork-install-"));
+let relaunch: Relaunch | null = null;
 try {
   run("ditto", ["-x", "-k", NodePath.join(outputDir, zipName), extractDir]);
   const appName = NodeFS.readdirSync(extractDir).find((entry) => entry.endsWith(".app"));
@@ -1059,8 +1087,9 @@ try {
   } else if (!backgroundInstall && appIsRunning()) {
     installInBackground();
   } else {
-    installBuiltApp(builtApp);
+    relaunch = installBuiltApp(builtApp);
   }
 } finally {
   NodeFS.rmSync(extractDir, { recursive: true, force: true });
 }
+if (relaunch) checkRestartTwice(relaunch);

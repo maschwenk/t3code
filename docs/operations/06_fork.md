@@ -26,9 +26,9 @@ Then iterate in linked worktrees, whose dev servers keep their own `.t3`, and re
 
 Quitting the app ends every agent turn and terminal inside it, so when the app is running the
 install step moves to a detached process and the command returns. That process waits until no
-agent turn is working, or 2 minutes at most, then quits, replaces, and relaunches the app; turns
-waiting on an answer or approval don't hold it up. With many agents running, some turn is almost
-always working, so a longer wait rarely ends early. `--grace` sets that limit (`--grace 45`,
+agent turn is working, for a short while at most, then quits, replaces, and relaunches the app;
+turns waiting on an answer or approval don't hold it up. With many agents running, some turn is
+almost always working, so a long wait rarely ends early. `--grace` sets that limit (`--grace 45`,
 `--grace 90s`, `--grace forever`), and `--now` skips the wait. If the app refuses the quit
 request, the installer sends it SIGTERM, which runs the same clean shutdown. Turns the quit cuts
 short are continued by the app after it relaunches, as with any restart when **Continue threads
@@ -39,13 +39,10 @@ or archived, or its project turned continuing off) is listed with a `t3 thread s
 continue it by hand.
 
 The quit also stops background commands and watchers, delegated tasks, and PR and command
-watches. The installer records those too, and two minutes after the relaunch and again ten minutes
-later it checks that each came back or that its agent was told it stopped: delegated tasks
-continued in their own threads, questions to you are still waiting, watches still run, no
-schedule is overdue, no cut turn is stuck, and no continued turn failed. An agent left in the dark
-gets one message in its thread saying what stopped, so it doesn't keep waiting on it. The results
-go in the same `restart-<time>.json` and the log, and a notification appears only when the ten-minute
-check still finds a problem. Its log is `release/fork/install.log`, and a later run replaces an
+watches. The installer records those too, and after the relaunch it checks, twice, that each came
+back or that its agent was told it stopped. An agent left in the dark gets a message in its thread
+saying what stopped, so it doesn't keep waiting on it, and a notification appears only when the
+later check still finds a problem. The results go in the same `restart-<time>.json`. Its log is `release/fork/install.log`, and a later run replaces an
 install still waiting. `--build-only` followed by `--skip-build` splits building from installing. T3
 Connect's
 public identifiers are compiled in, from `.env.example` when the shell and `.env` don't set them;

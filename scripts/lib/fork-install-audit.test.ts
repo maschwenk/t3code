@@ -42,7 +42,8 @@ const makeDb = () => {
       ends_at_ms INTEGER, next_check_at_ms INTEGER
     );
     CREATE TABLE scheduled_tasks (
-      task_id TEXT PRIMARY KEY, title TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT
+      task_id TEXT PRIMARY KEY, title TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT,
+      last_run_status TEXT NOT NULL
     );
   `);
   return db;
@@ -109,13 +110,14 @@ const beforeQuit = () => {
   // Delegated task that runs in its own thread.
   thread(db, "parent");
   thread(db, "child");
-  item(db, "task", "parent", "subagent", {
+  item(db, "turn-item:task", "parent", "subagent", {
     origin: "app_owned",
+    subagentId: "node:task",
     childThreadId: "child",
     title: "Lane 1",
   });
   db.prepare(`INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?)`).run(
-    "task",
+    "node:task",
     "parent",
     "running",
   );
@@ -211,9 +213,11 @@ describe("auditRestart", () => {
     db.prepare(
       `UPDATE orchestration_v2_projection_threads SET payload_json = '{}' WHERE thread_id = 'watcher'`,
     ).run();
-    db.prepare(`INSERT INTO scheduled_tasks VALUES ('s1', 'Morning brief', 1, ?)`).run(
-      "2026-12-11T15:30:00.000Z",
-    );
+    // Due during the restart and never ran; overdue since long before; still running.
+    const schedule = db.prepare(`INSERT INTO scheduled_tasks VALUES (?, ?, 1, ?, ?)`);
+    schedule.run("s1", "Morning brief", "2026-12-11T16:12:00.000Z", "succeeded");
+    schedule.run("s2", "Old backlog", "2026-12-11T09:00:00.000Z", "failed");
+    schedule.run("s3", "Long job", "2026-12-11T16:12:00.000Z", "running");
 
     const problems = audit(db, snapshot).filter((finding) => !finding.ok);
     assert.deepStrictEqual(
@@ -263,5 +267,15 @@ describe("auditRestart", () => {
         .map((finding) => [finding.area, finding.threadId]),
       [["continued turn", "shell"]],
     );
+  });
+
+  it("counts a delegated task that finished, even if its thread did not run again", () => {
+    const db = beforeQuit();
+    const snapshot = readRestartSnapshot(db);
+    db.prepare(
+      `UPDATE orchestration_v2_projection_subagents SET status = 'completed' WHERE subagent_id = 'node:task'`,
+    ).run();
+    const task = audit(db, snapshot).find((finding) => finding.area === "delegated task");
+    assert.isTrue(task?.ok);
   });
 });
