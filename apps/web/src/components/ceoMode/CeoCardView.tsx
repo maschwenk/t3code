@@ -27,6 +27,7 @@ import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindin
 import { isEditableFocused } from "../../lib/editableFocus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { cn } from "../../lib/utils";
+import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -363,12 +364,19 @@ export function CeoCardView(props: CeoCardViewProps) {
   }, [cardCount]);
 
   return (
+    // Its own focus area: when a focused control here goes away, such as an Undo toast, the app's
+    // focus recovery stays on the card instead of moving into the thread's message box.
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       data-ceo-card-view
       onPointerDown={props.onGesture}
+      {...workspaceAreaProps("ceo-card", 3)}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto outline-none"
+        tabIndex={-1}
+        data-workspace-focus-default
+      >
         {line === null ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">
             <T>Loading the line…</T>

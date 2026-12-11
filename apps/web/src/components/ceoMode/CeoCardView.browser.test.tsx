@@ -18,6 +18,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, fakeTimers, render } from "../../../test/render";
+import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import {
   CEO_TYPING_PAUSE_MS,
   type CeoActVia,
@@ -324,6 +325,12 @@ function Harness(props: {
 const shownCardTitle = () =>
   page.getByRole("region", { name: "Current card" }).getByRole("heading");
 
+/** The app's focus handling, including where focus goes when its control disappears. */
+function workspaceFocus(): Disposable {
+  const controller = createWorkspaceFocusController(document);
+  return { [Symbol.dispose]: () => controller.dispose() };
+}
+
 describe("CeoCardView", () => {
   it("walks the line with keys: numbers answer, letters run the fixed actions, typing in the reply box stays text", async () => {
     const question: CeoPendingQuestion = {
@@ -455,6 +462,37 @@ describe("CeoCardView", () => {
     await expect.element(screen.getByText("Too late to undo: Settled")).toBeVisible();
     await expect.element(settled).not.toBeInTheDocument();
     expect(server.refusals).toEqual([]);
+  });
+
+  it("keeps the keys on the card after a mouse click on Undo, not in the thread's message box", async () => {
+    using _focus = workspaceFocus();
+    const server = new FakeCeoServer(
+      line([card("thread-z1", "Tidy the docs index"), card("thread-z2", "Bump the lockfile")]),
+    );
+    await using screen = await render(
+      <>
+        {/* The side thread's message box, where the app sends focus that has nowhere else to go. */}
+        <div {...workspaceAreaProps("composer", 2)}>
+          <div contentEditable role="textbox" aria-label="Message" style={{ minHeight: 40 }} />
+        </div>
+        <Harness server={server} />
+      </>,
+    );
+    await userEvent.keyboard("s");
+    await expect.element(shownCardTitle()).toHaveTextContent("Bump the lockfile");
+
+    // The clicked button leaves with its toast, and the app puts focus somewhere else.
+    await screen.getByRole("button", { name: "Undo: Settled" }).click();
+    await expect.element(shownCardTitle()).toHaveTextContent("Tidy the docs index");
+    await expect.poll(() => document.activeElement !== document.body).toBe(true);
+    await userEvent.keyboard("s");
+    await expect.element(shownCardTitle()).toHaveTextContent("Bump the lockfile");
+    expect(server.acts.at(-1)).toEqual({
+      threadId: "thread-z1",
+      action: { kind: "settle" },
+      via: "key",
+    });
+    await expect.element(screen.getByRole("textbox", { name: "Message" })).toHaveTextContent("");
   });
 
   it("sends one undo for a double click, with no false too-late notice", async () => {
