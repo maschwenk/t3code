@@ -88,6 +88,7 @@ function card(
     briefKey: `${threadId}-key`,
     skipped: options.skipped ?? false,
     question: options.question ?? null,
+    questionUnread: false,
     brief: options.brief ?? { status: "queued" },
   };
 }
@@ -393,7 +394,9 @@ describe("CeoCardView with voice on", () => {
     await userEvent.keyboard("k");
     expect(gestures).toHaveBeenCalledOnce();
     await userEvent.keyboard("r");
-    await expect.element(screen.getByRole("textbox", { name: /Reply to Ship the login fix/ })).toHaveFocus();
+    await expect
+      .element(screen.getByRole("textbox", { name: /Reply to Ship the login fix/ }))
+      .toHaveFocus();
     gestures.mockClear();
     await userEvent.keyboard("Looks good");
     expect(gestures).not.toHaveBeenCalled();
