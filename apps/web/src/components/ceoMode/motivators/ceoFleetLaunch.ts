@@ -30,11 +30,13 @@ const listeners = new Set<(launch: CeoFleetLaunch) => void>();
  */
 export function launchCardIntoFleet(input: CeoFleetLaunchInput): void {
   const rect = input.from instanceof Element ? input.from.getBoundingClientRect() : input.from;
+  // A hidden or unmeasured card has no size to fly from, so it rises from the bottom instead.
+  const sized = rect !== null && rect !== undefined && rect.width > 0 && rect.height > 0;
   const launch: CeoFleetLaunch = {
     threadId: input.threadId,
     title: input.title,
     launchedAtMs: Date.now(),
-    from: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+    from: sized ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
   };
   for (const listener of listeners) listener(launch);
 }

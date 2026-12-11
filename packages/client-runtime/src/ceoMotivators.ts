@@ -26,23 +26,25 @@ export type CeoRecordKind = keyof typeof CELEBRATED_FROM;
 export interface CeoCombo {
   /** Answers in a row, each within a minute of the one before, including ones still undoable. */
   readonly count: number;
-  /** Of `count`, actions still inside their undo window. */
-  readonly pending: number;
+  /** Of `count`, answers whose actions committed. Only these set records and earn celebrations. */
+  readonly committed: number;
   /** When the combo breaks unless another answer lands; null when only the server's count is known. */
   readonly breaksAtMs: number | null;
 }
 
 /**
- * The latest run of answers, live until `breaksAtMs`. The server grows its streak when an action
- * commits, in the same step that writes the line's `sent` note, but sends the fleet only when the
- * working set changes or every 30 seconds; counting the line's notes and undo-window actions
- * shows an answer at once.
+ * The latest run of answers, live until `breaksAtMs`. Counts the line's `sent` notes and its
+ * undo-window actions, so an answer shows the moment it is made. On a commit the server sends the
+ * fleet, its streak already grown, before the line that turns the action into a note; an answer
+ * the fleet's time has reached is the server's to count, so it is never counted twice.
  */
 export function ceoCombo(
   line: Pick<CeoLine, "notes" | "pending"> | null,
   fleet: Pick<CeoFleetStats, "asOf" | "streak"> | null,
 ): CeoCombo {
-  if (line === null) return { count: fleet?.streak ?? 0, pending: 0, breaksAtMs: null };
+  const serverCount = fleet?.streak ?? 0;
+  const fromServer = { count: serverCount, committed: serverCount, breaksAtMs: null };
+  if (line === null) return fromServer;
   const answers = [
     ...line.notes.flatMap((note) =>
       note.kind === "sent" ? [{ atMs: Date.parse(note.at), pending: false }] : [],
@@ -52,7 +54,8 @@ export function ceoCombo(
     .filter((answer) => Number.isFinite(answer.atMs))
     .sort((left, right) => left.atMs - right.atMs);
   const last = answers.at(-1);
-  if (last === undefined) return { count: 0, pending: 0, breaksAtMs: null };
+  // Twenty newer notes of other kinds can push a live combo's notes out of the line.
+  if (last === undefined) return fromServer;
   let first = answers.length - 1;
   while (first > 0 && answers[first]!.atMs - answers[first - 1]!.atMs <= CEO_COMBO_GAP_MS) {
     first -= 1;
@@ -61,13 +64,13 @@ export function ceoCombo(
   let count = run.length;
   if (fleet !== null && fleet.streak > 0) {
     const asOfMs = Date.parse(fleet.asOf);
-    const countedByServer = run.filter((answer) => !answer.pending && answer.atMs <= asOfMs).length;
+    const countedByServer = run.filter((answer) => answer.atMs <= asOfMs).length;
     // The line keeps only its newest notes, so a long combo's start can be gone from it.
     if (countedByServer > 0) count = Math.max(count, fleet.streak + run.length - countedByServer);
   }
   return {
     count,
-    pending: run.filter((answer) => answer.pending).length,
+    committed: count - run.filter((answer) => answer.pending).length,
     breaksAtMs: last.atMs + CEO_COMBO_GAP_MS,
   };
 }
@@ -127,10 +130,10 @@ function baseline(
 }
 
 /**
- * Compares a fleet update, and the combo shown with it, to what the client saw before. The first
- * update and the first of a new day only set a baseline, so opening CEO mode celebrates nothing.
- * Daily numbers reach the server's records only on its 30-second tick, so threads working at once
- * and the combo are compared as the client sees them, and the records only raise the bar.
+ * Compares a fleet update, and the combo's committed answers (`CeoCombo.committed`), to what the
+ * client saw before. The first update and the first of a new day only set a baseline, so opening
+ * CEO mode celebrates nothing. Threads working at once and the combo are compared as the client
+ * sees them, ahead of the server's daily numbers, and the records only raise the bar.
  */
 export function stepCeoMotivators(
   memory: CeoMotivatorMemory | null,
@@ -159,15 +162,18 @@ export function stepCeoMotivators(
     });
   }
   let hoursToBeat = memory.hoursToBeat;
-  if (hoursToBeat !== null && today.workingHours > hoursToBeat) {
-    if (today.workingHours >= CELEBRATED_FROM.workingHours) {
-      events.push({
-        kind: "record",
-        record: "workingHours",
-        value: today.workingHours,
-        previous: hoursToBeat,
-      });
-    }
+  // After a best day under an hour, the record is celebrated once today also passes an hour.
+  if (
+    hoursToBeat !== null &&
+    today.workingHours > hoursToBeat &&
+    today.workingHours >= CELEBRATED_FROM.workingHours
+  ) {
+    events.push({
+      kind: "record",
+      record: "workingHours",
+      value: today.workingHours,
+      previous: hoursToBeat,
+    });
     hoursToBeat = null;
   }
   let comboCelebrated = memory.comboCelebrated && combo > 0;

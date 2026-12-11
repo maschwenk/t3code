@@ -200,14 +200,18 @@ function RecordRow(props: {
 }
 
 /** Today's numbers against the best day so far. */
-export function CeoRecordsPanel(props: { readonly day: CeoDayView; readonly colors: CeoColors }) {
+export function CeoRecordsPanel(props: {
+  readonly day: CeoDayView;
+  readonly colors: CeoColors;
+  readonly reduceMotion: boolean;
+}) {
   const gt = useGT();
   const locale = useLocale();
   const hours = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const { today, records } = props.day;
   return (
     <Reanimated.View
-      entering={FadeIn.duration(160)}
+      entering={props.reduceMotion ? undefined : FadeIn.duration(160)}
       className="gap-1 rounded-2xl bg-grouped-card p-3"
     >
       <View className="flex-row gap-3">

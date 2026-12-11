@@ -48,10 +48,14 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
   const reduceMotion = useReduceMotionEnabled();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const muted = AsyncResult.isSuccess(preferences) && preferences.value.ceoSoundsMuted === true;
+  // Until the saved choice loads, a phone muted earlier must not make a sound.
+  const preferencesLoaded = AsyncResult.isSuccess(preferences);
+  const muted = preferencesLoaded ? preferences.value.ceoSoundsMuted === true : true;
   const combo = ceoCombo(line, fleet);
   const comboOver = useDeadlinePassed(combo.breaksAtMs);
   const liveCombo = comboOver ? 0 : combo.count;
+  // Records and celebrations wait for the undo window: an answer taken back must leave no trace.
+  const committedCombo = comboOver ? 0 : combo.committed;
   const memory = useRef<CeoMotivatorMemory | null>(null);
   const [seenPeak, setSeenPeak] = useState(0);
   const [seenCombo, setSeenCombo] = useState(0);
@@ -63,7 +67,7 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays each fleet update's sound and haptic once, starts the record celebration that goes with them and keeps today's numbers as seen here
   useEffect(() => {
     if (fleet === null) return;
-    const step = stepCeoMotivators(memory.current, fleet, liveCombo);
+    const step = stepCeoMotivators(memory.current, fleet, committedCombo);
     memory.current = step.memory;
     setSeenPeak(step.memory.seenToday.peakWorking);
     setSeenCombo(step.memory.seenToday.bestStreak);
@@ -80,7 +84,7 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
     } else if (step.events.some((event) => event.kind === "started")) {
       play("backToWork");
     }
-  }, [fleet, liveCombo]);
+  }, [fleet, committedCombo]);
 
   const day =
     fleet === null ? null : ceoLiveDay(fleet, { peakWorking: seenPeak, bestStreak: seenCombo });
@@ -89,14 +93,20 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
       ? 0
       : Math.max(day.records.peakWorking?.value ?? 0, day.today.peakWorking, fleet.working.length);
   return (
-    <View className="gap-2" style={{ zIndex: 10 }}>
-      <CeoFleetStrip
-        working={fleet?.working ?? []}
-        line={line}
-        peakHigh={peakHigh}
-        newHigh={!celebrationOver && celebration?.record === "peakWorking"}
-        colors={colors}
-      />
+    <View className="gap-2 overflow-visible" style={{ zIndex: 10, elevation: 10 }}>
+      {/* Nothing arrives until the server has read every thread: no "0 working", and the dots
+          already working when the fleet arrives appear without popping in. */}
+      {fleet === null ? (
+        <View className="h-9" />
+      ) : (
+        <CeoFleetStrip
+          working={fleet.working}
+          line={line}
+          peakHigh={peakHigh}
+          newHigh={!celebrationOver && celebration?.record === "peakWorking"}
+          colors={colors}
+        />
+      )}
       <View className="flex-row items-center gap-1">
         <View className="min-w-0 flex-1">
           {fleet === null ? null : <CeoBurnGauge fleet={fleet} colors={colors} />}
@@ -119,7 +129,8 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={muted ? gt`Turn CEO mode sounds on` : gt`Mute CEO mode sounds`}
-          accessibilityState={{ selected: muted }}
+          accessibilityState={{ selected: muted, disabled: !preferencesLoaded }}
+          disabled={!preferencesLoaded}
           hitSlop={8}
           onPress={() => void savePreferences({ ceoSoundsMuted: !muted })}
           className="size-9 items-center justify-center active:opacity-60"
@@ -131,9 +142,15 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
           />
         </Pressable>
       </View>
-      {recordsOpen && day !== null ? <CeoRecordsPanel day={day} colors={colors} /> : null}
+      {recordsOpen && day !== null ? (
+        <CeoRecordsPanel day={day} colors={colors} reduceMotion={reduceMotion} />
+      ) : null}
       {/* Under the header, over the card's top edge: beside the count it would cover the count. */}
-      <View pointerEvents="none" className="absolute top-full right-0 left-0 mt-2 items-center">
+      <View
+        pointerEvents="none"
+        className="absolute top-full right-0 left-0 mt-2 items-center"
+        style={{ zIndex: 12, elevation: 12 }}
+      >
         {celebration === null || celebrationOver ? null : (
           <CeoCelebrationPill
             key={celebration.id}

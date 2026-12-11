@@ -27,11 +27,13 @@ export function launchCardIntoFleet(input: {
   readonly title: string;
   readonly from?: CeoFleetLaunchRect | null;
 }): void {
+  const from = input.from ?? null;
   const launch: CeoFleetLaunch = {
     threadId: input.threadId,
     title: input.title,
     launchedAtMs: Date.now(),
-    from: input.from ?? null,
+    // An unmeasured card reports no size; flying from it would scale by infinity.
+    from: from !== null && from.width > 0 && from.height > 0 ? from : null,
   };
   for (const listener of listeners) listener(launch);
 }

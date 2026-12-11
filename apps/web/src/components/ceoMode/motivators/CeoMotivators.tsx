@@ -43,6 +43,8 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
   const comboEnd = deadlineStore(combo.breaksAtMs);
   const comboOver = useSyncExternalStore(comboEnd.subscribe, comboEnd.getSnapshot);
   const liveCombo = comboOver ? 0 : combo.count;
+  // Records and celebrations wait for the undo window: an answer taken back must leave no trace.
+  const committedCombo = comboOver ? 0 : combo.committed;
   const memory = useRef<CeoMotivatorMemory | null>(null);
   const [seenPeak, setSeenPeak] = useState(0);
   const [seenCombo, setSeenCombo] = useState(0);
@@ -56,7 +58,7 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays each fleet update's sound once through Web Audio, starts the record celebration that goes with it and keeps today's numbers as seen here
   useEffect(() => {
     if (fleet === null) return;
-    const step = stepCeoMotivators(memory.current, fleet, liveCombo);
+    const step = stepCeoMotivators(memory.current, fleet, committedCombo);
     memory.current = step.memory;
     setSeenPeak(step.memory.seenToday.peakWorking);
     setSeenCombo(step.memory.seenToday.bestStreak);
@@ -73,7 +75,7 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
     } else if (step.events.some((event) => event.kind === "started")) {
       playCeoCue("backToWork");
     }
-  }, [fleet, liveCombo]);
+  }, [fleet, committedCombo]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- browsers allow audio only after a gesture, so the first tap or key while CEO mode is open unlocks it
   useEffect(() => {
@@ -97,12 +99,17 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
       aria-label={gt`Fleet`}
       className={cn("@container/ceo relative flex min-w-0 flex-col gap-2", className)}
     >
-      <CeoFleetStrip
-        working={fleet?.working ?? []}
-        line={line}
-        peakHigh={peakHigh}
-        newHigh={!celebrationOver && celebration?.record === "peakWorking"}
-      />
+      {/* The server sends nothing until it has read every thread; "0 working" would be wrong. */}
+      {fleet === null ? (
+        <div className="h-8" />
+      ) : (
+        <CeoFleetStrip
+          working={fleet.working}
+          line={line}
+          peakHigh={peakHigh}
+          newHigh={!celebrationOver && celebration?.record === "peakWorking"}
+        />
+      )}
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
         {fleet === null ? null : <CeoBurnGauge fleet={fleet} />}
         <div className="ml-auto flex items-center gap-1">
@@ -125,7 +132,7 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
       {/* Beside the count when there is room, under the header when it would cover the count. */}
       <div
         aria-live="polite"
-        className="pointer-events-none absolute top-0 right-0 @max-2xl/ceo:top-full @max-2xl/ceo:mt-2"
+        className="pointer-events-none absolute top-0 right-0 z-10 @max-2xl/ceo:top-full @max-2xl/ceo:mt-2"
       >
         {celebration === null ? null : (
           <CeoCelebrationPill key={celebration.id} celebration={celebration} />

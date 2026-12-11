@@ -9,6 +9,7 @@ import { T, useGT, Var } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { View, type ViewInstance } from "react-native";
 import Reanimated, {
+  cancelAnimation,
   Easing,
   FadeIn,
   FadeOut,
@@ -25,7 +26,7 @@ import Reanimated, {
 } from "react-native-reanimated";
 
 import { AppText as Text } from "../../../components/ui/AppText";
-import { useReduceMotionEnabled } from "../../../lib/appState";
+import { useAppActive, useReduceMotionEnabled } from "../../../lib/appState";
 import { useDeadlinePassed } from "../../../lib/clock";
 import type { CeoColors } from "./ceoColors";
 import { type CeoFleetLaunch, type CeoFleetLaunchRect, onCeoFleetLaunch } from "./ceoFleetLaunch";
@@ -147,8 +148,9 @@ function LaunchGhost(props: {
   const { from, to } = flight;
   const dx = to.x + to.width / 2 - (from.x + from.width / 2);
   const dy = to.y + to.height / 2 - (from.y + from.height / 2);
-  const scaleX = to.width / from.width;
-  const scaleY = to.height / from.height;
+  // Launches with no size are dropped earlier; never scale by infinity if one gets through.
+  const scaleX = to.width / Math.max(from.width, 1);
+  const scaleY = to.height / Math.max(from.height, 1);
   const flightIn = new Keyframe({
     0: {
       opacity: 1,
@@ -222,7 +224,7 @@ function LaunchGhost(props: {
  * A big count, one dot per working thread, then a faint dot for each thread short of the record
  * for most working at once. Cards sent with `launchCardIntoFleet` fly in and wait as hollow dots
  * until their threads start. The flight draws inside this view, so the CEO mode screen keeps its
- * header above the card (a higher `zIndex`) for the card to rise over itself.
+ * header above the card (a higher `zIndex`) and lets no parent clip it, for the card to rise over.
  */
 export function CeoFleetStrip(props: {
   readonly working: ReadonlyArray<CeoFleetThread>;
@@ -235,6 +237,7 @@ export function CeoFleetStrip(props: {
 }) {
   const gt = useGT();
   const reduceMotion = useReduceMotionEnabled();
+  const appActive = useAppActive();
   const root = useRef<ViewInstance>(null);
   const [launches, setLaunches] = useState<ReadonlyArray<StripLaunch>>([]);
   const [flights, setFlights] = useState<ReadonlyArray<Flight>>([]);
@@ -252,7 +255,8 @@ export function CeoFleetStrip(props: {
     0,
     Math.min(MAX_DOTS - shown.length, props.peakHigh - ordered.length) - waiting.length,
   );
-  const quiet = shown.length === 0 || reduceMotion;
+  // A locked or backgrounded phone shows nothing, so the beat stops rather than wake JS.
+  const quiet = shown.length === 0 || reduceMotion || !appActive;
 
   const onLaunch = useEffectEvent((launch: CeoFleetLaunch) => {
     setLaunches((current) => [
@@ -282,7 +286,11 @@ export function CeoFleetStrip(props: {
     };
     sweep();
     const timer = setInterval(sweep, BEAT_MS);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      cancelAnimation(beat);
+      beat.set(0);
+    };
   }, [beat, quiet]);
 
   const markFlown = (launchId: string) => {
@@ -294,11 +302,12 @@ export function CeoFleetStrip(props: {
   const onSlotMeasured = (launchId: string, slot: CeoFleetLaunchRect) => {
     const launch = launches.find((entry) => entry.id === launchId);
     if (launch === undefined || launch.flown) return;
-    if (reduceMotion) {
+    const strip = root.current;
+    if (reduceMotion || strip === null) {
       markFlown(launchId);
       return;
     }
-    root.current?.measureInWindow((rootX, rootY) => {
+    strip.measureInWindow((rootX, rootY) => {
       const to = { ...slot, x: slot.x - rootX, y: slot.y - rootY };
       const from =
         launch.from === null
@@ -313,7 +322,11 @@ export function CeoFleetStrip(props: {
   };
 
   return (
-    <View ref={root} className="flex-row items-center gap-3" style={{ zIndex: 10 }}>
+    <View
+      ref={root}
+      className="flex-row items-center gap-3 overflow-visible"
+      style={{ zIndex: 10, elevation: 10 }}
+    >
       <View className="flex-row items-baseline gap-1.5">
         <Reanimated.Text
           key={ordered.length}
@@ -365,7 +378,10 @@ export function CeoFleetStrip(props: {
         ) : null}
       </View>
       {props.peakHigh > ordered.length ? (
-        <Reanimated.View entering={FadeIn} exiting={FadeOut}>
+        <Reanimated.View
+          entering={reduceMotion ? undefined : FadeIn}
+          exiting={reduceMotion ? undefined : FadeOut}
+        >
           <Text className="text-xs text-foreground-muted">
             <T>
               record <Var>{props.peakHigh}</Var>
@@ -373,14 +389,17 @@ export function CeoFleetStrip(props: {
           </Text>
         </Reanimated.View>
       ) : null}
-      {flights.map((flight) => (
-        <LaunchGhost
-          key={flight.launchId}
-          flight={flight}
-          colors={props.colors}
-          onLanded={markFlown}
-        />
-      ))}
+      {/* An undo or an early start ends the flight: the ring goes, or the dot lights at once. */}
+      {flights
+        .filter((flight) => waiting.some((launch) => launch.id === flight.launchId))
+        .map((flight) => (
+          <LaunchGhost
+            key={flight.launchId}
+            flight={flight}
+            colors={props.colors}
+            onLanded={markFlown}
+          />
+        ))}
     </View>
   );
 }

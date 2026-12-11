@@ -100,14 +100,36 @@ describe("ceoCombo", () => {
       note("sent", "n4", 100),
       note("sent", "n5", 45),
     ];
-    expect(ceoCombo(line(notes), null)).toEqual({ count: 4, pending: 0, breaksAtMs: NOW + 15_000 });
+    expect(ceoCombo(line(notes), null)).toEqual({
+      count: 4,
+      committed: 4,
+      breaksAtMs: NOW + 15_000,
+    });
   });
 
-  it("counts an answer still in its undo window at once", () => {
+  it("counts an answer still in its undo window at once, but not as committed", () => {
     expect(ceoCombo(line([note("sent", "n1", 20)], [4]), null)).toEqual({
       count: 2,
-      pending: 1,
+      committed: 1,
       breaksAtMs: NOW + 64_000,
+    });
+  });
+
+  it("counts a committing answer once while the fleet is ahead of the line", () => {
+    // On a commit the server sends the fleet with its grown streak first, then the line that
+    // turns the pending action into a `sent` note.
+    const afterCommit = { asOf: ago(0), streak: 2 };
+    const fleetFirst = line([note("sent", "n1", 20)], [-0.01]);
+    expect(ceoCombo(fleetFirst, afterCommit)).toEqual({
+      count: 2,
+      committed: 1,
+      breaksAtMs: NOW - 10 + 60_000,
+    });
+    const lineCaughtUp = line([note("sent", "n1", 20), note("sent", "n2", 0, "pending-0")]);
+    expect(ceoCombo(lineCaughtUp, afterCommit)).toEqual({
+      count: 2,
+      committed: 2,
+      breaksAtMs: NOW + 60_000,
     });
   });
 
@@ -119,7 +141,14 @@ describe("ceoCombo", () => {
     expect(ceoCombo(line([note("sent", "n4", 10)]), { asOf: ago(100), streak: 7 }).count).toBe(1);
     expect(ceoCombo(null, { asOf: ago(5), streak: 4 })).toEqual({
       count: 4,
-      pending: 0,
+      committed: 4,
+      breaksAtMs: null,
+    });
+    // Newer notes of other kinds pushed every `sent` note out of the line.
+    const others = line([note("started_running", "s1", 30), note("stale", "s2", 20)]);
+    expect(ceoCombo(others, { asOf: ago(5), streak: 4 })).toEqual({
+      count: 4,
+      committed: 4,
       breaksAtMs: null,
     });
   });
@@ -174,6 +203,15 @@ describe("stepCeoMotivators", () => {
     // Today already held the record when CEO mode opened.
     const held = { value: 50, day: TODAY };
     expect(run([day(50, held), day(52, held)])).toEqual([[], []]);
+    // After a best day under an hour, today has to pass an hour as well.
+    const short = { value: 0.5, day: "2026-12-10" };
+    expect(run([0.2, 0.6, 0.9, 1.2, 1.5].map((hours) => day(hours, short)))).toEqual([
+      [],
+      [],
+      [],
+      [{ kind: "record", record: "workingHours", value: 1.2, previous: 0.5 }],
+      [],
+    ]);
   });
 
   it("celebrates a combo past the best combo once per combo", () => {
@@ -189,6 +227,48 @@ describe("stepCeoMotivators", () => {
       [],
       [],
       [{ kind: "record", record: "bestStreak", value: 9, previous: 8 }],
+    ]);
+  });
+
+  it("celebrates and records only committed answers, so an undone answer leaves no record", () => {
+    const best = { records: { bestStreak: { value: 6, day: "2026-12-08" } } };
+    const server = (streak: number, secondsAgo: number) => ({
+      ...fleet(threads(5), best),
+      asOf: ago(secondsAgo),
+      streak,
+    });
+    const sixSent = Array.from({ length: 6 }, (_, index) =>
+      note("sent", `n${index}`, 60 - index * 10, `t${index}`),
+    );
+    const undone = note("undone", "u6", 3, "pending-0");
+    const steps = [
+      { line: line(sixSent), fleet: server(6, 10) },
+      // The seventh answer, still undoable: shown at once, not celebrated.
+      { line: line(sixSent, [4]), fleet: server(6, 10) },
+      { line: line([...sixSent, undone]), fleet: server(6, 10) },
+      // A seventh answer that commits.
+      { line: line([...sixSent, undone, note("sent", "n6", 0, "t6")]), fleet: server(7, 0) },
+    ];
+    let memory: CeoMotivatorMemory | null = null;
+    const seen = steps.map((step) => {
+      const combo = ceoCombo(step.line, step.fleet);
+      const next = stepCeoMotivators(memory, step.fleet, combo.committed);
+      memory = next.memory;
+      return {
+        shown: combo.count,
+        best: next.memory.seenToday.bestStreak,
+        records: next.events.filter((event) => event.kind === "record"),
+      };
+    });
+    expect(seen).toEqual([
+      { shown: 6, best: 6, records: [] },
+      { shown: 7, best: 6, records: [] },
+      { shown: 6, best: 6, records: [] },
+      {
+        shown: 7,
+        best: 7,
+        records: [{ kind: "record", record: "bestStreak", value: 7, previous: 6 }],
+      },
     ]);
   });
 
