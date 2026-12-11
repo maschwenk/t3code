@@ -3,11 +3,20 @@ import { useAtomValue } from "@effect/atom-react";
 import { AudioModule, RecordingPresets, type RecordingStatus } from "expo-audio";
 import { File } from "expo-file-system";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import { msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { Effect } from "effect";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { makeMutable } from "react-native-reanimated";
+
+import { m } from "../../i18n/messages";
+import { subscribeAppActive } from "../../lib/appState";
+import {
+  composerDraftsLoadedAtom,
+  getComposerDraftSnapshot,
+  setComposerDraftText,
+} from "../../state/use-composer-drafts";
 
 import {
   type MicrophoneEntry,
@@ -20,13 +29,19 @@ import { addLiveWordsListener, voiceCaptureContinuesInBackground } from "../../n
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
-import { dictationRouteAtom, type DictationEngineId } from "./dictationEngine";
+import { dictationRouteAtom } from "./dictationEngine";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { liveWordsStore } from "./liveWords";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
-import { VoiceInputSession } from "./voiceInputSession";
+import { VoiceInputSession, type VoiceInputTarget } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
-import { reportVoiceDictation, voiceRouteAtom } from "./voiceDestination";
+import {
+  flushVoiceDictationReports,
+  reportVoiceDictation,
+  voiceRouteAtom,
+} from "./voiceDestination";
+import { voiceRecordingStore } from "./voiceRecordingStore";
+import { RECENT_RECORDING_MS, type KeptRecording } from "./voiceRecordings";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -55,6 +70,29 @@ function keepScreenAwake(tag: string): () => void {
 export const deviceMicrophoneOrder = (saved?: ReadonlyArray<MicrophoneEntry>) =>
   microphoneOrder(saved, Platform.OS === "android" ? "android" : "ios");
 
+/** A thread draft, reached through the draft store, for a Retry after the app restarted. */
+function composerDraftTarget(ownerKey: string): VoiceInputTarget {
+  return {
+    ownerKey,
+    persistent: true,
+    readDraft: () => {
+      const text = getComposerDraftSnapshot(ownerKey).text;
+      return { ownerKey, text, selection: { start: text.length, end: text.length } };
+    },
+    commitDraft: (text) => setComposerDraftText(ownerKey, text),
+  };
+}
+
+/** The newest recording an app exit cut off within the last day, if its thread draft remains. */
+function recordingToOffer(cutOff: ReadonlyArray<KeptRecording>): KeptRecording | null {
+  const now = Date.now();
+  return (
+    cutOff.find(
+      (recording) => recording.persistent && now - recording.startedAt < RECENT_RECORDING_MS,
+    ) ?? null
+  );
+}
+
 const voiceInputAvailableAtom = Atom.make((get) => {
   const { transcriber } = get(dictationRouteAtom);
   return transcriber !== null && transcriber !== "checking";
@@ -74,8 +112,6 @@ export const voiceInputAtom = Atom.make((get) => {
   let keepAwakeSequence = 0;
   let audioToken: ReturnType<typeof acquireAudioSession> | null = null;
   let recordingMicrophoneOrder: ReadonlyArray<MicrophoneEntry> | null = null;
-  // The engine the current dictation started with.
-  let dictationEngine: DictationEngineId | null = null;
   const permission = createVoiceRecordingPermission(() => {
     // iOS's native recorder keeps recording in the background and with the screen locked.
     if (voiceCaptureContinuesInBackground && session.controller.currentState.phase !== "preparing")
@@ -114,9 +150,8 @@ export const voiceInputAtom = Atom.make((get) => {
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
     getTranscriber: () => {
-      const route = registry.get(dictationRouteAtom);
-      dictationEngine = route.engine;
-      return route.transcriber === "checking" ? null : route.transcriber;
+      const { transcriber } = registry.get(dictationRouteAtom);
+      return transcriber === "checking" ? null : transcriber;
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {
@@ -156,18 +191,29 @@ export const voiceInputAtom = Atom.make((get) => {
     publishAudioLevels: (levels) => audioLevels.set(levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
     onOutcome: reportVoiceDictation,
+    recordings: voiceRecordingStore,
   });
-  get.subscribe(voiceRouteAtom, (route) => {
-    // A dictation Parakeet V2 reads on this iPhone doesn't depend on the Mac's connection.
-    if (dictationEngine === "parakeet-v2") return;
-    session.controller.cancel(
-      route === null
-        ? "voice input switched to on-device"
-        : route.transcriber === null
-          ? "the environment connection dropped"
-          : "the environment connection was replaced",
+  // A dictation keeps its recording through route changes: the transcriber it started with
+  // follows reconnects, and a changed choice fails its upload into a kept recording with Retry.
+  get.subscribe(voiceRouteAtom, flushVoiceDictationReports);
+  const stopFlushingOnForeground = subscribeAppActive(flushVoiceDictationReports);
+  flushVoiceDictationReports();
+
+  // Restored drafts merge under ones already in memory, so a Retry waits for them to load.
+  let toOffer = recordingToOffer(voiceRecordingStore.load());
+  const offerCutOffRecording = () => {
+    if (!toOffer || !registry.get(composerDraftsLoadedAtom)) return;
+    const recording = toOffer;
+    toOffer = null;
+    session.offerKeptRecording(
+      recording,
+      composerDraftTarget(recording.ownerKey),
+      m(msg("The app closed before this recording was transcribed.")),
     );
-  });
+  };
+  get.subscribe(composerDraftsLoadedAtom, offerCutOffRecording);
+  offerCutOffRecording();
+
   // Live words show while recording only; words a finished recording reports late are dropped.
   const liveWords = addLiveWordsListener((words) => {
     if (session.controller.currentState.phase === "recording" && words.uri === recorder.uri)
@@ -176,9 +222,11 @@ export const voiceInputAtom = Atom.make((get) => {
   const clearLiveWords = session.subscribe(() => {
     if (session.getSnapshot().state.phase !== "recording") liveWordsStore.set(null);
   });
+
   get.addFinalizer(() => {
     liveWords?.remove();
     clearLiveWords();
+    stopFlushingOnForeground();
     permission.dispose();
     session.dispose();
     recorder.release();

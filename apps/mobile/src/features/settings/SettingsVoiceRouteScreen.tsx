@@ -37,6 +37,7 @@ import { CloudVoiceChoice } from "./CloudVoiceSection";
 import { EnglishVoiceModelSection } from "./EnglishVoiceModelSection";
 import { OnDeviceVoiceSection } from "./OnDeviceVoiceSection";
 import { ReadAloudVoiceSection } from "./ReadAloudVoiceSection";
+import { RecentRecordingsSection } from "./RecentRecordingsSection";
 import type { VoiceGrant } from "../voice-input/voiceGrantStorage";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
@@ -352,6 +353,7 @@ export function SettingsVoiceRouteScreen() {
         {!grant && transcriber === null && !parakeet ? (
           <Text className="px-2 text-sm text-foreground-muted">{m(UNAVAILABLE_EXPLANATION)}</Text>
         ) : null}
+        <RecentRecordingsSection />
         {permission === "ask" || permission === "denied" ? (
           <>
             <SettingsSection title={gt`Microphone access`}>

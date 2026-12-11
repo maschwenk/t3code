@@ -22,8 +22,67 @@ import {
   createVoiceInputTarget,
   VoiceInputSession,
   type VoiceInputSessionDependencies,
+  type VoiceInputTarget,
   type VoiceRecordingSample,
 } from "./voiceInputSession";
+import { createTemporaryRecordingFiles } from "./voiceRecordingFiles.testing";
+import { VoiceRecordings } from "./voiceRecordings";
+
+/** A dictation with the app's real controller and recording store, on real files. */
+function createKeepingSession(
+  files: ReturnType<typeof createTemporaryRecordingFiles>,
+  transcribe: PreparedVoiceTranscription["transcribe"],
+) {
+  let recordings = 0;
+  const recorder = {
+    uri: null as string | null,
+    prepareToRecordAsync: vi.fn(async () => {
+      recorder.uri = files.cacheFile(`recording-${++recordings}.m4a`);
+    }),
+    record: vi.fn(),
+    stop: vi.fn(async () => {}),
+  };
+  let ids = 0;
+  const store = new VoiceRecordings(files, {
+    now: () => Date.UTC(2026, 11, 11, 15),
+    newId: () => `kept-${++ids}`,
+  });
+  const cutOff = store.load();
+  const deleted: string[] = [];
+  const session = new VoiceInputSession({
+    recorder,
+    getTranscriber: () => ({
+      prepare: async () => ({ locale: "en-US", transcribe }),
+    }),
+    requestPermission: async () => ({ granted: true, canAskAgain: true }),
+    configureRecording: async () => {},
+    releaseRecording: async () => {},
+    deleteRecording: (uri) => deleted.push(uri),
+    sampleRecording: () => null,
+    publishAudioLevels: vi.fn(),
+    keepAwake: () => () => {},
+    recordings: store,
+  });
+  return { session, store, cutOff, deleted };
+}
+
+/** A composer's view of a draft: its text now and where its cursor is. */
+function composer(ownerKey: string, initial: string, cursor: number) {
+  const draft = { text: initial, cursor };
+  const target = (): VoiceInputTarget => ({
+    ...createVoiceInputTarget(
+      ownerKey,
+      () => draft.text,
+      (text, selection) => {
+        draft.text = text;
+        draft.cursor = selection.end;
+      },
+      { start: draft.cursor, end: draft.cursor },
+    ),
+    persistent: true,
+  });
+  return { draft, target };
+}
 
 function createSession(
   overrides?: Partial<
@@ -60,6 +119,111 @@ function createSession(
   });
   return { session, recorder, prepare, keepAwake, releaseKeepAwake, publishAudioLevels };
 }
+
+describe("a dictation's recording", () => {
+  beforeEach(() => resetVoiceInputGlobalsForTests());
+
+  it("is kept when its upload fails, and Retry adds its text at the composer's cursor", async () => {
+    const files = createTemporaryRecordingFiles();
+    try {
+      const transcribe = vi
+        .fn<PreparedVoiceTranscription["transcribe"]>()
+        .mockRejectedValueOnce(new Error("Network request failed"))
+        .mockResolvedValueOnce("spoken text");
+      const { session, store, deleted } = createKeepingSession(files, transcribe);
+      const thread = composer("thread-1", "draft", 5);
+      await session.start(thread.target());
+      await session.controller.stop();
+
+      expect(session.getSnapshot()).toMatchObject({
+        ownerKey: "thread-1",
+        state: { phase: "error", errorAction: "retry", keptRecording: true },
+      });
+      const [kept] = store.getSnapshot();
+      expect(kept).toMatchObject({ status: "failed", ownerKey: "thread-1", persistent: true });
+      expect(files.exists(kept!.uri)).toBe(true);
+
+      thread.draft.text = "a draft";
+      thread.draft.cursor = 0;
+      await session.retry(thread.target());
+      expect(transcribe).toHaveBeenLastCalledWith(kept!.uri, expect.anything());
+      expect(thread.draft).toEqual({ text: "spoken text a draft", cursor: 12 });
+      expect(store.getSnapshot()).toMatchObject([{ status: "inserted", text: "spoken text" }]);
+      // Kept for a day after its text landed, in case the transcript needs another try.
+      expect(files.exists(kept!.uri)).toBe(true);
+      expect(deleted).toEqual([]);
+    } finally {
+      files.cleanup();
+    }
+  });
+
+  it("survives the app closing mid-transcription and is offered again after the restart", async () => {
+    const files = createTemporaryRecordingFiles();
+    try {
+      const uploading = Promise.withResolvers<void>();
+      const before = createKeepingSession(files, () => {
+        uploading.resolve();
+        return new Promise<string>(() => {});
+      });
+      const thread = composer("thread-1", "draft", 5);
+      await before.session.start(thread.target());
+      void before.session.controller.stop();
+      await uploading.promise;
+
+      // The process exits: nothing settles, and module state starts over.
+      resetVoiceInputGlobalsForTests();
+      const transcribe = vi.fn(async () => "said before the restart");
+      const after = createKeepingSession(files, transcribe);
+      const [cutOff] = after.cutOff;
+      expect(after.cutOff).toMatchObject([
+        { status: "closed", ownerKey: "thread-1", persistent: true },
+      ]);
+
+      after.session.offerKeptRecording(
+        cutOff!,
+        thread.target(),
+        "The app closed before this recording was transcribed.",
+      );
+      expect(after.session.getSnapshot()).toMatchObject({
+        ownerKey: "thread-1",
+        state: { phase: "error", errorAction: "retry", keptRecording: true },
+      });
+      await after.session.retry();
+      expect(transcribe).toHaveBeenCalledWith(cutOff!.uri, expect.anything());
+      expect(thread.draft.text).toBe("draft said before the restart");
+    } finally {
+      files.cleanup();
+    }
+  });
+
+  it("can be transcribed again from Settings, keeping the text to copy", async () => {
+    const files = createTemporaryRecordingFiles();
+    try {
+      const transcribe = vi
+        .fn<PreparedVoiceTranscription["transcribe"]>()
+        .mockResolvedValueOnce("   ")
+        .mockResolvedValueOnce("  heard on the second engine  ");
+      const { session, store } = createKeepingSession(files, transcribe);
+      await session.start(composer("thread-1", "", 0).target());
+      await session.controller.stop();
+      expect(session.controller.currentState).toMatchObject({
+        error: "No speech was detected.",
+        keptRecording: true,
+      });
+
+      const [kept] = store.getSnapshot();
+      await expect(session.transcribeAgain(kept!.id, new AbortController().signal)).resolves.toBe(
+        "heard on the second engine",
+      );
+      expect(store.get(kept!.id)).toMatchObject({
+        status: "transcribed",
+        text: "heard on the second engine",
+      });
+    } finally {
+      files.cleanup();
+    }
+  });
+});
 
 describe("global voice input", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
@@ -169,21 +333,27 @@ describe("global voice input", () => {
     expect(session.controller.currentState.phase).toBe("idle");
   });
 
-  it.each(["changed", "removed"] as const)(
-    "does not overwrite a %s starting draft",
-    async (change) => {
-      const { session } = createSession();
-      let text: string | null = "first";
-      const commit = vi.fn();
-      await session.start(
-        createVoiceInputTarget("first", () => text, commit, { start: 5, end: 5 }),
-      );
-      text = change === "removed" ? null : "edited prompt";
-      await session.controller.stop();
-      expect(commit).not.toHaveBeenCalled();
-      expect(session.controller.currentState.error).toContain("draft changed");
-    },
-  );
+  it("adds the transcript at the starting cursor when the draft was edited meanwhile", async () => {
+    const { session } = createSession();
+    let text = "hello world";
+    const commit = vi.fn();
+    await session.start(createVoiceInputTarget("first", () => text, commit, { start: 6, end: 6 }));
+    text = "hello world!!";
+    await session.controller.stop();
+    expect(commit).toHaveBeenCalledWith("hello spoken text world!!", { start: 18, end: 18 });
+    expect(session.controller.currentState.phase).toBe("idle");
+  });
+
+  it("does not write into a starting draft that is gone", async () => {
+    const { session } = createSession();
+    let text: string | null = "first";
+    const commit = vi.fn();
+    await session.start(createVoiceInputTarget("first", () => text, commit, { start: 5, end: 5 }));
+    text = null;
+    await session.controller.stop();
+    expect(commit).not.toHaveBeenCalled();
+    expect(session.controller.currentState.error).toContain("draft changed");
+  });
 
   it("finishes the original draft at the recording limit while it is off screen", async () => {
     const { session, recorder } = createSession();

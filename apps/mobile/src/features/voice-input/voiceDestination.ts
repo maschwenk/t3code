@@ -7,6 +7,7 @@ import {
   type CloudSpeechProvider,
   type EnvironmentId,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  type SpeechTranscriptionOptions,
   type VoiceDictationReport,
   type VoiceTranscriptionDestination,
 } from "@t3tools/contracts";
@@ -26,9 +27,11 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { effectiveSpeechLanguage } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import { requireOptionalNativeModule } from "expo";
 import { fetch as expoFetch } from "expo/fetch";
+import { File, Paths } from "expo-file-system";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
@@ -36,7 +39,43 @@ import { environmentSession, sessionHasScope } from "../../state/session";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { uuidv4 } from "../../lib/uuid";
 import { createEnvironmentTranscriber } from "./environmentTranscriber";
+import { createDictationReportQueue } from "./voiceDictationReports";
 import { readVoiceGrant, writeVoiceGrant, type VoiceGrant } from "./voiceGrantStorage";
+
+const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+
+/**
+ * The phone never asks the environment to cut silence. Its silence filter kept 4.7 s of one 129 s
+ * dictation and dropped the rest as quiet, while Parakeet adds no words to long silences.
+ */
+const PHONE_TRANSCRIPTION_OPTIONS: SpeechTranscriptionOptions = {
+  ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  speechSilenceFiltering: false,
+};
+
+const UNREACHABLE_ERRORS = new Set([
+  "RemoteEnvironmentAuthFetchError",
+  "RemoteEnvironmentAuthTimeoutError",
+  "RemoteEnvironmentAuthUndeclaredStatusError",
+]);
+
+/** Says which environment failed and how; the bare error reads only "Could not transcribe". */
+function uploadFailure(error: unknown, environment: string): unknown {
+  if (isVoiceTranscriptionError(error)) return error;
+  const unreachable =
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    typeof error._tag === "string" &&
+    UNREACHABLE_ERRORS.has(error._tag);
+  return new VoiceTranscriptionError({
+    code: "transcription-failed",
+    message: unreachable
+      ? m(msg`Could not reach ${{ environment }} to transcribe this recording.`)
+      : m(msg`${{ environment }} could not transcribe this recording.`),
+    cause: error,
+  });
+}
 
 const storedGrant = Atom.make(Effect.promise(readVoiceGrant)).pipe(Atom.keepAlive);
 const choice = Atom.make<VoiceGrant | null | undefined>(undefined).pipe(Atom.keepAlive);
@@ -143,16 +182,31 @@ export function runSpeech<A, E>(
     { signal },
   );
 }
+/**
+ * `canSend` holds while the person's choice of environment stands. Each request goes over the
+ * environment's current connection, so a reconnect mid-dictation does not lose the recording.
+ */
 function environmentTranscriber(
-  prepared: PreparedConnection,
+  first: PreparedConnection,
+  currentConnection: () => PreparedConnection | null,
   canSend: () => boolean,
   cloud?: CloudDestination,
 ) {
   const provider = cloud?.provider;
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
+  const environment = first.label || first.environmentId;
+  const connected = () => {
+    const prepared = currentConnection();
+    if (prepared) return prepared;
+    throw new VoiceTranscriptionError({
+      code: "transcription-failed",
+      message: m(msg`${{ environment }} is not connected.`),
+    });
+  };
   return createEnvironmentTranscriber({
     canSend,
     prepare: async (signal) => {
+      const prepared = connected();
       if (provider) {
         await runSpeech(requireCloudSpeechKey(prepared, provider), signal, canSend);
         return "auto";
@@ -187,28 +241,28 @@ function environmentTranscriber(
         });
       return native.decodeRecording(uri);
     },
-    upload: async (pcm, signal) =>
-      (
-        await runSpeech(
+    upload: async (pcm, signal) => {
+      const prepared = connected();
+      try {
+        const result = await runSpeech(
           provider
             ? transcribeCloudPcm(
                 prepared,
                 provider,
                 pcm,
-                DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+                PHONE_TRANSCRIPTION_OPTIONS,
                 canSend,
                 model,
               )
-            : transcribeEnvironmentPcm(
-                prepared,
-                pcm,
-                DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-                canSend,
-              ),
+            : transcribeEnvironmentPcm(prepared, pcm, PHONE_TRANSCRIPTION_OPTIONS, canSend),
           signal,
           canSend,
-        )
-      ).text,
+        );
+        return result.text;
+      } catch (error) {
+        throw uploadFailure(error, environment);
+      }
+    },
   });
 }
 
@@ -265,40 +319,50 @@ export const voiceRouteAtom = Atom.make((get) => {
       connection &&
       environmentTranscriber(
         connection,
-        () => registry.get(voiceGrantAtom) === grant && registry.get(connectionAtom) === connection,
+        () => registry.get(connectionAtom),
+        () => registry.get(voiceGrantAtom) === grant,
         cloud,
       ),
   };
 });
 
-// A dictation lost to a dropped connection reports once the environment is reachable again.
-const MAX_PENDING_DICTATION_REPORTS = 20;
-const pendingDictationReports: VoiceDictationReport[] = [];
-let sendingDictationReports = false;
+const reportsFile = () => new File(Paths.document, "voice-dictation-reports.json");
+let dictationReports: ReturnType<typeof createDictationReportQueue<PreparedConnection>> | null =
+  null;
+// Saved on the device, so a report a dead connection held back survives an app restart.
+const dictationReportQueue = () =>
+  (dictationReports ??= createDictationReportQueue<PreparedConnection>({
+    read: () => {
+      const file = reportsFile();
+      return file.exists ? file.textSync() : null;
+    },
+    write: (contents) => {
+      const next = new File(Paths.document, "voice-dictation-reports.json.next");
+      next.writeSync(contents);
+      next.moveSync(reportsFile(), { overwrite: true });
+    },
+    connection: ({ environmentId, cloud }) =>
+      appAtomRegistry.get((cloud ? cloudVoiceConnectionAtom : voiceConnectionAtom)(environmentId)),
+    send: async (prepared, report) => {
+      await runSpeech(reportEnvironmentDictation(prepared, report));
+    },
+    now: () => Date.now(),
+  }));
 
 /** Writes how a dictation ended to the chosen environment's voice log; on-device has none. */
 export function reportVoiceDictation(report: VoiceDictationReport) {
   const grant = appAtomRegistry.get(voiceGrantAtom);
   if (!grant) return;
-  pendingDictationReports.push(report);
-  pendingDictationReports.splice(0, pendingDictationReports.length - MAX_PENDING_DICTATION_REPORTS);
-  const connectionAtom =
-    grant.destination.kind === "cloud" ? cloudVoiceConnectionAtom : voiceConnectionAtom;
-  const prepared = appAtomRegistry.get(connectionAtom(grant.destination.environmentId));
-  if (prepared) void sendDictationReports(prepared);
+  void dictationReportQueue().add(
+    {
+      environmentId: grant.destination.environmentId,
+      cloud: grant.destination.kind === "cloud",
+    },
+    report,
+  );
 }
 
-async function sendDictationReports(prepared: PreparedConnection) {
-  if (sendingDictationReports) return;
-  sendingDictationReports = true;
-  try {
-    for (let report = pendingDictationReports[0]; report; report = pendingDictationReports[0]) {
-      await runSpeech(reportEnvironmentDictation(prepared, report));
-      pendingDictationReports.shift();
-    }
-  } catch {
-    // Kept for the next dictation; an older server without the endpoint just drops them.
-  } finally {
-    sendingDictationReports = false;
-  }
+/** Sends the reports a dead connection held back, to environments reachable now. */
+export function flushVoiceDictationReports() {
+  void dictationReportQueue().flush();
 }

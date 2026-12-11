@@ -322,16 +322,36 @@ function VoiceActionButton(props: {
 }
 
 export function ComposerDictationError(props: {
-  readonly error: string | null;
+  readonly state: VoiceInputState;
+  readonly onRetry: () => void;
   readonly onDismiss: () => void;
 }) {
   const gt = useGT();
-  if (!props.error) return null;
+  const { state } = props;
+  if (state.phase !== "error" || !state.error) return null;
+  const kept = state.keptRecording === true;
+  const retries = kept && state.errorAction === "retry";
   return (
     <View className="min-w-0 flex-row items-center gap-2 px-4 py-3">
-      <Text accessibilityRole="alert" className="min-w-0 flex-1 text-sm text-danger-foreground">
-        {props.error}
-      </Text>
+      <View accessibilityRole="alert" className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-sm text-danger-foreground">{state.error}</Text>
+        {kept ? (
+          <Text className="text-xs text-foreground-muted">
+            {gt`Your recording is saved in Settings → Voice.`}
+          </Text>
+        ) : null}
+      </View>
+      {retries ? (
+        <Pressable
+          accessibilityLabel={gt`Retry transcription`}
+          accessibilityRole="button"
+          className="h-7 items-center justify-center rounded-full bg-subtle px-3 active:opacity-70"
+          hitSlop={8}
+          onPress={props.onRetry}
+        >
+          <Text className="text-xs font-t3-medium text-foreground">{gt`Retry`}</Text>
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityLabel={gt`Dismiss voice input error`}
         accessibilityRole="button"

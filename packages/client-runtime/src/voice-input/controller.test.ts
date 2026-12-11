@@ -1,14 +1,17 @@
 import type { VoiceDictationReport } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
 import {
   resetVoiceInputGlobalsForTests,
   resolveTranscriptCommit,
   VoiceInputController,
   VOICE_RECORDING_LIMIT_SECONDS,
+  type KeptVoiceRecordingResult,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceRecorder,
+  type VoiceRecordingKeeper,
 } from "./controller.ts";
 import { VoiceTranscriptionError, type PreparedVoiceTranscription } from "./transcription.ts";
 
@@ -83,6 +86,321 @@ function createHarness(
     },
   };
 }
+
+/** Moves each finished recording, as the phone's keeper does, so retries must follow the move. */
+function createKeeper() {
+  const recordings = new Map<
+    string,
+    {
+      uri: string;
+      readonly ownerKey: string;
+      finished: boolean;
+      dismissed: boolean;
+      readonly results: KeptVoiceRecordingResult[];
+    }
+  >();
+  const keeper: VoiceRecordingKeeper = {
+    begin: ({ uri, ownerKey }) => {
+      const id = `kept-${recordings.size + 1}`;
+      recordings.set(id, { uri, ownerKey, finished: false, dismissed: false, results: [] });
+      return id;
+    },
+    finish: async (id, { uri }) => {
+      const recording = recordings.get(id)!;
+      recording.finished = true;
+      recording.uri = uri.replace("file:///", "file:///kept/");
+      return recording.uri;
+    },
+    settle: (id, result) => recordings.get(id)!.results.push(result),
+    dismiss: (id) => {
+      recordings.get(id)!.dismissed = true;
+    },
+  };
+  return { keeper, recordings, only: () => [...recordings.values()][0]! };
+}
+
+const uploadLost = new RemoteEnvironmentAuthFetchError({
+  message:
+    "Failed to fetch remote environment endpoint https://relay.example.test/api/voice/transcribe (TypeError: Network request failed).",
+  cause: new TypeError("Network request failed"),
+});
+
+describe("voice input with a keeper", () => {
+  beforeEach(() => resetVoiceInputGlobalsForTests());
+
+  it("keeps a recording whose upload failed and inserts it on Retry with the engine chosen then", async () => {
+    const { keeper, only } = createKeeper();
+    const failingTranscribe = vi.fn(async () => {
+      throw uploadLost;
+    });
+    const workingTranscribe = vi.fn(async () => "recovered text");
+    let transcribe: PreparedVoiceTranscription["transcribe"] = failingTranscribe;
+    const harness = createHarness({
+      keeper,
+      getTranscriber: () => ({ prepare: async () => preparedTranscription(transcribe) }),
+    });
+
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      error: "Could not transcribe this recording.",
+      errorAction: "retry",
+      keptRecording: true,
+    });
+    expect(harness.deleted).toEqual([]);
+    expect(only()).toMatchObject({
+      uri: "file:///kept/voice.m4a",
+      finished: true,
+      results: [{ outcome: "failed" }],
+    });
+    // The report carries the network error that the generic message hides.
+    expect(harness.outcomes).toMatchObject([
+      {
+        outcome: "failed",
+        phase: "transcribing",
+        recordingKept: true,
+        reason: expect.stringContaining("Network request failed"),
+      },
+    ]);
+
+    transcribe = workingTranscribe;
+    harness.setDraft(draft({ text: "edited ", selection: { start: 7, end: 7 } }));
+    await harness.controller.retry();
+    expect(workingTranscribe).toHaveBeenCalledWith("file:///kept/voice.m4a", expect.anything());
+    expect(harness.recorder.record).toHaveBeenCalledOnce();
+    expect(harness.commits).toEqual([
+      { text: "edited recovered text", selection: { start: 21, end: 21 } },
+    ]);
+    expect(harness.controller.currentState.phase).toBe("idle");
+    expect(only().results.at(-1)).toEqual({ outcome: "inserted", text: "recovered text" });
+    expect(harness.outcomes.at(-1)).toMatchObject({ outcome: "inserted", retry: true });
+    expect(harness.deleted).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "an empty transcript",
+      transcribe: async () => "  ",
+      error: "No speech was detected.",
+      outcome: "empty",
+    },
+    {
+      name: "a model error",
+      transcribe: async () => {
+        throw new VoiceTranscriptionError({
+          code: "transcription-failed",
+          message: "Speech model crashed.",
+        });
+      },
+      error: "Speech model crashed.",
+      outcome: "failed",
+    },
+  ])("keeps the recording after $name and offers Retry", async ({ transcribe, error, outcome }) => {
+    const { keeper, only } = createKeeper();
+    const harness = createHarness({
+      keeper,
+      getTranscriber: () => ({ prepare: async () => preparedTranscription(transcribe) }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      error,
+      errorAction: "retry",
+      keptRecording: true,
+    });
+    expect(only().results).toMatchObject([{ outcome }]);
+    expect(harness.deleted).toEqual([]);
+  });
+
+  it("keeps a recording whose transcription the person cancelled, and Retry still works", async () => {
+    const { keeper, only } = createKeeper();
+    const transcription = deferred<string>();
+    const entered = deferred<AbortSignal>();
+    let transcribe: PreparedVoiceTranscription["transcribe"] = (_uri, { signal }) => {
+      entered.resolve(signal);
+      return transcription.promise;
+    };
+    const harness = createHarness({
+      keeper,
+      getTranscriber: () => ({ prepare: async () => preparedTranscription(transcribe) }),
+    });
+    await harness.controller.start();
+    const stopping = harness.controller.stop();
+    const signal = await entered.promise;
+    harness.controller.cancel();
+    expect(signal.aborted).toBe(true);
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      errorAction: "retry",
+      keptRecording: true,
+    });
+    transcription.resolve("late text");
+    await stopping;
+    expect(harness.commits).toEqual([]);
+    expect(only()).toMatchObject({ dismissed: false, results: [{ outcome: "cancelled" }] });
+
+    transcribe = async () => "second try";
+    await harness.controller.retry();
+    expect(harness.commits).toEqual([
+      { text: "hello second try", selection: { start: 16, end: 16 } },
+    ]);
+    expect(harness.deleted).toEqual([]);
+  });
+
+  it.each([
+    { end: "the app moved to the background", outcome: "interrupted" },
+    { end: "live transcription failed", outcome: "failed" },
+  ])("keeps what was recorded when $end", async ({ outcome }) => {
+    const live = deferred<string | null>();
+    const { keeper, only } = createKeeper();
+    const finished = deferred<void>();
+    const harness = createHarness({
+      keeper: {
+        ...keeper,
+        finish: (id, recording) => keeper.finish(id, recording).finally(finished.resolve),
+      },
+      getTranscriber: () => ({
+        prepare: async () => ({
+          ...preparedTranscription(),
+          ...(outcome === "failed" ? { start: () => live.promise } : {}),
+        }),
+      }),
+    });
+    await harness.controller.start();
+    if (outcome === "interrupted") void harness.controller.appMovedToBackground();
+    else live.reject(new Error("Speech quota reached."));
+    await finished.promise;
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      errorAction: "retry",
+      keptRecording: true,
+    });
+    expect(only()).toMatchObject({ uri: "file:///kept/voice.m4a", results: [{ outcome }] });
+    expect(harness.recorder.stop).toHaveBeenCalled();
+    expect(harness.deleted).toEqual([]);
+  });
+
+  it("still offers Retry when no transcriber is available yet", async () => {
+    const { keeper } = createKeeper();
+    let available = true;
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockRejectedValueOnce(uploadLost)
+      .mockResolvedValueOnce("back online");
+    const harness = createHarness({
+      keeper,
+      getTranscriber: () =>
+        available ? { prepare: async () => preparedTranscription(transcribe) } : null,
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    available = false;
+    await harness.controller.retry();
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      errorAction: "retry",
+      keptRecording: true,
+    });
+    available = true;
+    await harness.controller.retry();
+    expect(harness.commits[0]?.text).toBe("hello back online");
+  });
+
+  it("records a new dictation from the microphone and leaves the failed one with the keeper", async () => {
+    const { keeper, recordings } = createKeeper();
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockRejectedValueOnce(uploadLost)
+      .mockResolvedValueOnce("fresh words");
+    const harness = createHarness({
+      keeper,
+      getTranscriber: () => ({ prepare: async () => preparedTranscription(transcribe) }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    harness.recorder.uri = "file:///second.m4a";
+    await harness.controller.start();
+    expect(harness.controller.currentState.phase).toBe("recording");
+    await harness.controller.stop();
+
+    expect(harness.recorder.record).toHaveBeenCalledTimes(2);
+    expect(harness.commits[0]?.text).toBe("hello fresh words");
+    expect([...recordings.values()]).toMatchObject([
+      { uri: "file:///kept/voice.m4a", dismissed: false, results: [{ outcome: "failed" }] },
+      { uri: "file:///kept/second.m4a", results: [{ outcome: "inserted" }] },
+    ]);
+    expect(harness.deleted).toEqual([]);
+  });
+
+  it("lets the person dismiss a kept recording or discard one still recording", async () => {
+    const { keeper, recordings } = createKeeper();
+    const secondFinished = deferred<void>();
+    const harness = createHarness({
+      keeper: {
+        ...keeper,
+        finish: (id, recording) =>
+          keeper
+            .finish(id, recording)
+            .finally(() => (id === "kept-2" ? secondFinished.resolve() : undefined)),
+      },
+      getTranscriber: () => ({
+        prepare: async () =>
+          preparedTranscription(async () => {
+            throw uploadLost;
+          }),
+      }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    harness.controller.cancel();
+    expect(harness.controller.currentState.phase).toBe("idle");
+
+    harness.recorder.uri = "file:///second.m4a";
+    await harness.controller.start();
+    harness.controller.cancel();
+    await secondFinished.promise;
+    expect(harness.controller.currentState.phase).toBe("idle");
+    expect([...recordings.values()]).toMatchObject([
+      { dismissed: true, results: [{ outcome: "failed" }] },
+      { dismissed: true, results: [{ outcome: "cancelled" }] },
+    ]);
+    // The keeper decides when dismissed recordings go; the controller never deletes them.
+    expect(harness.deleted).toEqual([]);
+  });
+
+  it("offers a recording kept from before a restart and inserts it on Retry", async () => {
+    const { keeper } = createKeeper();
+    const transcribe = vi.fn(async () => "said before the restart");
+    const harness = createHarness({
+      keeper,
+      getTranscriber: () => ({ prepare: async () => preparedTranscription(transcribe) }),
+    });
+    expect(
+      harness.controller.offerKeptRecording(
+        {
+          id: "kept-1",
+          uri: "file:///kept/earlier.m4a",
+          ownerKey: "environment:thread",
+          recordedMs: 12_000,
+        },
+        "The app closed before this recording was transcribed.",
+      ),
+    ).toBe(true);
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      errorAction: "retry",
+      keptRecording: true,
+    });
+    await harness.controller.retry();
+    expect(transcribe).toHaveBeenCalledWith("file:///kept/earlier.m4a", expect.anything());
+    expect(harness.commits[0]?.text).toBe("hello said before the restart");
+    expect(harness.outcomes).toMatchObject([
+      { outcome: "inserted", recordedMs: 12_000, retry: true },
+    ]);
+  });
+});
 
 describe("environment voice input", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
