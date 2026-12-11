@@ -79,8 +79,8 @@ const CLAUDE_BRIEF_ALLOWED: ReadonlyArray<string> = [
 /**
  * Denies override allows, and back up `./gh`'s own checks: `gh api` writes when given a field,
  * input or method, `--web` opens a browser and `--watch` never returns, `GH_HOST` and `GH_REPO`
- * pick the server, a redirect or substitution would let an allowed command write, and a changed
- * directory would give `./gh` another meaning.
+ * pick the server, a redirect or substitution would let an allowed command write, a changed
+ * directory would give `./gh` another meaning, and `~user` tells whether a user exists.
  */
 const CLAUDE_BRIEF_DENIED: ReadonlyArray<string> = [
   ...[
@@ -106,11 +106,18 @@ const CLAUDE_BRIEF_DENIED: ReadonlyArray<string> = [
   "Bash(*$(*)",
   "Bash(*`*)",
   "Bash(*<(*)",
+  "Bash(*~*)",
   ...["cd", "pushd", "popd", "env"].flatMap((command) => [
     `Bash(${command})`,
     `Bash(${command} *)`,
   ]),
 ];
+/**
+ * The shell a brief agent's commands run in. Bash passes a pattern that matches nothing, or
+ * `=name`, to `./gh` as written, which refuses it like any other value; zsh fails or expands it
+ * first, which would tell what exists on this machine.
+ */
+const CLAUDE_BRIEF_SHELL = "/bin/bash";
 
 /**
  * Settings for an investigation, which runs with `--setting-sources ""`: the user's settings file
@@ -465,6 +472,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           )}\n`
         : undefined;
 
+    const agentEnvironment = readThreads
+      ? { ...claudeEnvironment, CLAUDE_CODE_SHELL: CLAUDE_BRIEF_SHELL }
+      : claudeEnvironment;
+
     const runClaudeCommand = Effect.fn("runClaudeJson.runClaudeCommand")(function* (
       noSessionPersistence: boolean,
       withImages: boolean,
@@ -502,10 +513,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           "--permission-mode",
           "dontAsk",
         ],
-        { env: claudeEnvironment },
+        { env: agentEnvironment },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env: agentEnvironment,
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {

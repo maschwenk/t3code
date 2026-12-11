@@ -171,8 +171,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
         ],
         ["repo", "view", "o/r", "--json", "isArchived"],
         ["repo", "view", "https://ghes.example.com/o/.github"],
-        ["run", "view", "123", "-R", "o/r", "--log-failed"],
-        ["run", "view", "123", "--job", "456", "-R", "o/r", "--log"],
+        ["run", "view", "123", "-R", "o/r", "--json", "status,conclusion"],
+        ["run", "view", "123", "--job", "456", "-R", "o/r", "-v"],
         [
           "run",
           "list",
@@ -188,10 +188,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
         ["run", "list", "-R", "o/r", "--commit", "0123abcd", "--workflow", "CI build", "-L", "3"],
         ["api", "repos/o/r", "--jq", ".full_name"],
         ["api", "--hostname", "ghes.example.com", "repos/o/r/pulls?state=all&head=o%3Afix%2Fretry"],
-        ["api", "https://ghes.example.com/api/v3/repos/o/r/check-runs"],
         ["api", "repos/o/r/commits/abc/check-runs", "--jq", ".check_runs[] | [.name] | @tsv"],
         ["api", "--paginate", "--slurp", "repos/o/r/pulls", "--jq", ".[] | {n: .number}"],
-        ["api", "-i", "--cache", "10m", "repos/o/.github/contents/README.md"],
+        ["api", "-i", "repos/o/.github/contents/README.md"],
       ].map((args) => ({ args, command: args.join(" ") })),
     )("runs `$command` with only the environment the CLI needs", ({ args }) =>
       Effect.gen(function* () {
@@ -215,6 +214,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
           GH_PAGER: "cat",
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",
+          GH_TELEMETRY: "false",
+          // git finds no repository and reads no config, so gh never falls back to a remote.
+          GIT_DIR: "/dev/null",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
         });
         const expected = new Set(Object.keys(byHand?.env ?? {}));
         expect(Object.keys(env).filter((name) => !expected.has(name))).toEqual([]);
@@ -251,6 +255,39 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
         ["pr", "checks", "-R", "git@evil.example:o/r", "1"],
         ["run", "list", "-R", "git@evil.example:o/r"],
         ["run", "view", "-R", "git@evil.example:o/r", "1"],
+        // A full URL for gh api, which on github.com reaches the website, not the API.
+        ["api", "https://github.com/o/r/releases/download/v1/x"],
+        ["api", "https://api.github.com/repos/o/r"],
+        ["api", "https://ghes.example.com/api/v3/repos/o/r/check-runs"],
+        // No repository named, which sends the CLI to a git repository above the folder.
+        ["pr", "list"],
+        ["pr", "list", "--state", "all"],
+        ["pr", "view", "1"],
+        ["pr", "view", "fix/retry"],
+        ["pr", "view"],
+        ["pr", "view", "-R", "o/r"],
+        ["pr", "checks", "1"],
+        ["repo", "view"],
+        ["repo", "view", "--json", "name"],
+        ["run", "list"],
+        ["run", "view", "1"],
+        ["run", "view", "-R", "o/r"],
+        // URLs that aren't a pull request's or a repository's own, which name no repository.
+        ["pr", "view", "https://github.com/o/r/releases/download/v1/x"],
+        ["pr", "view", "https://github.com/o/r/pull/1/files"],
+        ["pr", "checks", "https://github.com/o/r"],
+        ["repo", "view", "https://github.com/o/r/pull/1"],
+        ["pr", "list", "-R", "https://github.com/o/r/tree/main"],
+        // ~, which a shell turns into a home folder when the user exists.
+        ["api", "~root"],
+        ["api", "~t3-no-such-user"],
+        ["api", "repos/~o/r"],
+        ["api", "repos/o/r?x=~y"],
+        ["api", "rate_limit", "--jq", "a=~root"],
+        // Flags that save files in the CLI's cache folder.
+        ["api", "--cache", "10m", "repos/o/r"],
+        ["run", "view", "1", "-R", "o/r", "--log"],
+        ["run", "view", "1", "-R", "o/r", "--log-failed"],
         // Flags that write, open a browser or never return, and forms the script doesn't parse.
         ["api", "-X", "POST", "repos/o/r/issues"],
         ["api", "--method", "GET", "repos/o/r"],
@@ -338,6 +375,38 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("./gh", () => {
             const stderr = yield* refusedBeforeTheCli(args);
             expect(stderr).not.toContain("/etc/hosts.equiv");
             expect(stderr).not.toContain("evil.example");
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "gives one refusal for anything wrong with the arguments, so it can't tell what a shell pattern matched",
+      () =>
+        Effect.gen(function* () {
+          for (const shapes of [
+            [
+              ["pr", "view", "/etc/zz*"],
+              ["pr", "view", "/etc/hosts"],
+              ["pr", "view", "1", "/etc/hosts"],
+              ["pr", "view", "1", "/etc/hosts", "/etc/hosts.equiv"],
+              ["pr", "view"],
+            ],
+            [
+              ["api", "/etc/zz*"],
+              ["api", "repos/o/r", "/etc/zz*"],
+              ["api", "repos/o/r", "/etc/hosts", "/etc/hosts.equiv"],
+              ["api"],
+              // ~user as bash leaves it when there is no such user, and as it expands it if there is.
+              ["api", "~t3-no-such-user"],
+              ["api", "/var/root"],
+            ],
+            [
+              ["pr", "list", "-R", "o/r", "/etc/zz*"],
+              ["pr", "list", "-R", "o/r", "/etc/hosts", "/etc/hosts.equiv"],
+            ],
+          ]) {
+            const refusals = yield* Effect.forEach(shapes, (args) => refusedBeforeTheCli(args));
+            expect(new Set(refusals).size).toBe(1);
           }
         }).pipe(Effect.scoped),
     );

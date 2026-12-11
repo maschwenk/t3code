@@ -5,9 +5,12 @@ import {
   type CeoFleetStats,
   type CeoLine,
   type CeoStreamItem,
+  type ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2UserInputQuestion,
+  ProviderDriverKind,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   type ServerSettings as Settings,
@@ -16,6 +19,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import { createModelSelection } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -383,6 +387,8 @@ function layerCeoMode(
     readonly fallbacks?: number;
     /** Those fallbacks are for a failure that won't pass by itself. */
     readonly lastingFallbacks?: boolean;
+    /** The model that writes briefs, instead of the default one. */
+    readonly briefModel?: ModelSelection;
   } = {},
 ) {
   return CeoMode.layer.pipe(
@@ -410,6 +416,7 @@ function layerCeoMode(
       layerSettings({
         ceoModeEnabled: options.enabled ?? true,
         ceoReadAheadDepth: options.readAheadDepth ?? 2,
+        ...(options.briefModel === undefined ? {} : { ceoBriefModelSelection: options.briefModel }),
       }),
     ),
     Layer.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
@@ -768,6 +775,108 @@ describe("CeoMode", () => {
       }),
       { readAheadDepth: 1, fallbacks: 1, lastingFallbacks: true },
     ),
+  );
+
+  it.effect("doesn't count a try of the writer that was cancelled before it ended", () => {
+    const gates = new Map<string, Deferred.Deferred<void>>();
+    return withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const world = yield* World;
+        const triesOfA = () => world.briefRequests.filter((request) => request.thread.id === "a");
+        yield* open(ceo);
+        yield* lineWhere(ceo, briefsReady(1));
+        const retry = yield* Deferred.make<void>();
+        gates.set("a", retry);
+        yield* TestClock.adjust("10 minutes");
+        yield* deliverChanges;
+        assert.strictEqual(triesOfA().length, 2);
+
+        // A newer card takes the only place ahead, which cancels a's try.
+        yield* world.update(finished("c", 0));
+        yield* deliverChanges;
+        assert.deepStrictEqual(world.cancelled, ["a"]);
+
+        // Back at the front, a is tried again at once: the cancelled try didn't count.
+        yield* world.update(runningShell(world.shells.get(ThreadId.make("c"))!, "run:c2"));
+        yield* deliverChanges;
+        assert.strictEqual(triesOfA().length, 3);
+
+        // Once that try ends, the next one waits 30 minutes, as after a first try, not 90.
+        yield* Deferred.succeed(retry, undefined);
+        yield* deliverChanges;
+        yield* TestClock.adjust("29 minutes");
+        yield* deliverChanges;
+        assert.strictEqual(triesOfA().length, 3);
+        yield* TestClock.adjust("2 minutes");
+        yield* deliverChanges;
+        assert.strictEqual(triesOfA().length, 4);
+      }),
+      { readAheadDepth: 1, fallbacks: 5, gates },
+    );
+  });
+
+  it.effect(
+    "writes a card's brief again with a new brief model, even after a fallback that seemed lasting",
+    () => {
+      const otherModel = createModelSelection(
+        ProviderInstanceId.make("claudeAgent"),
+        "claude-other-model",
+      );
+      return withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* open(ceo);
+          yield* lineWhere(ceo, briefsReady(1));
+          yield* TestClock.adjust("3 hours");
+          yield* deliverChanges;
+          assert.strictEqual(world.briefRequests.length, 1);
+
+          yield* settings.updateSettings({ ceoBriefModelSelection: otherModel });
+          yield* deliverChanges;
+          assert.strictEqual(world.briefRequests.length, 2);
+          assert.deepStrictEqual(world.briefRequests[1]?.modelSelection, otherModel);
+          const line = yield* lineWhere(ceo, (next) => {
+            const brief = next.cards[0]?.brief;
+            return brief?.status === "ready" && brief.brief.writer.fallback === undefined;
+          });
+          assert.strictEqual(line.cards[0]?.threadId, "a");
+        }),
+        { readAheadDepth: 1, fallbacks: 1, lastingFallbacks: true },
+      );
+    },
+  );
+
+  it.effect(
+    "writes a card's brief again when the brief model's provider is turned on, after a fallback that seemed lasting",
+    () => {
+      // Chosen, so the brief model doesn't follow the provider settings as the default one does.
+      const model = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-chosen");
+      return withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* open(ceo);
+          yield* lineWhere(ceo, briefsReady(1));
+          assert.strictEqual(world.briefRequests.length, 1);
+
+          const turnedOn = { driver: ProviderDriverKind.make("claudeAgent"), enabled: true };
+          const before = (yield* settings.getSettings).providerInstances[model.instanceId];
+          assert.notDeepEqual(before, turnedOn);
+          yield* settings.updateSettings({ providerInstances: { [model.instanceId]: turnedOn } });
+          yield* deliverChanges;
+          assert.strictEqual(world.briefRequests.length, 2);
+          assert.deepStrictEqual(world.briefRequests[1]?.modelSelection, model);
+        }),
+        { readAheadDepth: 1, fallbacks: 1, lastingFallbacks: true, briefModel: model },
+      );
+    },
   );
 
   it.effect("writes three briefs at a time and keeps the rest of the cards queued", () =>

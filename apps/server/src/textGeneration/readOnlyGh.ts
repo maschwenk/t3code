@@ -17,7 +17,17 @@ export const READ_ONLY_GH = "./gh";
 
 /** What the CLI needs to find its stored sign-in, taken from the server's environment. */
 const PASSED_ENV = ["PATH", "HOME", "TMPDIR", "LANG", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"] as const;
-const FIXED_ENV = { GH_PAGER: "cat", GH_NO_UPDATE_NOTIFIER: "1", GH_PROMPT_DISABLED: "1" };
+// No pager, prompt, update check or telemetry, and a git that finds no repository and reads no
+// config, so the CLI never falls back to a remote of some folder above the brief's.
+const FIXED_ENV = {
+  GH_PAGER: "cat",
+  GH_NO_UPDATE_NOTIFIER: "1",
+  GH_PROMPT_DISABLED: "1",
+  GH_TELEMETRY: "false",
+  GIT_DIR: "/dev/null",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
 
 /** The environment `./gh` gives the CLI: the sign-in variables above and nothing else. */
 export function readOnlyGhEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -67,13 +77,14 @@ const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const LETTERS = `${LOWER}${LOWER.toUpperCase()}`;
 const DIGITS = "0123456789";
 // What each kind of value may hold, spelled out so no locale widens a range, as the inside of a
-// shell bracket expression: a final `-` is literal, and `&` and space are escaped.
+// shell bracket expression: a final `-` is literal, and `&` and space are escaped. No `~`: the
+// shell turns `~user` into that user's home folder, or leaves it when there is no such user.
 const CHARS = {
   host: `${LOWER}${DIGITS}.:-`,
   name: `${LETTERS}${DIGITS}_.-`,
   branch: `${LETTERS}${DIGITS}_./-`,
-  path: `${LETTERS}${DIGITS}_.~/-`,
-  query: `${LETTERS}${DIGITS}_.~=\\&%,+-`,
+  path: `${LETTERS}${DIGITS}_./-`,
+  query: `${LETTERS}${DIGITS}_.=\\&%,+-`,
   login: `${LETTERS}${DIGITS}-`,
   label: `${LETTERS}${DIGITS}_.\\ -`,
   fields: `${LETTERS}${DIGITS},`,
@@ -97,7 +108,6 @@ type Kind =
   | "label"
   | "event"
   | "sha"
-  | "duration"
   | "endpoint";
 
 interface Command {
@@ -105,6 +115,11 @@ interface Command {
   /** The one argument besides the flags, if the command takes one. */
   readonly argument?: Kind;
   readonly argumentRequired?: boolean;
+  /**
+   * When `-R` must name the repository, so the CLI never looks for one in a git repository above
+   * the brief's folder: always, or unless the argument is a URL.
+   */
+  readonly repo?: "required" | "unless-url";
 }
 
 const OUTPUT: Readonly<Record<string, Kind>> = { "--json": "fields", "-q": "jq", "--jq": "jq" };
@@ -112,8 +127,18 @@ const REPO: Readonly<Record<string, Kind>> = { "-R": "repo", "--repo": "repo" };
 
 /** Every command, flag and value form `./gh` accepts. */
 const COMMANDS: Readonly<Record<string, Command>> = {
-  "pr view": { flags: { ...OUTPUT, ...REPO, "-c": "bool", "--comments": "bool" }, argument: "pr" },
-  "pr checks": { flags: { ...OUTPUT, ...REPO, "--required": "bool" }, argument: "pr" },
+  "pr view": {
+    flags: { ...OUTPUT, ...REPO, "-c": "bool", "--comments": "bool" },
+    argument: "pr",
+    argumentRequired: true,
+    repo: "unless-url",
+  },
+  "pr checks": {
+    flags: { ...OUTPUT, ...REPO, "--required": "bool" },
+    argument: "pr",
+    argumentRequired: true,
+    repo: "unless-url",
+  },
   "pr list": {
     flags: {
       ...OUTPUT,
@@ -133,8 +158,10 @@ const COMMANDS: Readonly<Record<string, Command>> = {
       "-d": "bool",
       "--draft": "bool",
     },
+    repo: "required",
   },
-  "repo view": { flags: OUTPUT, argument: "repo" },
+  "repo view": { flags: OUTPUT, argument: "repo", argumentRequired: true },
+  // No --log or --log-failed: they save the run's logs in the CLI's cache folder.
   "run view": {
     flags: {
       ...OUTPUT,
@@ -143,12 +170,12 @@ const COMMANDS: Readonly<Record<string, Command>> = {
       "--job": "number",
       "-a": "number",
       "--attempt": "number",
-      "--log": "bool",
-      "--log-failed": "bool",
       "-v": "bool",
       "--verbose": "bool",
     },
     argument: "number",
+    argumentRequired: true,
+    repo: "required",
   },
   "run list": {
     flags: {
@@ -168,7 +195,9 @@ const COMMANDS: Readonly<Record<string, Command>> = {
       "--user": "login",
       "--workflow": "label",
     },
+    repo: "required",
   },
+  // No --cache: it saves answers in the CLI's cache folder.
   api: {
     flags: {
       "-q": "jq",
@@ -178,7 +207,6 @@ const COMMANDS: Readonly<Record<string, Command>> = {
       "--slurp": "bool",
       "-i": "bool",
       "--include": "bool",
-      "--cache": "duration",
     },
     argument: "endpoint",
     argumentRequired: true,
@@ -190,7 +218,7 @@ const commandCases = Object.entries(COMMANDS)
     const flags = Object.entries(command.flags)
       .map(([flag, kind]) => `${flag}:${kind}`)
       .join(" ");
-    return `    "${name}") flags='${flags}'; most=${command.argument === undefined ? 0 : 1}; least=${command.argumentRequired === true ? 1 : 0}; argument=${command.argument ?? "none"} ;;`;
+    return `    "${name}") flags='${flags}'; most=${command.argument === undefined ? 0 : 1}; least=${command.argumentRequired === true ? 1 : 0}; argument=${command.argument ?? "none"}; repo_rule=${command.repo ?? "none"} ;;`;
   })
   .join("\n");
 
@@ -204,6 +232,7 @@ export function readOnlyGhScript(input: {
   readonly env: Readonly<Record<string, string>>;
 }): string {
   const hosts = input.hosts.filter((host) => HOST.test(host));
+  const hostList = hosts.join(", ");
   const env = Object.entries(input.env)
     .filter(([name]) => /^[A-Z_][A-Z0-9_]*$/.test(name))
     .map(([name, value]) => `${name}=${shellQuote(value)}`)
@@ -242,22 +271,34 @@ not_graphql() {
   case "/$1/" in */[gG][rR][aA][pP][hH][qQ][lL]/*) return 1 ;; esac
 }
 
-# An https URL on a signed-in host with a plain path: no user part, query or fragment.
+# An https URL on a signed-in host with a plain path, left in $path: no user part, query or fragment.
 is_url() {
   rest=\${1#https://}
   [ "$rest" != "$1" ] || return 1
   authority=\${rest%%/*}
   is_host "$authority" || return 1
   path=\${rest#"$authority"}
-  case "$path" in "") return 0 ;; /*) ;; *) return 1 ;; esac
+  case "$path" in /*) ;; *) return 1 ;; esac
   case "$path" in *//* | *..* | *[!${CHARS.path}]*) return 1 ;; esac
   not_graphql "$path"
 }
 
-# OWNER/REPO on github.com, HOST/OWNER/REPO, or an https URL, on a signed-in host.
+# https://HOST/OWNER/REPO, which names the repository by itself.
+is_repo_url() {
+  is_url "$1" && is_owner_repo "\${path#/}"
+}
+
+# https://HOST/OWNER/REPO/pull/NUMBER, which names the repository by itself.
+is_pr_url() {
+  is_url "$1" || return 1
+  pr_repo=\${path%/pull/*}
+  [ "$pr_repo" != "$path" ] && is_owner_repo "\${pr_repo#/}" && is_number "\${path##*/pull/}"
+}
+
+# OWNER/REPO on github.com, HOST/OWNER/REPO, or its https URL, on a signed-in host.
 is_repo() {
   case "$1" in
-    https://*) is_url "$1" ;;
+    https://*) is_repo_url "$1" ;;
     */*/*) is_host "\${1%%/*}" && is_owner_repo "\${1#*/}" ;;
     */*) is_host github.com && is_owner_repo "$1" ;;
     *) return 1 ;;
@@ -290,22 +331,21 @@ is_sha() {
   [ \${#1} -ge 7 ] && [ \${#1} -le 40 ]
 }
 
-# jq could otherwise read the environment (env, $ENV) or load modules.
+# jq could otherwise read the environment (env, $ENV) or load modules. No ~: bash turns the ~user
+# in a=~user into that user's home folder.
 is_jq() {
-  case "$1" in "" | -* | /* | "~"* | *../*) return 1 ;; esac
+  case "$1" in "" | -* | /* | *"~"* | *../*) return 1 ;; esac
   case "$1" in *[eE][nN][vV]* | *[iI][mM][pP][oO][rR][tT]* | *[iI][nN][cC][lL][uU][dD][eE]*) return 1 ;; esac
 }
 
-# A path on the API, or an https URL on a signed-in host, with an optional query string.
+# A path on the API with an optional query string. Never a full URL: on github.com one reaches the
+# website, where each download of a release file adds to a count anyone can read.
 is_endpoint() {
   base=\${1%%\\?*}
   query=\${1#"$base"}
   case "\${query#?}" in *[!${CHARS.query}]*) return 1 ;; esac
-  case "$base" in
-    https://*) is_url "$base" ;;
-    "" | /* | *//* | *..* | *[!${CHARS.path}]*) return 1 ;;
-    *) not_graphql "$base" ;;
-  esac
+  case "$base" in "" | /* | *//* | *..* | *[!${CHARS.path}]*) return 1 ;; esac
+  not_graphql "$base"
 }
 
 check() {
@@ -314,7 +354,7 @@ check() {
     jq) is_jq "$2" ;;
     repo) is_repo "$2" ;;
     host) is_host "$2" ;;
-    pr) is_number "$2" || is_url "$2" || is_branch "$2" ;;
+    pr) is_number "$2" || is_pr_url "$2" || is_branch "$2" ;;
     number) is_number "$2" ;;
     branch) is_branch "$2" ;;
     login) is_login "$2" ;;
@@ -330,7 +370,6 @@ check() {
       esac
       ;;
     event) case "$2" in "" | *[!${CHARS.event}]*) return 1 ;; esac ;;
-    duration) case "$2" in *[smh]) is_number "\${2%?}" ;; *) return 1 ;; esac ;;
     *) return 1 ;;
   esac
 }
@@ -338,18 +377,25 @@ check() {
 describe() {
   case "$1" in
     fields) echo "field names separated by commas" ;;
-    jq) echo "a jq filter that doesn't read the environment or load modules" ;;
-    repo) echo "OWNER/REPO, HOST/OWNER/REPO or an https URL, on a signed-in host" ;;
-    host) echo "a signed-in host:$hosts" ;;
-    pr) echo "a number, a branch name, or an https URL on a signed-in host" ;;
-    endpoint) echo "an API path with no leading / (in a query, write : as %3A and / as %2F), or an https URL on a signed-in host" ;;
+    jq) echo "a jq filter that doesn't read the environment, load modules or hold ~" ;;
+    repo) echo "OWNER/REPO, HOST/OWNER/REPO or https://HOST/OWNER/REPO, on a signed-in host" ;;
+    host) echo "one of the signed-in hosts (${hostList})" ;;
+    pr) echo "a number or branch name with -R OWNER/REPO, or https://HOST/OWNER/REPO/pull/NUMBER on a signed-in host" ;;
+    endpoint) echo "an API path such as repos/OWNER/REPO, with no leading / and no full URL (in a query, write : as %3A and / as %2F)" ;;
     *) echo "a plain $1" ;;
   esac
 }
 
 # Names a refused flag only when it can't be a file name the shell expanded.
 shown() {
-  case "$1" in *[!${CHARS.flag}]*) echo "That flag" ;; *) echo "$1" ;; esac
+  case "$1" in *[!${CHARS.flag}]*) echo "That flag" ;; *) printf '%s\\n' "$1" ;; esac
+}
+
+# One message for anything wrong with the arguments besides the flags, so it says nothing about
+# how many files a shell pattern among them matched.
+bad_argument() {
+  [ "$most" -gt 0 ] || refuse "gh $command takes no argument besides its flags."
+  refuse "gh $command takes one argument besides its flags: $(describe "$argument")."
 }
 
 names() {
@@ -370,7 +416,8 @@ ${commandCases}
   esac
   count=0
   hostname=
-  endpoint=
+  repo=
+  positional=
   while [ $# -gt 0 ]; do
     arg=$1
     shift
@@ -384,23 +431,27 @@ ${commandCases}
         [ "$kind" != bool ] || continue
         [ $# -gt 0 ] || refuse "$arg needs a value."
         check "$kind" "$1" || refuse "the value after $arg must be $(describe "$kind")."
-        [ "$arg" != --hostname ] || hostname=$1
+        case "$arg" in --hostname) hostname=$1 ;; -R | --repo) repo=$1 ;; esac
         shift
         ;;
       *)
         count=$((count + 1))
-        [ "$count" -le "$most" ] || refuse "gh $command takes no more than $most argument besides its flags."
-        check "$argument" "$arg" || refuse "the argument to gh $command must be $(describe "$argument")."
-        endpoint=$arg
+        [ "$count" -le "$most" ] || bad_argument
+        check "$argument" "$arg" || bad_argument
+        positional=$arg
         ;;
     esac
   done
-  [ "$count" -ge "$least" ] || refuse "gh $command needs $(describe "$argument")."
-  # Without --hostname, gh api asks github.com.
-  case "$command:$hostname:$endpoint" in
-    api::https://*) ;;
-    api::*) is_host github.com || refuse "this machine isn't signed in to github.com; name a host with --hostname." ;;
+  [ "$count" -ge "$least" ] || bad_argument
+  # Without a repository, the CLI would look for one in a git repository above the brief's folder.
+  case "$repo_rule:$repo:$positional" in
+    required::*) refuse "gh $command needs -R OWNER/REPO." ;;
+    unless-url::https://*) ;;
+    unless-url::*) refuse "gh $command needs -R OWNER/REPO, or the pull request's https URL." ;;
   esac
+  # Without --hostname, gh api asks github.com.
+  [ "$command" != api ] || [ -n "$hostname" ] || is_host github.com ||
+    refuse "this machine isn't signed in to github.com; name a host with --hostname."
 }
 
 [ -n "$gh" ] || refuse "the GitHub CLI isn't installed."

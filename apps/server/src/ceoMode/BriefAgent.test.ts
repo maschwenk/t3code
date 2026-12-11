@@ -138,10 +138,11 @@ interface FakeAgent {
 
 interface Harness {
   readonly writer: BriefWriter["Service"];
-  /** What the fake CLI was started with, and the MCP config it was given. */
+  /** What the fake CLI was started with, the MCP config it was given and the shell it was told. */
   readonly launch: Effect.Effect<{
     readonly argv: ReadonlyArray<string>;
     readonly mcpConfig: unknown;
+    readonly shell: string | null;
   }>;
   readonly sessions: Ref.Ref<{ readonly opened: number; readonly closed: number }>;
   readonly summaries: Ref.Ref<number>;
@@ -270,7 +271,11 @@ function withAgentWriter<A, E, R>(
     const launch = fs.readFileString(argsLog).pipe(
       Effect.map(
         (text) =>
-          JSON.parse(text) as { readonly argv: ReadonlyArray<string>; readonly mcpConfig: unknown },
+          JSON.parse(text) as {
+            readonly argv: ReadonlyArray<string>;
+            readonly mcpConfig: unknown;
+            readonly shell: string | null;
+          },
       ),
       Effect.orDie,
     );
@@ -318,8 +323,10 @@ it.layer(layerTest)("BriefAgent", (it) => {
             });
             expect(written.content.looseEnds).toHaveLength(1);
 
-            const { argv, mcpConfig } = yield* launch;
+            const { argv, mcpConfig, shell } = yield* launch;
             expect(flagValue(argv, "--permission-mode")).toBe("dontAsk");
+            // Bash hands a pattern that matched nothing to ./gh as written, where zsh would fail.
+            expect(shell).toBe("/bin/bash");
             expect(flagValue(argv, "--tools")).toBe("Bash");
             expect(flagValue(argv, "--setting-sources")).toBe("");
             expect(argv).toContain("--strict-mcp-config");
@@ -347,6 +354,7 @@ it.layer(layerTest)("BriefAgent", (it) => {
                 "Bash(./gh api* --input*)",
                 "Bash(*GH_HOST*)",
                 "Bash(*>*)",
+                "Bash(*~*)",
                 "Bash(cd *)",
                 "Bash(pushd *)",
                 "Bash(env *)",
