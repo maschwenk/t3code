@@ -7,6 +7,7 @@ import {
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
   type VoiceTranscriber,
+  type VoiceTranscriptionEngine,
 } from "./transcription.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -156,7 +157,13 @@ export type VoiceInputControllerDependencies = {
   readonly postProcess?:
     | ((
         transcript: string,
-        options: { readonly signal: AbortSignal; readonly draft: VoiceDraftSnapshot },
+        options: {
+          readonly signal: AbortSignal;
+          readonly draft: VoiceDraftSnapshot;
+          /** The transcript's language as the engine reported it: BCP 47, or "auto". */
+          readonly locale: string;
+          readonly engine: VoiceTranscriptionEngine | undefined;
+        },
       ) => Promise<string> | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
@@ -849,6 +856,8 @@ export class VoiceInputController {
           ? this.dependencies.postProcess?.(transcript, {
               signal: postProcessingAbortController.signal,
               draft: capturedDraft,
+              locale: transcription.locale,
+              engine: transcription.engine,
             })
           : null;
       if (cleanup) {

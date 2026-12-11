@@ -45,6 +45,7 @@ export {
   type PreparedVoiceTranscription,
   type VoiceStreamingSession,
   type VoiceTranscriber,
+  type VoiceTranscriptionEngine,
   type VoiceTranscriptionErrorCode,
   type VoiceTranscriptionOptions,
 } from "./transcription.ts";

@@ -34,6 +34,7 @@ import {
 } from "../voice-input/voiceDestination";
 import { LocalModelChoice } from "./VoiceModelSection";
 import { CloudVoiceChoice } from "./CloudVoiceSection";
+import { DictationCleanupSection } from "./DictationCleanupSection";
 import { EnglishVoiceModelSection } from "./EnglishVoiceModelSection";
 import { OnDeviceVoiceSection } from "./OnDeviceVoiceSection";
 import { ReadAloudVoiceSection } from "./ReadAloudVoiceSection";
@@ -353,6 +354,7 @@ export function SettingsVoiceRouteScreen() {
         {!grant && transcriber === null && !parakeet ? (
           <Text className="px-2 text-sm text-foreground-muted">{m(UNAVAILABLE_EXPLANATION)}</Text>
         ) : null}
+        <DictationCleanupSection />
         <RecentRecordingsSection />
         {permission === "ask" || permission === "denied" ? (
           <>

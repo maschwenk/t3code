@@ -506,6 +506,25 @@ describe("environment voice input", () => {
     ]);
     expect(onPostProcessingError).toHaveBeenCalledOnce();
   });
+
+  it("gives cleanup the engine's language and name, then inserts the cleaned text", async () => {
+    const postProcess = vi.fn(async (transcript: string) => `${transcript}.`);
+    const harness = createHarness({
+      getTranscriber: () => ({
+        prepare: async () => ({ ...preparedTranscription(), engine: "parakeet" }),
+      }),
+      postProcess,
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(postProcess).toHaveBeenCalledWith(
+      "new text",
+      expect.objectContaining({ locale: "en-US", engine: "parakeet" }),
+    );
+    expect(harness.commits).toEqual([
+      { text: "hello new text.", selection: { start: 15, end: 15 } },
+    ]);
+  });
 });
 
 describe("resolveTranscriptCommit", () => {

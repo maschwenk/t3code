@@ -12852,5 +12852,28 @@
   "729aee320c60dae6": "Hide all",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "b7970835e2542b34": "Could not download the cleanup model",
+  "36ae01d1ac37d829": "Could not delete the cleanup model",
+  "665ac71cb489f9f1": "Polished",
+  "316ce42320da8774": "Full sentences, fillers trimmed",
+  "b3c06980e4390fc2": "Casual",
+  "1a76dd4b6fa8553e": "Texting: lowercase start, no final period",
+  "6c0a95d43c3941e5": "Notes",
+  "ac494be3f7adc10f": "Short lines, a list for several items",
+  "0275b315a3bc96e8": "Verbatim",
+  "cc3f6cc935606edf": "Exact words from the speech model",
+  "b54e00c8597b872e": "Dictation style",
+  "7bb5633db715d2e5": "Setting up the cleanup model",
+  "5c517c877c6386cf": "Downloading the cleanup model",
+  "13d20cde827adb0d": "Cleanup model download progress",
+  "29dc4c1d4eb3f32e": "Delete the cleanup model",
+  "5649053a773472d4": "Delete the cleanup model?",
+  "5b87cef62b91ac3f": "English dictation still drops “um” and “uh” and writes numbers, lists and punctuation, but keeps repeated words and fillers like “you know”. It downloads again only when you tap Download.",
+  "d361d0fd14fbdef7": "Download the cleanup model",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Removes repeated words and fillers like “you know” in English"
+  ],
+  "a9cc81eee2157569": "Applies to every dictation, on this device or from an environment. Spoken punctuation, lists and numbers become marks, lines and digits. The cleanup model downloads once by itself and runs on this device, in English only."
 }

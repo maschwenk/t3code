@@ -13064,5 +13064,28 @@
   "729aee320c60dae6": "Ocultar todo",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Llamadas a herramientas en el chat",
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "b7970835e2542b34": "No se pudo descargar el modelo de limpieza",
+  "36ae01d1ac37d829": "No se pudo eliminar el modelo de limpieza",
+  "665ac71cb489f9f1": "Pulido",
+  "316ce42320da8774": "Frases completas, sin muletillas",
+  "b3c06980e4390fc2": "Informal",
+  "1a76dd4b6fa8553e": "Como en un chat: minúscula al inicio, sin punto final",
+  "6c0a95d43c3941e5": "Notas",
+  "ac494be3f7adc10f": "Líneas cortas, una lista para varios elementos",
+  "0275b315a3bc96e8": "Literal",
+  "cc3f6cc935606edf": "Las palabras exactas del modelo de voz",
+  "b54e00c8597b872e": "Estilo de dictado",
+  "7bb5633db715d2e5": "Configurando el modelo de limpieza",
+  "5c517c877c6386cf": "Descargando el modelo de limpieza",
+  "13d20cde827adb0d": "Progreso de descarga del modelo de limpieza",
+  "29dc4c1d4eb3f32e": "Eliminar el modelo de limpieza",
+  "5649053a773472d4": "¿Eliminar el modelo de limpieza?",
+  "5b87cef62b91ac3f": "El dictado en inglés sigue quitando «um» y «uh» y escribiendo números, listas y puntuación, pero conserva las palabras repetidas y las muletillas como «you know». Solo se vuelve a descargar si tocas Descargar.",
+  "d361d0fd14fbdef7": "Descargar el modelo de limpieza",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Quita palabras repetidas y muletillas como «you know» en inglés"
+  ],
+  "a9cc81eee2157569": "Se aplica a todo dictado, en este dispositivo o desde un entorno. La puntuación, las listas y los números dictados se convierten en signos, líneas y cifras. El modelo de limpieza se descarga una vez por sí solo y se ejecuta en este dispositivo, solo en inglés."
 }

@@ -14102,5 +14102,28 @@
   "729aee320c60dae6": "Ukryj wszystko",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "b7970835e2542b34": "Nie udało się pobrać modelu porządkowania",
+  "36ae01d1ac37d829": "Nie udało się usunąć modelu porządkowania",
+  "665ac71cb489f9f1": "Dopracowany",
+  "316ce42320da8774": "Pełne zdania, bez zbędnych wtrąceń",
+  "b3c06980e4390fc2": "Swobodny",
+  "1a76dd4b6fa8553e": "Jak w czacie: mała litera na początku, bez kropki na końcu",
+  "6c0a95d43c3941e5": "Notatki",
+  "ac494be3f7adc10f": "Krótkie wiersze, lista przy kilku pozycjach",
+  "0275b315a3bc96e8": "Dosłowny",
+  "cc3f6cc935606edf": "Dokładnie te słowa, które rozpoznał model mowy",
+  "b54e00c8597b872e": "Styl dyktowania",
+  "7bb5633db715d2e5": "Konfigurowanie modelu porządkowania",
+  "5c517c877c6386cf": "Pobieranie modelu porządkowania",
+  "13d20cde827adb0d": "Postęp pobierania modelu porządkowania",
+  "29dc4c1d4eb3f32e": "Usuń model porządkowania",
+  "5649053a773472d4": "Usunąć model porządkowania?",
+  "5b87cef62b91ac3f": "Dyktowanie po angielsku nadal usuwa „um” i „uh” oraz zapisuje liczby, listy i interpunkcję, ale zostawia powtórzone słowa i wtrącenia typu „you know”. Model zostanie pobrany ponownie dopiero po dotknięciu Pobierz.",
+  "d361d0fd14fbdef7": "Pobierz model porządkowania",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Usuwa powtórzone słowa i wtrącenia typu „you know” po angielsku"
+  ],
+  "a9cc81eee2157569": "Dotyczy każdego dyktowania, na tym urządzeniu lub ze środowiska. Wypowiedziana interpunkcja, listy i liczby stają się znakami, wierszami i cyframi. Model porządkowania pobiera się raz samodzielnie i działa na tym urządzeniu, tylko po angielsku."
 }

@@ -12929,5 +12929,28 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "b7970835e2542b34": "Kunde inte ladda ned rensningsmodellen",
+  "36ae01d1ac37d829": "Kunde inte ta bort rensningsmodellen",
+  "665ac71cb489f9f1": "Putsad",
+  "316ce42320da8774": "Hela meningar, utan utfyllnadsord",
+  "b3c06980e4390fc2": "Avslappnad",
+  "1a76dd4b6fa8553e": "Som i ett sms: liten bokstav först, ingen slutpunkt",
+  "6c0a95d43c3941e5": "Anteckningar",
+  "ac494be3f7adc10f": "Korta rader, en lista för flera punkter",
+  "0275b315a3bc96e8": "Ordagrann",
+  "cc3f6cc935606edf": "Exakt de ord som talmodellen hörde",
+  "b54e00c8597b872e": "Dikteringsstil",
+  "7bb5633db715d2e5": "Konfigurerar rensningsmodellen",
+  "5c517c877c6386cf": "Laddar ned rensningsmodellen",
+  "13d20cde827adb0d": "Nedladdningsförlopp för rensningsmodellen",
+  "29dc4c1d4eb3f32e": "Ta bort rensningsmodellen",
+  "5649053a773472d4": "Ta bort rensningsmodellen?",
+  "5b87cef62b91ac3f": "Engelsk diktering tar fortfarande bort ”um” och ”uh” och skriver siffror, listor och skiljetecken, men behåller upprepade ord och utfyllnadsord som ”you know”. Den laddas ned igen först när du trycker på Ladda ned.",
+  "d361d0fd14fbdef7": "Ladda ned rensningsmodellen",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Tar bort upprepade ord och utfyllnadsord som ”you know” på engelska"
+  ],
+  "a9cc81eee2157569": "Gäller varje diktering, på den här enheten eller från en miljö. Uttalade skiljetecken, listor och tal blir tecken, rader och siffror. Rensningsmodellen laddas ned en gång av sig själv och körs på den här enheten, bara på engelska."
 }

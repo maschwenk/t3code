@@ -11,8 +11,13 @@ export type VoiceStreamingSession = {
   readonly finish: (options: VoiceTranscriptionOptions) => Promise<string>;
 };
 
+/** Which speech engine writes the transcript, for cleanup that reads each one differently. */
+export type VoiceTranscriptionEngine = "parakeet" | "apple";
+
 export type PreparedVoiceTranscription = {
   readonly locale: string;
+  /** Unset when the engine is unknown, such as a cloud provider. */
+  readonly engine?: VoiceTranscriptionEngine;
   /**
    * Runs alongside capture once recording starts. Resolves with the transcript when it
    * transcribed live, or null when `transcribe` still runs after the recording stops.

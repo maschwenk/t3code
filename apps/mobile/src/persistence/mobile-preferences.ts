@@ -28,6 +28,7 @@ import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import type { OnDeviceVoiceEngine } from "../native/voiceTranscription";
+import { DICTATION_STYLES, type DictationStyle } from "../lib/dictationStyle";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
 import * as MobileDatabase from "./mobile-database";
@@ -185,6 +186,8 @@ export interface Preferences {
   readonly onDeviceVoiceEngine?: OnDeviceVoiceEngine;
   /** On: English dictation uses Parakeet V2 on this iPhone once it is downloaded. Unset means off. */
   readonly parakeetV2English?: boolean;
+  /** How dictated text is cleaned up before it goes in. Unset means Polished. */
+  readonly dictationStyle?: DictationStyle;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
   readonly toolCallVisibility?: ToolCallVisibility;
@@ -290,6 +293,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     microphones?: ReadonlyArray<MicrophoneEntry>;
     onDeviceVoiceEngine?: OnDeviceVoiceEngine;
     parakeetV2English?: boolean;
+    dictationStyle?: DictationStyle;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
@@ -447,6 +451,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.parakeetV2English === "boolean") {
     preferences.parakeetV2English = parsed.parakeetV2English;
   }
+  const dictationStyle = DICTATION_STYLES.find((style) => style === parsed.dictationStyle);
+  if (dictationStyle) preferences.dictationStyle = dictationStyle;
   if (typeof parsed.projectGroupingEnabled === "boolean") {
     preferences.projectGroupingEnabled = parsed.projectGroupingEnabled;
   }

@@ -13109,5 +13109,28 @@
   "729aee320c60dae6": "Tout masquer",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "b7970835e2542b34": "Impossible de télécharger le modèle de nettoyage",
+  "36ae01d1ac37d829": "Impossible de supprimer le modèle de nettoyage",
+  "665ac71cb489f9f1": "Soigné",
+  "316ce42320da8774": "Phrases complètes, sans mots de remplissage",
+  "b3c06980e4390fc2": "Décontracté",
+  "1a76dd4b6fa8553e": "Comme un SMS : minuscule au début, pas de point final",
+  "6c0a95d43c3941e5": "Notes",
+  "ac494be3f7adc10f": "Lignes courtes, une liste pour plusieurs éléments",
+  "0275b315a3bc96e8": "Mot à mot",
+  "cc3f6cc935606edf": "Les mots exacts du modèle vocal",
+  "b54e00c8597b872e": "Style de dictée",
+  "7bb5633db715d2e5": "Configuration du modèle de nettoyage",
+  "5c517c877c6386cf": "Téléchargement du modèle de nettoyage",
+  "13d20cde827adb0d": "Progression du téléchargement du modèle de nettoyage",
+  "29dc4c1d4eb3f32e": "Supprimer le modèle de nettoyage",
+  "5649053a773472d4": "Supprimer le modèle de nettoyage ?",
+  "5b87cef62b91ac3f": "La dictée en anglais retire toujours « um » et « uh » et écrit les nombres, les listes et la ponctuation, mais garde les mots répétés et les mots de remplissage comme « you know ». Il n’est retéléchargé que si vous touchez Télécharger.",
+  "d361d0fd14fbdef7": "Télécharger le modèle de nettoyage",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Supprime les mots répétés et les mots de remplissage comme « you know » en anglais"
+  ],
+  "a9cc81eee2157569": "S’applique à chaque dictée, sur cet appareil ou depuis un environnement. La ponctuation, les listes et les nombres dictés deviennent des signes, des lignes et des chiffres. Le modèle de nettoyage se télécharge une fois tout seul et s’exécute sur cet appareil, en anglais uniquement."
 }

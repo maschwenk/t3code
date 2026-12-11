@@ -98,6 +98,7 @@ async function prepareParakeet(
   return {
     // Parakeet detects the spoken language itself.
     locale: "auto",
+    engine: "parakeet",
     start: async (_uri, { signal }) => {
       await untilReady(model, signal);
       return null;
@@ -146,6 +147,7 @@ async function prepareVoiceTranscription(
     get locale() {
       return locale;
     },
+    engine: "apple",
     start: async (_uri, { signal }) => {
       await ready(signal);
       return null;

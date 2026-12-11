@@ -1,0 +1,46 @@
+name: Mobile Swift Packages
+
+# Tests the iPhone app's local Swift packages on macOS. HexDictationCleanup (dictation cleanup
+# ported from Hex) has tests that need Apple frameworks: Core ML, CryptoKit and zlib for the
+# cleanup model's download check and install, NaturalLanguage for "auto" language detection.
+on:
+  push:
+    branches: ["voice/**"]
+    paths:
+      - apps/mobile/modules/t3-voice-transcription/ios/HexDictationCleanup/**
+      - .github/workflows/mobile-swift-packages.yml
+  pull_request:
+    paths:
+      - apps/mobile/modules/t3-voice-transcription/ios/HexDictationCleanup/**
+      - .github/workflows/mobile-swift-packages.yml
+
+permissions:
+  contents: read
+
+jobs:
+  hex-dictation-cleanup:
+    name: HexDictationCleanup tests
+    if: github.repository == 'maschwenk/t3code'
+    # Apple silicon with Xcode 27, as in mobile-fork-simulator.yml.
+    runs-on: xcode-27
+    timeout-minutes: 20
+    concurrency:
+      group: mobile-swift-packages-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      # `persist-credentials: false` fails in this repo (see the action); the tests need no token.
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Test
+        run: swift test --package-path apps/mobile/modules/t3-voice-transcription/ios/HexDictationCleanup

@@ -207,6 +207,8 @@ export default defineConfig({
       "apps/mobile/android/**",
       "apps/mobile/ios/**",
       "apps/mobile/uniwind-types.d.ts",
+      // Test data copied from Hex for its dictation cleanup tests.
+      "apps/mobile/modules/t3-voice-transcription/ios/HexDictationCleanup/Tests/HexDictationCleanupTests/Fixtures/**",
       // Vendored and generated C.
       "apps/mobile/modules/t3-highlights/Vendor/**",
       "apps/mobile/modules/t3-highlights/cpp/generated/**",

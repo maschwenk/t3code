@@ -13056,5 +13056,28 @@
   "729aee320c60dae6": "Ocultar todas",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
+  "b7970835e2542b34": "Não foi possível baixar o modelo de limpeza",
+  "36ae01d1ac37d829": "Não foi possível excluir o modelo de limpeza",
+  "665ac71cb489f9f1": "Polido",
+  "316ce42320da8774": "Frases completas, sem vícios de linguagem",
+  "b3c06980e4390fc2": "Casual",
+  "1a76dd4b6fa8553e": "Como em mensagens: começa com minúscula, sem ponto final",
+  "6c0a95d43c3941e5": "Notas",
+  "ac494be3f7adc10f": "Linhas curtas, uma lista para vários itens",
+  "0275b315a3bc96e8": "Literal",
+  "cc3f6cc935606edf": "As palavras exatas do modelo de fala",
+  "b54e00c8597b872e": "Estilo de ditado",
+  "7bb5633db715d2e5": "Configurando o modelo de limpeza",
+  "5c517c877c6386cf": "Baixando o modelo de limpeza",
+  "13d20cde827adb0d": "Progresso do download do modelo de limpeza",
+  "29dc4c1d4eb3f32e": "Excluir o modelo de limpeza",
+  "5649053a773472d4": "Excluir o modelo de limpeza?",
+  "5b87cef62b91ac3f": "O ditado em inglês continua removendo “um” e “uh” e escrevendo números, listas e pontuação, mas mantém palavras repetidas e vícios de linguagem como “you know”. Ele só é baixado de novo quando você toca em Baixar.",
+  "d361d0fd14fbdef7": "Baixar o modelo de limpeza",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Remove palavras repetidas e vícios de linguagem como “you know” em inglês"
+  ],
+  "a9cc81eee2157569": "Vale para todo ditado, neste dispositivo ou de um ambiente. Pontuação, listas e números falados viram sinais, linhas e algarismos. O modelo de limpeza é baixado uma vez automaticamente e roda neste dispositivo, só em inglês."
 }

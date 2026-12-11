@@ -1,12 +1,13 @@
 import AudioToolbox
 import ExpoModulesCore
 import Foundation
+import HexDictationCleanup
 
 public class T3VoiceTranscriptionModule: Module {
   public func definition() -> ModuleDefinition {
     Name("T3VoiceTranscription")
 
-    Events("onParakeetModel", "onParakeetV2Model", "onLiveWords")
+    Events("onParakeetModel", "onParakeetV2Model", "onLiveWords", "onCleanupModel")
 
     // A reloaded JS runtime creates a new module before the old one is released, so the newest wins.
     OnCreate { [weak self] in
@@ -15,6 +16,9 @@ public class T3VoiceTranscriptionModule: Module {
       }
       ParakeetModel.v2.setListener { [weak self] status in
         self?.sendEvent("onParakeetV2Model", status.record)
+      }
+      DictationCleanupModel.shared.setListener { [weak self] status in
+        self?.sendEvent("onCleanupModel", status.record)
       }
     }
 
@@ -47,7 +51,9 @@ public class T3VoiceTranscriptionModule: Module {
     }
 
     AsyncFunction("downloadParakeetModel") { () async throws -> Bool in
-      try await ParakeetModel.ultra.download()
+      // Turning on on-device dictation fetches the English cleanup model too.
+      DictationCleanupModel.shared.downloadAutomatically()
+      return try await ParakeetModel.ultra.download()
     }
 
     Function("cancelParakeetModelDownload") {
@@ -147,6 +153,30 @@ public class T3VoiceTranscriptionModule: Module {
       }
 
       Function("cancelInputSelection") { (_: VoiceCaptureRecorder) in }
+    }
+
+    AsyncFunction("cleanupDictation") { (text: String, options: DictationCleanupOptions) async -> String in
+      await DictationCleanupBridge.clean(text, options)
+    }
+
+    Function("prepareDictationCleanup") {
+      DictationCleanupModel.shared.prepare()
+    }
+
+    Function("getCleanupModel") { () -> [String: Any] in
+      DictationCleanupModel.shared.status.record
+    }
+
+    AsyncFunction("downloadCleanupModel") { () async throws -> Bool in
+      try await DictationCleanupModel.shared.download()
+    }
+
+    Function("cancelCleanupModelDownload") {
+      DictationCleanupModel.shared.cancelDownload()
+    }
+
+    AsyncFunction("deleteCleanupModel") { () async throws in
+      try await DictationCleanupModel.shared.delete()
     }
   }
 }

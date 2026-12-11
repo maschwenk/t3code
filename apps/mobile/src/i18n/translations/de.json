@@ -13100,5 +13100,28 @@
   "729aee320c60dae6": "Alle ausblenden",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "b7970835e2542b34": "Bereinigungsmodell konnte nicht heruntergeladen werden",
+  "36ae01d1ac37d829": "Bereinigungsmodell konnte nicht gelöscht werden",
+  "665ac71cb489f9f1": "Ausformuliert",
+  "316ce42320da8774": "Ganze Sätze, ohne Füllwörter",
+  "b3c06980e4390fc2": "Locker",
+  "1a76dd4b6fa8553e": "Wie im Chat: kleiner Anfang, kein Schlusspunkt",
+  "6c0a95d43c3941e5": "Notizen",
+  "ac494be3f7adc10f": "Kurze Zeilen, eine Liste bei mehreren Punkten",
+  "0275b315a3bc96e8": "Wörtlich",
+  "cc3f6cc935606edf": "Genau die Wörter der Spracherkennung",
+  "b54e00c8597b872e": "Diktierstil",
+  "7bb5633db715d2e5": "Bereinigungsmodell wird eingerichtet",
+  "5c517c877c6386cf": "Bereinigungsmodell wird heruntergeladen",
+  "13d20cde827adb0d": "Download-Fortschritt des Bereinigungsmodells",
+  "29dc4c1d4eb3f32e": "Bereinigungsmodell löschen",
+  "5649053a773472d4": "Bereinigungsmodell löschen?",
+  "5b87cef62b91ac3f": "Bei englischen Diktaten fallen „um“ und „uh“ weiterhin weg, und Zahlen, Listen und Satzzeichen werden geschrieben, aber wiederholte Wörter und Füllwörter wie „you know“ bleiben stehen. Es wird erst wieder heruntergeladen, wenn du auf „Herunterladen“ tippst.",
+  "d361d0fd14fbdef7": "Bereinigungsmodell herunterladen",
+  "be689cda61c99b7f": [
+    ["size"],
+    " · Entfernt im Englischen wiederholte Wörter und Füllwörter wie „you know“"
+  ],
+  "a9cc81eee2157569": "Gilt für jedes Diktat, ob auf diesem Gerät oder aus einer Umgebung. Gesprochene Satzzeichen, Listen und Zahlen werden zu Zeichen, Zeilen und Ziffern. Das Bereinigungsmodell lädt sich einmal von selbst herunter und läuft auf diesem Gerät, nur für Englisch."
 }
