@@ -28,6 +28,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { CEO_MODE_PATH, ceoEnvironmentIdAtom } from "../state/ceoMode";
 import { readEnvironmentSupportsNotificationTriage } from "../state/entities";
 import { completionNotificationTriage } from "../state/notificationTriage";
 import { environmentSummaries } from "../state/presentation";
@@ -248,6 +249,16 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     if (isThreadMuted(state.thread.tags)) return;
+    // CEO mode in front shows a finished thread as its next card, so a notification would repeat it.
+    if (
+      kind === "completion" &&
+      document.visibilityState === "visible" &&
+      document.hasFocus() &&
+      router.state.matches.at(-1)?.pathname === CEO_MODE_PATH &&
+      registry.get(ceoEnvironmentIdAtom) === environmentId
+    ) {
+      return;
+    }
     const runId = state.thread.latestRun?.runId;
     if (
       kind !== "completion" ||

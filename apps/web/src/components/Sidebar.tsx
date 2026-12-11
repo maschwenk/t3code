@@ -268,6 +268,7 @@ import {
   useComboboxFilter,
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { CeoModeSidebarButton } from "./ceoMode/CeoModeSidebarButton";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
@@ -3187,6 +3188,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
+              ceoModeEntry={
+                <CeoModeSidebarButton
+                  onOpen={() => {
+                    if (isMobile) setOpenMobile(false);
+                  }}
+                />
+              }
               projectScope={
                 <Combobox
                   items={projectScopeItems}
