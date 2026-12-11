@@ -58,6 +58,7 @@ import {
   cardReadContent,
   EMPTY_TALLY,
   followLine,
+  HANDED_OFF_INSTRUCTION,
   lineEmptyText,
   resultReadContent,
   resumeMessage,
@@ -77,8 +78,10 @@ import {
   nextSpeechState,
   OUTPUT_IDLE,
   outputBargeIn,
+  outputCut,
   outputDropping,
   outputHold,
+  outputOpen,
   outputPlayback,
   outputRelease,
   outputTalkingUntil,
@@ -87,6 +90,7 @@ import {
   QUIET,
   silencePcm,
 } from "./voiceProtocol.ts";
+import { makeResultRelay, type RelayStep } from "./voiceRelay.ts";
 import { runVoiceTurn, SOMETHING_WENT_WRONG, type VoiceTurnResult } from "./voiceTurn.ts";
 
 /** Hang up after this long with no talking, nothing playing and nothing in flight. */
@@ -144,11 +148,16 @@ const INTERRUPT_WAIT_MS = 2_000;
  */
 const HOLD_VOICE_UNTIL_RESULT = true;
 /**
- * True reads Claude's result word for word at once; false gives it to the voice with its hand-off
- * and reads it `RESULT_READ_WAIT_MS` later if unsaid. At once was 1.3 s faster in testing but let
- * the end of the voice's own guess through in 3 of 8 requests, once a wrong "Merged.".
+ * D17: while a result is read, only the voice's speech whose words are the result's reaches the
+ * user. False drops what the voice says after the result goes in until it pauses instead.
  */
-const READ_RESULT_AT_ONCE = false;
+const MATCH_RESULT_SPEECH = true;
+/**
+ * True reads Claude's result word for word at once; false gives it to the voice with its hand-off
+ * and reads it `RESULT_READ_WAIT_MS` later if unsaid. At once is 1.3 s faster; without
+ * `MATCH_RESULT_SPEECH` it let the end of the voice's own guess through in 3 of 8 requests.
+ */
+const READ_RESULT_AT_ONCE = true;
 const RESULT_READ_WAIT_MS = 1_000;
 /** While the voice talks without saying the result, how long to wait before reading it anyway. */
 const RESULT_READ_MAX_WAIT_MS = 3_000;
@@ -156,6 +165,10 @@ const RESULT_READ_MAX_WAIT_MS = 3_000;
 const ANSWER_PAUSE_MS = 1_000;
 /** A result the voice has not started saying by then is left to the next card read. */
 const ANSWER_WAIT_MS = 10_000;
+/** A result not started word for word this long after its read is asked for once more... */
+const RESULT_ASK_AGAIN_MS = 4_000;
+/** ...when the voice has been quiet this long, so a slow start is not asked over. */
+const RESULT_ASK_QUIET_MS = 1_000;
 /**
  * The endpoint starts a session only once input audio arrives (with none it never reads, and ends
  * it after 30 s), and wants that input continuous: while the mic is muted, silence goes in instead.
@@ -436,7 +449,13 @@ const make = Effect.gen(function* () {
       said: boolean;
       /** Sent as a word-for-word read. */
       read: boolean;
+      reads: number;
+      readAt: number;
     } | null = null;
+    /** Which of the voice's words while a result is read are the result's; see `MATCH_RESULT_SPEECH`. */
+    const relay = makeResultRelay();
+    /** The endpoint places its transcript on a timeline; without that, results are not matched. */
+    let timedTranscript = true;
     /** Background for a reconnected session, sent as soon as it starts. */
     let resumeNote: string | null = null;
     let lastActivity = startedAt;
@@ -522,9 +541,12 @@ const make = Effect.gen(function* () {
     const readAnswer = Effect.fn("CeoVoice.readAnswer")(function* (nowMs: number) {
       if (answer === null) return;
       answer.read = true;
+      answer.reads += 1;
+      answer.readAt = nowMs;
       holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
       yield* Effect.logInfo("CEO mode voice read the result word for word", {
         waitedMs: nowMs - answer.since,
+        reads: answer.reads,
       });
       yield* sendLive({
         type: "session.thinking.append",
@@ -546,8 +568,21 @@ const make = Effect.gen(function* () {
       }
       holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
       if (HOLD_VOICE_UNTIL_RESULT) {
-        release(nowMs);
-        answer = { text: content, since: nowMs, heard: "", said: false, read: false };
+        answer = {
+          text: content,
+          since: nowMs,
+          heard: "",
+          said: false,
+          read: false,
+          reads: 0,
+          readAt: nowMs,
+        };
+        if (MATCH_RESULT_SPEECH && timedTranscript && relay.start(content, nowMs)) {
+          answerHeld = false;
+          output = outputOpen(output);
+        } else {
+          release(nowMs);
+        }
         // A typed request has no guess of the voice's to wait out, so its result is read at once.
         if (READ_RESULT_AT_ONCE || delegationId === null) return yield* readAnswer(nowMs);
       }
@@ -559,9 +594,38 @@ const make = Effect.gen(function* () {
       });
     });
 
-    const bargeIn = (nowMs: number) => {
+    /** Plays a result the relay let through, as the output relay would any other speech. */
+    const relayStep = Effect.fn("CeoVoice.relayStep")(function* (step: RelayStep, nowMs: number) {
+      for (const chunk of step.play) {
+        const next = nextOutputState(output, chunk, nowMs, speech.speaking);
+        output = next.state;
+        if (next.relay) yield* emit({ type: "audio", pcm: chunk.pcm });
+      }
+      if (step.shown === "") return;
+      if (answer !== null) answer.said = true;
+      yield* addTranscript("assistant", "voice", step.shown);
+    });
+
+    /** What the voice said while a result was matched, and whether the result was in it word for word. */
+    const logRelay = (said: boolean, why: string) =>
+      answer === null || !relay.matching
+        ? Effect.void
+        : Effect.logInfo(
+            said
+              ? "CEO mode voice said the result word for word"
+              : "CEO mode voice did not say the result word for word",
+            { why, result: answer.text, ...relay.heard() },
+          );
+
+    /**
+     * The user talked over the voice. Over a result being checked, whose dropped words never
+     * counted as talking, all of what the voice still says is cut, pauses and all.
+     */
+    const bargeIn = (nowMs: number, overResult: boolean) => {
       output = outputBargeIn(output, nowMs);
+      if (overResult) output = outputCut(output, nowMs);
       answer = null;
+      relay.stop();
       return emit({ type: "audio.drop" });
     };
 
@@ -571,7 +635,7 @@ const make = Effect.gen(function* () {
      */
     const typedOver = Effect.fn("CeoVoice.typedOver")(function* (nowMs: number) {
       if (answerHeld) release(nowMs);
-      yield* bargeIn(nowMs);
+      yield* bargeIn(nowMs, relay.matching);
       if (HOLD_VOICE_UNTIL_RESULT) output = outputHold(output, nowMs);
       yield* sendLive({
         type: "session.instructions.append",
@@ -593,6 +657,11 @@ const make = Effect.gen(function* () {
       activeTurns.size === 0 &&
       // A result still waiting for its word-for-word read goes before any card.
       (answer === null || answer.said || answer.read) &&
+      // A result being checked is said, or given up, before any card is read over it.
+      !relay.matching &&
+      // Dropped and held words never advance the output's timing, so the voice's own count
+      // decides, and a word counts from its transcript on.
+      (!outputDropping(output) || relay.quietFor(nowMs) >= QUIET_GAP_MS) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -658,6 +727,7 @@ const make = Effect.gen(function* () {
       output = OUTPUT_IDLE;
       answerHeld = false;
       answer = null;
+      relay.reset();
       yield* emitState;
       // Before the link is dropped: its seconds count only once the close records them.
       yield* emitUsage(nowMs);
@@ -997,19 +1067,22 @@ const make = Effect.gen(function* () {
           if (speech.speaking) lastActivity = nowMs;
           if (step.started) {
             lastSpeechStartAt = nowMs;
+            const overResult = relay.matching;
+            const talkedOver = overResult || outputTalkingUntil(output) > nowMs;
             answer = null;
+            relay.stop();
             // What the user says now is heard; only a hand-off's hold stays.
             if (answerHeld) release(nowMs);
             for (const turn of activeTurns) {
               if (turn.via === "voice" && !turn.acting && !turn.cancelled) turn.interrupted = true;
             }
+            if (phase === "live" && link !== null && talkedOver) yield* bargeIn(nowMs, overResult);
           }
           if (step.ended) {
             lastSpeechEndAt = nowMs;
             holdUntil = Math.max(holdUntil, nowMs + REPLY_WINDOW_MS);
           }
           if (phase === "live" && link !== null) {
-            if (step.started && outputTalkingUntil(output) > nowMs) yield* bargeIn(nowMs);
             yield* sendLive({ type: "session.input_audio.append", audio: event.pcm });
             return;
           }
@@ -1040,7 +1113,10 @@ const make = Effect.gen(function* () {
         case "typed": {
           lastActivity = nowMs;
           yield* addTranscript("user", "typed", event.text);
-          if (phase === "live" && nowMs < outputTalkingUntil(output) + QUIET_GAP_MS) {
+          if (
+            phase === "live" &&
+            (relay.matching || nowMs < outputTalkingUntil(output) + QUIET_GAP_MS)
+          ) {
             yield* typedOver(nowMs);
           }
           yield* startTurn({ kind: "typed", text: event.text }, null, nowMs);
@@ -1064,12 +1140,14 @@ const make = Effect.gen(function* () {
       switch (event.type) {
         case "session.output_audio.delta": {
           const bytes = decodeOutputPcm(event.delta);
-          const step = nextOutputState(
-            output,
-            { durationMs: pcmDurationMs(bytes.length), level: pcmLevel(bytes) },
-            nowMs,
-            speech.speaking,
-          );
+          const chunk = {
+            pcm: event.delta,
+            durationMs: pcmDurationMs(bytes.length),
+            level: pcmLevel(bytes),
+          };
+          const checked = relay.audio(chunk, nowMs);
+          if (checked !== null) return yield* relayStep(checked, nowMs);
+          const step = nextOutputState(output, chunk, nowMs, speech.speaking);
           output = step.state;
           if (step.relay) yield* emit({ type: "audio", pcm: event.delta });
           return;
@@ -1081,6 +1159,18 @@ const make = Effect.gen(function* () {
           return;
         }
         case "session.output_transcript.delta": {
+          if (event.start_ms === undefined || event.end_ms === undefined) {
+            timedTranscript = false;
+            if (relay.matching) {
+              // Without a timeline the result cannot be checked: what the voice says now is cut.
+              relay.stop();
+              output = outputCut(output, nowMs);
+            }
+          } else {
+            const fragment = { text: event.delta, start: event.start_ms, end: event.end_ms };
+            const checked = relay.text(fragment, nowMs);
+            if (checked !== null) return yield* relayStep(checked, nowMs);
+          }
           if (HOLD_VOICE_UNTIL_RESULT && outputDropping(output)) return;
           if (answer !== null && !answer.said) {
             answer.heard += event.delta;
@@ -1097,6 +1187,7 @@ const make = Effect.gen(function* () {
             if (answerHeld) release(nowMs);
             output = outputHold(output, nowMs);
             answer = null;
+            relay.stop();
           }
           // An empty append with the delegation's id cancels the automatic "Okay, doing that".
           yield* sendLive({
@@ -1105,6 +1196,14 @@ const make = Effect.gen(function* () {
             delegation_id: event.delegation.id,
             content: "",
           });
+          if (HOLD_VOICE_UNTIL_RESULT && MATCH_RESULT_SPEECH && timedTranscript) {
+            yield* sendLive({
+              type: "session.instructions.append",
+              event_id: nextId("wait"),
+              delegation_id: null,
+              content: HANDED_OFF_INSTRUCTION,
+            });
+          }
           yield* startTurn({ kind: "voice" }, event.delegation.id, nowMs);
           return;
         }
@@ -1166,9 +1265,13 @@ const make = Effect.gen(function* () {
       ) {
         return yield* hangUp(nowMs, "asleep");
       }
-      if (HOLD_VOICE_UNTIL_RESULT && answer !== null && !answer.said && !answer.read) {
+      if (phase === "live" && relay.matching) yield* relayStep(relay.tick(nowMs), nowMs);
+      const started = relay.matching ? relay.saying(nowMs) : answer?.said === true;
+      if (HOLD_VOICE_UNTIL_RESULT && answer !== null && !started && !answer.read) {
         const waited = nowMs - answer.since;
-        const talking = outputTalkingUntil(output) > nowMs;
+        const talking = relay.matching
+          ? relay.quietFor(nowMs) < QUIET_GAP_MS
+          : outputTalkingUntil(output) > nowMs;
         if (
           phase === "live" &&
           waited >= RESULT_READ_WAIT_MS &&
@@ -1178,13 +1281,35 @@ const make = Effect.gen(function* () {
         }
       }
       if (HOLD_VOICE_UNTIL_RESULT && answer !== null) {
-        if (answerFinished(output, answer, nowMs, ANSWER_PAUSE_MS)) {
+        const finished = relay.matching
+          ? relay.said()
+          : answerFinished(output, answer, nowMs, ANSWER_PAUSE_MS);
+        if (finished) {
           // Said once: what the voice adds after it, such as its own readback, is dropped.
+          yield* logRelay(true, "said");
+          relay.stop();
           output = outputHold(output, nowMs);
           answerHeld = true;
           answer = null;
-        } else if (!answer.said && nowMs - answer.since >= ANSWER_WAIT_MS) {
+        } else if (!started && nowMs - answer.since >= ANSWER_WAIT_MS) {
+          yield* logRelay(false, "gave up");
           answer = null;
+          if (relay.matching) {
+            // Never said word for word: what the voice says instead stays out until the user talks.
+            relay.stop();
+            output = outputHold(output, nowMs);
+            answerHeld = true;
+          }
+        } else if (
+          relay.matching &&
+          !started &&
+          answer.read &&
+          answer.reads < 2 &&
+          phase === "live" &&
+          nowMs - answer.readAt >= RESULT_ASK_AGAIN_MS &&
+          relay.quietFor(nowMs) >= RESULT_ASK_QUIET_MS
+        ) {
+          yield* readAnswer(nowMs);
         }
       }
       if (phase === "live" && muted) yield* feedSilence(nowMs);
@@ -1207,6 +1332,8 @@ const make = Effect.gen(function* () {
             }
             link = input.link;
             linkUsage = input.usage;
+            relay.reset();
+            timedTranscript = true;
             everOpened = true;
             openFailures = 0;
             phase = "live";
@@ -1233,7 +1360,9 @@ const make = Effect.gen(function* () {
             }
             buffered = [];
             keepEverything = false;
-            for (const content of waitingResults.splice(0)) yield* say(content, null, nowMs);
+            // One read for all of them: a second would replace the first before it was said.
+            const waiting = waitingResults.splice(0).join(" ");
+            if (waiting !== "") yield* say(waiting, null, nowMs);
             yield* emitState;
             return yield* emitUsage(nowMs);
           }
@@ -1258,10 +1387,16 @@ const make = Effect.gen(function* () {
               return yield* Queue.end(outbox);
             }
             if (link !== null) {
-              // The endpoint ended it, not a hang-up.
+              // The endpoint ended it, not a hang-up. A result it never said waits for the next
+              // session; nothing else of this one carries over.
               link = null;
               linkUsage = null;
               phase = "asleep";
+              if (answer !== null && !answer.said) waitingResults.push(answer.text);
+              answer = null;
+              answerHeld = false;
+              output = OUTPUT_IDLE;
+              relay.reset();
               note =
                 input.end.reason === "expired"
                   ? "The voice session reached its time limit; it reconnects when you talk or tap."
