@@ -17,8 +17,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import {
+  CEO_TYPING_PAUSE_MS,
   type CeoActVia,
   type CeoCallOutcome,
   CeoCardView,
@@ -105,18 +106,65 @@ const summaryOf = (action: CeoCardAction) =>
   action.kind === "settle" ? "Settled" : action.kind === "snooze" ? "Snoozed to 8 AM" : "Sent";
 
 /**
+ * Why the machine turns an action down, by its rules for a thread waiting on an answer: an
+ * approval is answered only in the thread, a waiting question settles only once the next message
+ * answers it, and text reaches a question only where it takes typed answers. Null when taken.
+ */
+function refusalOf(target: CeoCard, action: CeoCardAction): string | null {
+  if (action.kind === "skip" || action.kind === "open") return null;
+  const question = target.question;
+  if (question?.kind === "approval") return "Approvals are answered in the thread.";
+  const settleRefusal =
+    question !== null && question.answeredBy !== "message"
+      ? "It is waiting on your answer and can't be settled until it has one."
+      : null;
+  const sendRefusal =
+    question === null || question.answeredBy === "message"
+      ? null
+      : question.answeredBy === "thread"
+        ? "This question can only be answered in the thread."
+        : !question.acceptsTypedAnswer || question.questionId === null
+          ? "This question takes one of its choices."
+          : null;
+  switch (action.kind) {
+    case "settle":
+      return settleRefusal;
+    case "snooze":
+      return null;
+    case "reply":
+      return sendRefusal;
+    case "choice":
+      return question?.answeredBy === "card" &&
+        question.questionId !== null &&
+        question.choices[action.index] !== undefined
+        ? null
+        : "That choice is not on this card.";
+    case "option": {
+      const option =
+        target.brief.status === "ready" ? target.brief.brief.options[action.index] : undefined;
+      if (option === undefined) return "The card has no such option.";
+      if ((option.messageToThread?.trim() ?? "") !== "") return sendRefusal;
+      return option.after === "settle" ? settleRefusal : null;
+    }
+  }
+}
+
+/**
  * Stands in for the machine's CEO mode: answers card calls the way the server does (an answered
- * card leaves the line during its undo window, a skip goes to the back) and lets a test push the
- * line another device or a finished thread would produce.
+ * card leaves the line during its undo window, a skip goes to the back, what the thread cannot
+ * take is turned down) and lets a test push the line another device or a finished thread would
+ * produce.
  */
 class FakeCeoServer {
   private current: CeoLine | null;
   private readonly listeners = new Set<() => void>();
   private readonly held = new Map<string, CeoCard>();
   private nextAction = 1;
+  private undosWait: Promise<void> | null = null;
   readonly acts: Array<{ threadId: string; action: CeoCardAction; via: CeoActVia }> = [];
+  /** What the machine turned down; the card should never offer any of it. */
+  readonly refusals: Array<string> = [];
   readonly undos: Array<string> = [];
-  undoAnswer: CeoUndoResult["outcome"] | null = null;
 
   constructor(initial: CeoLine | null) {
     this.current = initial;
@@ -147,6 +195,11 @@ class FakeCeoServer {
     via: CeoActVia,
   ): Promise<CeoCallOutcome<CeoActResult>> => {
     this.acts.push({ threadId: target.threadId, action, via });
+    const refusal = refusalOf(target, action);
+    if (refusal !== null) {
+      this.refusals.push(refusal);
+      return { kind: "answered", result: { outcome: "stale", reason: refusal } };
+    }
     if (action.kind === "open") return { kind: "answered", result: { outcome: "done" } };
     if (action.kind === "skip") {
       this.change((now) => ({
@@ -173,7 +226,21 @@ class FakeCeoServer {
 
   readonly undo = async (actionId: string): Promise<CeoCallOutcome<CeoUndoResult>> => {
     this.undos.push(actionId);
-    if (this.undoAnswer !== null) return { kind: "answered", result: { outcome: this.undoAnswer } };
+    if (this.undosWait !== null) await this.undosWait;
+    const tooLate = (): CeoCallOutcome<CeoUndoResult> => ({
+      kind: "answered",
+      result: { outcome: "too_late" },
+    });
+    if (this.current?.pending.some((entry) => entry.actionId === actionId) !== true) {
+      return tooLate();
+    }
+    if (!this.held.has(actionId)) {
+      // Another device's action; the machine takes the undo and the card comes back from there.
+      this.change((now) => ({
+        pending: now.pending.filter((entry) => entry.actionId !== actionId),
+      }));
+      return { kind: "answered", result: { outcome: "undone" } };
+    }
     const returned = this.held.get(actionId);
     this.held.delete(actionId);
     // Where it lands depends on the rest of the line; last is the case that needs care.
@@ -183,6 +250,28 @@ class FakeCeoServer {
     }));
     return { kind: "answered", result: { outcome: "undone" } };
   };
+
+  /** Holds undo calls on their way until the returned function lets them through. */
+  holdUndos(): () => void {
+    let release = () => {};
+    this.undosWait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      this.undosWait = null;
+      release();
+    };
+  }
+
+  /** A thread finishes and its card goes in front. */
+  arrive(arrived: CeoCard) {
+    this.change((now) => ({ cards: [arrived, ...now.cards] }));
+  }
+
+  /** A thread starts running on its own, such as from another device, and leaves the line. */
+  leave(threadId: string) {
+    this.change((now) => ({ cards: now.cards.filter((entry) => entry.threadId !== threadId) }));
+  }
 
   /** The undo window ends: the action is sent and leaves a note. */
   commit(actionId: string) {
@@ -358,12 +447,197 @@ describe("CeoCardView", () => {
     await expect.element(settled).toBeVisible();
     await expect.element(screen.getByText("All 18 working")).toBeVisible();
 
-    // The window closes on the machine before the click lands.
-    server.undoAnswer = "too_late";
+    // The window closes on the machine while the click is on its way.
+    const release = server.holdUndos();
     await settled.click();
-    await expect.element(screen.getByText("Too late to undo: Settled")).toBeVisible();
     server.commit("action-1");
+    release();
+    await expect.element(screen.getByText("Too late to undo: Settled")).toBeVisible();
     await expect.element(settled).not.toBeInTheDocument();
+    expect(server.refusals).toEqual([]);
+  });
+
+  it("sends one undo for a double click, with no false too-late notice", async () => {
+    const server = new FakeCeoServer(
+      line([card("thread-k", "Bump the SDK version"), card("thread-l", "Fix the login redirect")]),
+    );
+    await using screen = await render(<Harness server={server} />);
+    await userEvent.keyboard("s");
+    const undoButton = screen.getByRole("button", { name: "Undo: Settled" });
+    await expect.element(undoButton).toBeVisible();
+
+    // Both clicks land before the button can show it is busy.
+    const element = undoButton.element();
+    if (!(element instanceof HTMLElement)) throw new Error("the undo button is not an element");
+    element.click();
+    element.click();
+    await expect.element(shownCardTitle()).toHaveTextContent("Bump the SDK version");
+    expect(server.undos).toEqual(["action-1"]);
+    await expect.element(screen.getByText(/Too late to undo/)).not.toBeInTheDocument();
+  });
+
+  it("acts on nothing while an undo is on its way, then shows the undone card even behind a newer one", async () => {
+    const server = new FakeCeoServer(
+      line([card("thread-m", "Tidy the README"), card("thread-n", "Rename the env variables")]),
+    );
+    await using screen = await render(<Harness server={server} />);
+    await userEvent.keyboard("s");
+    await expect.element(shownCardTitle()).toHaveTextContent("Rename the env variables");
+
+    const release = server.holdUndos();
+    await screen.getByRole("button", { name: "Undo: Settled" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Settle", exact: true }))
+      .toBeDisabled();
+    await userEvent.keyboard("sz{ArrowRight}");
+    // Another thread finishes before the undo lands, and its card goes in front.
+    server.arrive(card("thread-o", "Rotate the signing key"));
+    release();
+
+    await expect.element(shownCardTitle()).toHaveTextContent("Tidy the README");
+    expect(server.acts).toEqual([{ threadId: "thread-m", action: { kind: "settle" }, via: "key" }]);
+    await userEvent.keyboard("z");
+    await expect.element(shownCardTitle()).toHaveTextContent("Rotate the signing key");
+    expect(server.acts.at(-1)).toEqual({
+      threadId: "thread-m",
+      action: { kind: "snooze" },
+      via: "key",
+    });
+  });
+
+  it("moves on when a card skipped once is skipped again", async () => {
+    const server = new FakeCeoServer(
+      line([
+        card("thread-p", "Update the changelog", { skipped: true }),
+        card("thread-q", "Pin the Node version", { skipped: true }),
+      ]),
+    );
+    await using _screen = await render(<Harness server={server} />);
+    await expect.element(shownCardTitle()).toHaveTextContent("Update the changelog");
+
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(shownCardTitle()).toHaveTextContent("Pin the Node version");
+    await userEvent.keyboard("s");
+    await expect.element(shownCardTitle()).toHaveTextContent("Update the changelog");
+    expect(server.acts).toEqual([
+      { threadId: "thread-p", action: { kind: "skip" }, via: "key" },
+      { threadId: "thread-q", action: { kind: "settle" }, via: "key" },
+    ]);
+  });
+
+  it("keeps a reply draft with its card, and the next card's reply box starts empty", async () => {
+    const server = new FakeCeoServer(
+      line([
+        card("thread-r", "Delete the staging bucket"),
+        card("thread-s", "Run the production migration"),
+      ]),
+    );
+    await using screen = await render(<Harness server={server} />);
+
+    await userEvent.keyboard("r");
+    await userEvent.keyboard("Yes, delete it");
+    await userEvent.keyboard("{Escape}");
+    // Back on the Reply button, among the card's actions, where → still skips.
+    await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(shownCardTitle()).toHaveTextContent("Run the production migration");
+
+    await userEvent.keyboard("r");
+    const reply = screen.getByRole("textbox", { name: /Reply to Run the production migration/ });
+    await expect.element(reply).toHaveValue("");
+    await userEvent.keyboard("Not yet{Enter}");
+    expect(server.acts.at(-1)).toEqual({
+      threadId: "thread-s",
+      action: { kind: "reply", text: "Not yet" },
+      via: "typed",
+    });
+  });
+
+  it("does not turn the rest of a sentence into keys when the card leaves mid-reply", async () => {
+    using _timers = fakeTimers();
+    const server = new FakeCeoServer(
+      line([card("thread-t", "Archive old branches"), card("thread-u", "Upgrade the linter")]),
+    );
+    await using screen = await render(<Harness server={server} />);
+
+    await userEvent.keyboard("r");
+    const reply = screen.getByRole("textbox", { name: /Reply to Archive old branches/ });
+    await expect.element(reply).toHaveFocus();
+    await userEvent.keyboard("Looks good");
+    // It starts running from another device, taking its reply box with it.
+    server.leave("thread-t");
+    await expect.element(reply).not.toBeInTheDocument();
+    await userEvent.keyboard(" so ship it 1st");
+    await expect.element(shownCardTitle()).toHaveTextContent("Upgrade the linter");
+    expect(server.acts).toEqual([]);
+
+    // Keys work again once the typing stops.
+    await act(() => vi.advanceTimersByTime(CEO_TYPING_PAUSE_MS));
+    await userEvent.keyboard("s");
+    await expect.element(screen.getByText("All 18 working")).toBeVisible();
+    expect(server.acts).toEqual([{ threadId: "thread-u", action: { kind: "settle" }, via: "key" }]);
+  });
+
+  it("offers only what the machine takes on approvals and questions answered by their choices", async () => {
+    const approval: CeoPendingQuestion = {
+      requestId: RuntimeRequestId.make("request-2"),
+      kind: "approval",
+      text: "Run rm -rf build?",
+      questionId: null,
+      choices: [],
+      acceptsTypedAnswer: false,
+      answeredBy: "thread",
+    };
+    const choicesOnly: CeoPendingQuestion = {
+      requestId: RuntimeRequestId.make("request-3"),
+      kind: "question",
+      text: "Which region should the demo deploy to?",
+      questionId: "region",
+      choices: [{ label: "us-east" }, { label: "eu-west" }],
+      acceptsTypedAnswer: false,
+      answeredBy: "card",
+    };
+    const server = new FakeCeoServer(
+      line([
+        card("thread-v", "Clean the build folder", {
+          reason: "waiting",
+          question: approval,
+          brief: readyBrief("thread-v", "It wants to delete the build folder.", ["Approve it"]),
+        }),
+        card("thread-w", "Deploy the demo", { reason: "waiting", question: choicesOnly }),
+      ]),
+    );
+    await using screen = await render(<Harness server={server} />);
+
+    await expect.element(screen.getByText("Approve or decline it in the thread.")).toBeVisible();
+    for (const name of ["Settle", "Snooze to 8 AM", "Reply"]) {
+      await expect.element(screen.getByRole("button", { name, exact: true })).toBeDisabled();
+    }
+    await expect
+      .element(screen.getByRole("button", { name: "Open thread", exact: true }))
+      .toBeEnabled();
+    await expect.element(screen.getByRole("list", { name: "Answers" })).not.toBeInTheDocument();
+    await userEvent.keyboard("szr1");
+    expect(server.acts).toEqual([]);
+
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(shownCardTitle()).toHaveTextContent("Deploy the demo");
+    await expect
+      .element(screen.getByText("It can be settled once its question has an answer."))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Settle", exact: true }))
+      .toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toBeDisabled();
+    await userEvent.keyboard("sr");
+    await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
+    await userEvent.keyboard("z");
+    await expect.element(shownCardTitle()).toHaveTextContent("Clean the build folder");
+    expect(server.acts).toEqual([
+      { threadId: "thread-v", action: { kind: "skip" }, via: "key" },
+      { threadId: "thread-w", action: { kind: "snooze" }, via: "key" },
+    ]);
+    expect(server.refusals).toEqual([]);
   });
 
   it("keeps the card being read when a newer one arrives in front, and brings an undone card back", async () => {
@@ -411,6 +685,25 @@ describe("CeoCardView", () => {
       ]),
     );
     await expect.element(screen.getByText("Up next: Fix the flaky upload test")).toBeVisible();
+    expect(chime).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not chime when an undo here brings back the last card", async () => {
+    const chime = vi.fn<() => void>();
+    const server = new FakeCeoServer(line([card("thread-x", "Rebase the docs branch")]));
+    await using screen = await render(<Harness server={server} chime={chime} />);
+
+    await userEvent.keyboard("s");
+    await expect.element(screen.getByText("All 18 working")).toBeVisible();
+    await screen.getByRole("button", { name: "Undo: Settled" }).click();
+    await expect.element(shownCardTitle()).toHaveTextContent("Rebase the docs branch");
+    expect(chime).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("s");
+    await expect.element(screen.getByText("All 18 working")).toBeVisible();
+    server.commit("action-2");
+    server.arrive(card("thread-y", "Review the dependency bump"));
+    await expect.element(shownCardTitle()).toHaveTextContent("Review the dependency bump");
     expect(chime).toHaveBeenCalledTimes(1);
   });
 });

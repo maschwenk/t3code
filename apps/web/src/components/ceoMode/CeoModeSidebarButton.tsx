@@ -8,6 +8,7 @@ import { CrownIcon } from "lucide-react";
 import { ceoMode, useCeoEnvironmentId } from "../../state/ceoMode";
 import { useEnvironmentQuerySelector } from "../../state/query";
 import { SidebarHeaderIconButton } from "../sidebar/SidebarThreadHeader";
+import { armCeoChime } from "./ceoChime";
 
 const selectToGo = (result: AsyncResult.AsyncResult<CeoModeView, unknown>) =>
   AsyncResult.getOrElse(result, () => null)?.line?.toGo ?? null;
@@ -34,6 +35,7 @@ function CeoModeSidebarButtonFor(props: {
     <SidebarHeaderIconButton
       label={waiting === 0 ? gt`CEO mode` : gt`CEO mode, ${{ count: waiting }} to go`}
       onClick={() => {
+        armCeoChime();
         props.onOpen?.();
         void navigate({ to: "/ceo" });
       }}

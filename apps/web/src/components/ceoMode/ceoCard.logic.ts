@@ -1,5 +1,6 @@
 import {
   CEO_OPTION_KEYBINDING_COMMANDS,
+  type CeoBriefOption,
   type CeoCard,
   type CeoCardAction,
   type CeoLine,
@@ -14,16 +15,21 @@ export const ceoCardKey = (card: CeoCard) => `${card.threadId}:${card.briefKey}:
 /** Which card is on screen, kept from render to render. */
 export interface CeoShown {
   readonly key: string | null;
-  /** After an undo: that thread's card, if the line it was pressed on is replaced by one with it. */
-  readonly returnTo: { readonly threadId: ThreadId; readonly line: CeoLine } | null;
+  /**
+   * The card last answered or skipped here. Skipping a card that was already skipped leaves it
+   * the same card at the back of the line, so the key alone would keep it on screen.
+   */
+  readonly done: string | null;
+  /** After an undo: that thread's card, once the line no longer holds the undone action. */
+  readonly returnTo: { readonly threadId: ThreadId; readonly actionId: string } | null;
 }
 
-export const NOTHING_SHOWN: CeoShown = { key: null, returnTo: null };
+export const NOTHING_SHOWN: CeoShown = { key: null, done: null, returnTo: null };
 
 /**
- * The card to show. The line puts new cards in front, so the card on screen stays while it is in
- * the line: one arriving mid-read never takes its place, or the keys meant for it. After it is
- * answered, skipped or gone, the front card shows. An undone card comes back once the line does.
+ * The card to show: the one on screen stays while it is in the line, so a card arriving in front
+ * never takes its keys. After it is answered, skipped or gone, the front card shows (one done here
+ * only when nothing else waits), and an undone card comes back once the line takes the undo in.
  * Returns `shown` itself when nothing changed.
  */
 export function ceoShownCard(
@@ -35,12 +41,53 @@ export function ceoShownCard(
   const back =
     returnTo === null ? undefined : cards.find((card) => card.threadId === returnTo.threadId);
   const kept =
-    shown.key === null ? undefined : cards.find((card) => ceoCardKey(card) === shown.key);
-  const card = back ?? kept ?? cards[0] ?? null;
-  const stillReturning = returnTo !== null && back === undefined && line === returnTo.line;
+    shown.key === null || shown.key === shown.done
+      ? undefined
+      : cards.find((card) => ceoCardKey(card) === shown.key);
+  const card =
+    back ??
+    kept ??
+    cards.find((candidate) => ceoCardKey(candidate) !== shown.done) ??
+    cards[0] ??
+    null;
+  const stillReturning =
+    returnTo !== null &&
+    back === undefined &&
+    line !== null &&
+    line.pending.some((pending) => pending.actionId === returnTo.actionId);
   const key = card === null ? shown.key : ceoCardKey(card);
-  if (key === shown.key && (returnTo === null || stillReturning)) return { card, shown };
-  return { card, shown: { key, returnTo: stillReturning ? returnTo : null } };
+  // Once the done card is the one on screen, it is being read again and stays like any other.
+  const done = key === shown.done ? null : shown.done;
+  if (key === shown.key && done === shown.done && (returnTo === null || stillReturning)) {
+    return { card, shown };
+  }
+  return { card, shown: { key, done, returnTo: stillReturning ? returnTo : null } };
+}
+
+/**
+ * What a card can take, by the server's rules (the phone's cards use the same): an approval is
+ * answered only in its thread, a question settles only once the next message answers it, and a
+ * typed reply goes out as that message or as the question's own typed answer.
+ */
+export interface CeoCardAllows {
+  readonly settle: boolean;
+  readonly snooze: boolean;
+  readonly reply: boolean;
+}
+
+export function ceoCardAllows(card: CeoCard): CeoCardAllows {
+  const question = card.question;
+  if (question === null) return { settle: true, snooze: true, reply: true };
+  if (question.kind === "approval") return { settle: false, snooze: false, reply: false };
+  return {
+    settle: question.answeredBy === "message",
+    snooze: true,
+    reply:
+      question.answeredBy === "message" ||
+      (question.answeredBy === "card" &&
+        question.acceptsTypedAnswer &&
+        question.questionId !== null),
+  };
 }
 
 /** One numbered answer on a card. */
@@ -50,29 +97,46 @@ export interface CeoPick {
   readonly recommended: boolean;
 }
 
+const sendsMessage = (option: CeoBriefOption) => (option.messageToThread?.trim() ?? "") !== "";
+
 /**
- * The card's numbered answers. A waiting question with fixed choices is answered with those
- * choices directly, as a lock-screen quick reply does; otherwise they are the brief's options,
- * once it is written. An approval, or a question only the thread can answer, gets none: nothing
- * sent from the card would reach it.
+ * The card's numbered answers. A question answered on the card with fixed choices is answered
+ * with those choices directly, as a lock-screen quick reply does; otherwise they are the brief's
+ * options, once it is written, without the ones the card cannot take.
  */
 export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
-  if (card.question?.answeredBy === "thread") return [];
-  const choices = card.question?.choices ?? [];
-  if (choices.length > 0) {
-    return choices.map((choice, index) => ({
-      action: { kind: "choice", index },
-      label: choice.label,
-      recommended: false,
-    }));
+  const question = card.question;
+  if (question?.kind === "approval") return [];
+  if (question?.answeredBy === "card" && question.questionId !== null) {
+    const choices = question.choices;
+    if (choices.length > 0) {
+      return choices.map((choice, index) => ({
+        action: { kind: "choice", index },
+        label: choice.label,
+        recommended: false,
+      }));
+    }
   }
   if (card.brief.status !== "ready") return [];
+  const allows = ceoCardAllows(card);
   const { options, recommended } = card.brief.brief;
-  return options.map((option, index) => ({
-    action: { kind: "option", index },
-    label: option.label,
-    recommended: recommended === index,
-  }));
+  return options.flatMap((option, index): ReadonlyArray<CeoPick> => {
+    const taken = sendsMessage(option)
+      ? allows.reply
+      : option.after === "settle"
+        ? allows.settle
+        : option.after === "snooze"
+          ? allows.snooze
+          : true;
+    if (!taken) return [];
+    return [
+      {
+        action: { kind: "option", index },
+        label: option.label,
+        recommended: recommended === index,
+      },
+    ];
+  });
 }
 
 export type CeoKeyIntent =
@@ -85,6 +149,7 @@ export type CeoKeyIntent =
 export function ceoKeyIntent(
   command: KeybindingCommand,
   picks: ReadonlyArray<CeoPick>,
+  allows: CeoCardAllows,
 ): CeoKeyIntent | null {
   const optionIndex = CEO_OPTION_KEYBINDING_COMMANDS.indexOf(command as CeoOptionKeybindingCommand);
   if (optionIndex !== -1) {
@@ -93,15 +158,15 @@ export function ceoKeyIntent(
   }
   switch (command) {
     case "ceo.settle":
-      return { kind: "act", action: { kind: "settle" } };
+      return allows.settle ? { kind: "act", action: { kind: "settle" } } : null;
     case "ceo.snooze":
-      return { kind: "act", action: { kind: "snooze" } };
+      return allows.snooze ? { kind: "act", action: { kind: "snooze" } } : null;
     case "ceo.skip":
       return { kind: "act", action: { kind: "skip" } };
     case "ceo.open":
       return { kind: "open" };
     case "ceo.reply":
-      return { kind: "reply" };
+      return allows.reply ? { kind: "reply" } : null;
     case "ceo.mic":
       return { kind: "mic" };
     default:
@@ -118,7 +183,7 @@ export function ceoAnswerStartsWork(card: CeoCard, action: CeoCardAction): boole
     case "option": {
       const option =
         card.brief.status === "ready" ? card.brief.brief.options[action.index] : undefined;
-      return (option?.messageToThread?.trim() ?? "") !== "";
+      return option !== undefined && sendsMessage(option);
     }
     default:
       return false;
@@ -134,13 +199,23 @@ export interface CeoSessionTally {
 
 export const EMPTY_CEO_SESSION_TALLY: CeoSessionTally = { sent: 0, settled: 0, snoozed: 0 };
 
-/** Which count an answer adds to; skip and open answer nothing. */
-export function ceoTallyKey(action: CeoCardAction): keyof CeoSessionTally | null {
+/**
+ * Which count an answer adds to: an option counts as what it does, so one that only settles or
+ * snoozes is not "sent". Skip, open and an option that only moves the card answer nothing.
+ */
+export function ceoTallyKey(card: CeoCard, action: CeoCardAction): keyof CeoSessionTally | null {
   switch (action.kind) {
-    case "option":
     case "choice":
     case "reply":
       return "sent";
+    case "option": {
+      if (ceoAnswerStartsWork(card, action)) return "sent";
+      const option =
+        card.brief.status === "ready" ? card.brief.brief.options[action.index] : undefined;
+      if (option?.after === "settle") return "settled";
+      if (option?.after === "snooze") return "snoozed";
+      return null;
+    }
     case "settle":
       return "settled";
     case "snooze":

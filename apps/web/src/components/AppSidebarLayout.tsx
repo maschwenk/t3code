@@ -32,6 +32,7 @@ import { isModelPickerOpen } from "../modelPickerVisibility";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
+import { CEO_MODE_PATH } from "../state/ceoMode";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import {
@@ -131,6 +132,10 @@ function readUsagePageOpen(router: AnyRouter) {
   return router.state.location.pathname === "/usage";
 }
 
+function readCeoModeOpen(router: AnyRouter) {
+  return router.state.location.pathname === CEO_MODE_PATH;
+}
+
 function isKeybindingCaptureTarget(event: KeyboardEvent) {
   return event.target instanceof HTMLElement && event.target.closest("[data-keybinding-capture]");
 }
@@ -168,6 +173,7 @@ function registerNavigationHistoryCommands(router: AnyRouter): () => void {
       context: () => ({
         ...readRoutePanelsOpen(router),
         usagePageOpen: readUsagePageOpen(router),
+        ceoModeOpen: readCeoModeOpen(router),
       }),
     },
   );
@@ -320,6 +326,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
+  const ceoModeOpen = useLocation({ select: (location) => location.pathname === CEO_MODE_PATH });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { toggleSidebar } = useSidebar();
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
@@ -327,7 +334,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
   const shortcutLabel = shortcutLabelForCommand(keybindings, "sidebar.toggle", {
-    context: { usagePageOpen },
+    context: { usagePageOpen, ceoModeOpen },
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener that toggles the sidebar on its shortcut
@@ -358,6 +365,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
             previewFocus: isPreviewFocused(),
             ...readRoutePanelsOpen(router),
             usagePageOpen,
+            ceoModeOpen,
           },
         })
       )
@@ -376,7 +384,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
       window.removeEventListener("keydown", onKeyDown, true);
       unsubscribe?.();
     };
-  }, [keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);
+  }, [ceoModeOpen, keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);
 
   // The control lives as long as the shell, so it carries the shell's commands. Created
   // once so re-renders never re-register them.

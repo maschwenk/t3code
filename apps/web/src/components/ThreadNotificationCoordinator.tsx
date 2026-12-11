@@ -249,9 +249,11 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     if (isThreadMuted(state.thread.tags)) return;
-    // Open CEO mode shows a finished thread as its next card, so a notification would repeat it.
+    // CEO mode in front shows a finished thread as its next card, so a notification would repeat it.
     if (
       kind === "completion" &&
+      document.visibilityState === "visible" &&
+      document.hasFocus() &&
       router.state.matches.at(-1)?.pathname === CEO_MODE_PATH &&
       registry.get(ceoEnvironmentIdAtom) === environmentId
     ) {

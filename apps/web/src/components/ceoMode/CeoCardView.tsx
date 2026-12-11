@@ -22,8 +22,10 @@ import {
 } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
 import { isEditableFocused } from "../../lib/editableFocus";
+import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { cn } from "../../lib/utils";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
@@ -31,12 +33,14 @@ import { Kbd } from "../ui/kbd";
 import { Textarea } from "../ui/textarea";
 import {
   ceoAnswerStartsWork,
+  ceoCardAllows,
   ceoCardKey,
   ceoCardPicks,
   ceoKeyIntent,
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
+  type CeoCardAllows,
   type CeoPick,
   type CeoSessionTally,
   EMPTY_CEO_SESSION_TALLY,
@@ -65,13 +69,16 @@ export function useCeoShownCard(line: CeoLine | null) {
   if (next.shown !== shown) setShown(next.shown);
   return {
     card: next.card,
-    /** Shows the thread's card again once a newer line has it, as an undo does. */
-    returnTo: (threadId: ThreadId) => {
-      if (line !== null) setShown((previous) => ({ ...previous, returnTo: { threadId, line } }));
-    },
-    cancelReturn: () =>
+    /** An undo is on its way: actions wait, so a key cannot land on a card about to be replaced. */
+    returning: next.shown.returnTo !== null,
+    /** The card was answered or skipped here, so the next one shows even if it stays in line. */
+    markDone: (done: CeoCard) => setShown((previous) => ({ ...previous, done: ceoCardKey(done) })),
+    /** Shows the undone action's card again once the line has taken the undo in. */
+    returnTo: (threadId: ThreadId, actionId: string) =>
+      setShown((previous) => ({ ...previous, returnTo: { threadId, actionId } })),
+    cancelReturn: (actionId: string) =>
       setShown((previous) =>
-        previous.returnTo === null ? previous : { ...previous, returnTo: null },
+        previous.returnTo?.actionId === actionId ? { ...previous, returnTo: null } : previous,
       ),
   };
 }
@@ -106,18 +113,38 @@ export interface CeoCardViewProps {
 // Keys meant for a dialog, menu or popup stay there.
 const KEYS_OWNED_SELECTOR =
   '[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [role="combobox"], [data-slot$="popup"]';
-// Arrow keys move between the items of these.
+// Arrow keys move between the items of these. The card's own actions group has no arrow keys.
 const ARROW_KEYS_OWNED_SELECTOR =
-  '[role="group"], [role="toolbar"], [role="radiogroup"], [role="tablist"], [role="slider"]';
+  '[role="group"]:not([data-ceo-card-actions]), [role="toolbar"], [role="radiogroup"], [role="tablist"], [role="slider"]';
 // Space presses or toggles these.
 const SPACE_OWNED_SELECTOR =
   'button, a[href], summary, [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], [role="option"], [role="menuitem"]';
+// Letters there move between threads, not cards.
+const SIDEBAR_SELECTOR = '[data-slot="sidebar"]';
 const SHORTCUT_CONTEXT = { context: { ceoModeOpen: true } };
+/**
+ * Keys this soon after a character typed into a text field are still typing, even once the field
+ * is gone: a card leaving mid-reply takes its reply box, and the rest of the sentence must not
+ * act on the next card.
+ */
+export const CEO_TYPING_PAUSE_MS = 1_500;
 
-function keyHint(keybindings: ResolvedKeybindingsConfig, command: KeybindingCommand) {
-  const label = shortcutLabelForCommand(keybindings, command, SHORTCUT_CONTEXT);
-  return label === "Right" ? "→" : label;
+interface KeyHint {
+  readonly text: string;
+  /** The key's name as `aria-keyshortcuts` spells it. */
+  readonly aria: string;
 }
+
+function keyHint(
+  keybindings: ResolvedKeybindingsConfig,
+  command: KeybindingCommand,
+): KeyHint | null {
+  const label = shortcutLabelForCommand(keybindings, command, SHORTCUT_CONTEXT);
+  if (label === null) return null;
+  return label === "Right" ? { text: "→", aria: "ArrowRight" } : { text: label, aria: label };
+}
+
+const EVERYTHING_ALLOWED = { settle: true, snooze: true, reply: true } as const;
 
 /**
  * The card side of CEO mode: the current card with its answers and fixed actions, undo toasts for
@@ -130,24 +157,36 @@ export function CeoCardView(props: CeoCardViewProps) {
   const card = props.shown.card;
   const currentKey = card === null ? null : ceoCardKey(card);
   const picks = card === null ? [] : ceoCardPicks(card);
+  const allows = card === null ? EVERYTHING_ALLOWED : ceoCardAllows(card);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [replyKey, setReplyKey] = useState<string | null>(null);
-  const [replyText, setReplyText] = useState("");
+  // A draft belongs to its card: another card's reply box starts empty.
+  const [reply, setReply] = useState<{
+    readonly key: string;
+    readonly text: string;
+    readonly open: boolean;
+  } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [undoing, setUndoing] = useState<ReadonlySet<string>>(() => new Set());
   const [tally, setTally] = useState<CeoSessionTally>(EMPTY_CEO_SESSION_TALLY);
   // Two presses can land before a render.
   const inFlight = useRef(false);
+  const undoingNow = useRef(new Set<string>());
+  // Threads whose card an undo here brings back, by undone action, so the return is no chime.
+  const undoneHere = useRef(new Map<string, string>());
+  const typedAt = useRef(Number.NEGATIVE_INFINITY);
   const cardElement = useRef<HTMLElement>(null);
   // What each of this window's actions in its undo window would add to the tally.
   const tallyByAction = useRef(new Map<string, keyof CeoSessionTally>());
   const gt = useGT();
   const busy = busyKey !== null && busyKey === currentKey;
-  const replyOpen = replyKey !== null && replyKey === currentKey;
+  // While an undo is out, the card on screen may be about to change: nothing acts until it lands.
+  const blocked = busy || undoing.size > 0 || props.shown.returning;
+  const replyOpen = reply !== null && reply.open && reply.key === currentKey;
+  const replyText = reply !== null && reply.key === currentKey ? reply.text : "";
 
   const run = async (target: CeoCard, action: CeoCardAction, via: CeoActVia) => {
     props.onGesture();
-    if (inFlight.current || !canAct) return;
+    if (inFlight.current || undoingNow.current.size > 0 || !canAct) return;
     inFlight.current = true;
     setBusyKey(ceoCardKey(target));
     setNotice(null);
@@ -163,10 +202,8 @@ export function CeoCardView(props: CeoCardViewProps) {
       setNotice(result.reason);
       return;
     }
-    if (action.kind === "reply") {
-      setReplyText("");
-      setReplyKey(null);
-    }
+    props.shown.markDone(target);
+    if (action.kind === "reply") setReply(null);
     if (result.outcome === "pending" && ceoAnswerStartsWork(target, action)) {
       props.onWorkStarted?.({
         threadId: target.threadId,
@@ -174,7 +211,7 @@ export function CeoCardView(props: CeoCardViewProps) {
         from: cardElement.current,
       });
     }
-    const counts = ceoTallyKey(action);
+    const counts = ceoTallyKey(target, action);
     if (result.outcome === "pending" && counts !== null) {
       tallyByAction.current.set(result.actionId, counts);
       setTally((previous) => ({ ...previous, [counts]: previous[counts] + 1 }));
@@ -190,8 +227,18 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const startReply = (target: CeoCard) => {
     props.onGesture();
+    if (!canAct) return;
     setNotice(null);
-    setReplyKey(ceoCardKey(target));
+    const key = ceoCardKey(target);
+    setReply((previous) =>
+      previous?.key === key ? { ...previous, open: true } : { key, text: "", open: true },
+    );
+  };
+
+  const closeReply = () => {
+    setReply((previous) => (previous === null ? null : { ...previous, open: false }));
+    // Back to the button that opened it, so the keyboard picks up where it was.
+    cardElement.current?.querySelector<HTMLElement>('[data-ceo-action="ceo.reply"]')?.focus();
   };
 
   const sendReply = (target: CeoCard) => {
@@ -202,23 +249,27 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const undo = async (pending: CeoPendingAction) => {
     props.onGesture();
+    if (!canAct || undoingNow.current.has(pending.actionId)) return;
+    undoingNow.current.add(pending.actionId);
     setUndoing((previous) => new Set(previous).add(pending.actionId));
+    undoneHere.current.set(pending.threadId, pending.actionId);
     // Before the call: the line that brings the card back can arrive ahead of its answer.
-    props.shown.returnTo(pending.threadId);
+    props.shown.returnTo(pending.threadId, pending.actionId);
     const outcome = await props.undo(pending.actionId);
+    undoingNow.current.delete(pending.actionId);
     setUndoing((previous) => {
       const next = new Set(previous);
       next.delete(pending.actionId);
       return next;
     });
-    if (outcome.kind === "failed") {
-      props.shown.cancelReturn();
-      setNotice(outcome.message);
-      return;
-    }
-    if (outcome.result.outcome === "too_late") {
-      props.shown.cancelReturn();
-      setNotice(gt`Too late to undo: ${{ summary: pending.summary }}`);
+    if (outcome.kind === "failed" || outcome.result.outcome === "too_late") {
+      undoneHere.current.delete(pending.threadId);
+      props.shown.cancelReturn(pending.actionId);
+      setNotice(
+        outcome.kind === "failed"
+          ? outcome.message
+          : gt`Too late to undo: ${{ summary: pending.summary }}`,
+      );
       return;
     }
     const counted = tallyByAction.current.get(pending.actionId);
@@ -229,11 +280,32 @@ export function CeoCardView(props: CeoCardViewProps) {
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.isComposing) return;
+    // Read before `defaultPrevented`: the reply box handles its own Enter and Escape.
+    if (isEditableFocused(event.target)) {
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Escape") {
+        typedAt.current = Number.NEGATIVE_INFINITY;
+      } else if (event.key.length === 1) {
+        typedAt.current = Date.now();
+      }
+      return;
+    }
+    if (event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (isEditableFocused(event.target) || target?.closest(KEYS_OWNED_SELECTOR)) return;
+    if (
+      target?.closest(KEYS_OWNED_SELECTOR) ||
+      target?.closest(SIDEBAR_SELECTOR) ||
+      isCommandPaletteOpen() ||
+      isModelPickerOpen()
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const stillTyping = now - typedAt.current < CEO_TYPING_PAUSE_MS;
+    if (stillTyping && event.key.length === 1) typedAt.current = now;
     const command = resolveShortcutCommand(event, keybindings, SHORTCUT_CONTEXT);
-    if (command === null || !command.startsWith("ceo.")) return;
+    if (command === null || !command.startsWith("ceo.") || stillTyping) return;
+    props.onGesture();
     if (command === "ceo.skip" && target?.closest(ARROW_KEYS_OWNED_SELECTOR)) return;
     if (command === "ceo.mic") {
       if (props.onMicToggle === undefined || target?.closest(SPACE_OWNED_SELECTOR)) return;
@@ -242,10 +314,10 @@ export function CeoCardView(props: CeoCardViewProps) {
       return;
     }
     if (card === null) return;
-    const intent = ceoKeyIntent(command, picks);
-    if (intent === null) return;
+    const intent = ceoKeyIntent(command, picks, allows);
+    if (intent === null || (intent.kind !== "open" && !canAct)) return;
     event.preventDefault();
-    if (event.repeat || busy) return;
+    if (event.repeat || blocked) return;
     switch (intent.kind) {
       case "act":
         void run(card, intent.action, "key");
@@ -269,16 +341,33 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const cardCount = line === null ? null : line.cards.length;
   const previousCount = useRef<number | null>(null);
-  const cardArrived = useEffectEvent(() => props.chime());
+  const cardArrived = useEffectEvent(() => {
+    // A card an undo here brought back is not news.
+    if (line?.cards.some((arrived) => !undoneHere.current.has(arrived.threadId)) === true) {
+      props.chime();
+    }
+  });
+  const forgetTakenUndos = useEffectEvent(() => {
+    for (const [threadId, actionId] of undoneHere.current) {
+      if (line?.pending.some((pending) => pending.actionId === actionId) !== true) {
+        undoneHere.current.delete(threadId);
+      }
+    }
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the chime, an audio side effect, when a card arrives after the line was empty
   useEffect(() => {
     const previous = previousCount.current;
     previousCount.current = cardCount;
     if (previous === 0 && cardCount !== null && cardCount > 0) cardArrived();
+    forgetTakenUndos();
   }, [cardCount]);
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ceo-card-view>
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      data-ceo-card-view
+      onPointerDown={props.onGesture}
+    >
       <div className="min-h-0 flex-1 overflow-y-auto">
         {line === null ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">
@@ -292,12 +381,15 @@ export function CeoCardView(props: CeoCardViewProps) {
             card={card}
             nextTitle={line.cards.find((other) => other !== card)?.title ?? null}
             picks={picks}
+            allows={allows}
             keybindings={keybindings}
-            disabled={busy || !canAct}
+            disabled={blocked || !canAct}
             canAct={canAct}
             replyOpen={replyOpen}
             replyText={replyText}
-            onReplyTextChange={setReplyText}
+            onReplyTextChange={(text) => {
+              if (currentKey !== null) setReply({ key: currentKey, text, open: true });
+            }}
             onPick={(pick) => void run(card, pick.action, "tap")}
             onSettle={() => void run(card, { kind: "settle" }, "tap")}
             onSnooze={() => void run(card, { kind: "snooze" }, "tap")}
@@ -305,7 +397,7 @@ export function CeoCardView(props: CeoCardViewProps) {
             onOpen={() => open(card, "tap")}
             onReply={() => startReply(card)}
             onSendReply={() => sendReply(card)}
-            onCloseReply={() => setReplyKey(null)}
+            onCloseReply={closeReply}
           />
         )}
       </div>
@@ -315,6 +407,7 @@ export function CeoCardView(props: CeoCardViewProps) {
             pending={line.pending}
             asOf={line.asOf}
             undoing={undoing}
+            canUndo={canAct}
             onUndo={(pending) => void undo(pending)}
           />
           <CeoActivityLine notice={notice} line={line} />
@@ -332,6 +425,7 @@ function CeoCardPanel({
   readonly card: CeoCard;
   readonly nextTitle: string | null;
   readonly picks: ReadonlyArray<CeoPick>;
+  readonly allows: CeoCardAllows;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly disabled: boolean;
   readonly canAct: boolean;
@@ -347,7 +441,7 @@ function CeoCardPanel({
   readonly onSendReply: () => void;
   readonly onCloseReply: () => void;
 }) {
-  const { card, keybindings, disabled } = props;
+  const { card, keybindings, disabled, allows } = props;
   const gt = useGT();
   const brief = card.brief.status === "ready" ? card.brief.brief : null;
   const question = card.question;
@@ -359,14 +453,14 @@ function CeoCardPanel({
       label: settleLabel,
       icon: <CheckIcon />,
       onClick: props.onSettle,
-      disabled,
+      disabled: disabled || !allows.settle,
     },
     {
       command: "ceo.snooze",
       label: gt`Snooze to 8 AM`,
       icon: <BellOffIcon />,
       onClick: props.onSnooze,
-      disabled,
+      disabled: disabled || !allows.snooze,
     },
     {
       command: "ceo.skip",
@@ -387,7 +481,7 @@ function CeoCardPanel({
       label: gt({ context: "verb" })`Reply`,
       icon: <MessageSquareReplyIcon />,
       onClick: props.onReply,
-      disabled,
+      disabled: disabled || !allows.reply,
     },
   ] as const;
 
@@ -431,6 +525,10 @@ function CeoCardPanel({
             <T>Answer it in the thread.</T>
           )}
         </p>
+      ) : question?.answeredBy === "card" ? (
+        <p className="text-xs text-muted-foreground">
+          <T>It can be settled once its question has an answer.</T>
+        </p>
       ) : null}
 
       {props.picks.length > 0 ? (
@@ -445,12 +543,12 @@ function CeoCardPanel({
                   variant={pick.recommended ? "default" : "outline"}
                   className="w-full justify-start"
                   disabled={disabled}
-                  aria-keyshortcuts={hint ?? undefined}
+                  aria-keyshortcuts={hint?.aria}
                   onClick={() => props.onPick(pick)}
                 >
                   {hint === null ? null : (
                     <Kbd aria-hidden variant="outline">
-                      {hint}
+                      {hint.text}
                     </Kbd>
                   )}
                   <span className="min-w-0 flex-1 text-left">{pick.label}</span>
@@ -461,7 +559,12 @@ function CeoCardPanel({
         </ol>
       ) : null}
 
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Card actions`}>
+      <div
+        className="flex flex-wrap gap-1.5"
+        role="group"
+        aria-label={gt`Card actions`}
+        data-ceo-card-actions
+      >
         {fixedActions.map((action) => {
           const hint = keyHint(keybindings, action.command);
           return (
@@ -470,13 +573,14 @@ function CeoCardPanel({
               size="xs"
               variant="outline"
               disabled={action.disabled}
-              aria-keyshortcuts={hint ?? undefined}
+              aria-keyshortcuts={hint?.aria}
               aria-pressed={action.command === "ceo.reply" ? props.replyOpen : undefined}
+              data-ceo-action={action.command}
               onClick={action.onClick}
             >
               {action.icon}
               {action.label}
-              {hint === null ? null : <Kbd aria-hidden>{hint}</Kbd>}
+              {hint === null ? null : <Kbd aria-hidden>{hint.text}</Kbd>}
             </Button>
           );
         })}
@@ -666,73 +770,78 @@ function CeoUndoToasts(props: {
   readonly pending: CeoLine["pending"];
   readonly asOf: string;
   readonly undoing: ReadonlySet<string>;
+  readonly canUndo: boolean;
   readonly onUndo: (pending: CeoPendingAction) => void;
 }) {
   const gt = useGT();
-  if (props.pending.length === 0) return null;
   const asOfMs = Date.parse(props.asOf);
+  // Always mounted, so screen readers announce each new toast.
   return (
-    <ol
-      aria-label={gt`Actions you can still undo`}
-      className="m-0 flex list-none flex-col gap-2 p-0"
-    >
-      {props.pending.map((pending) => (
-        <li
-          key={pending.actionId}
-          className="relative overflow-hidden rounded-lg border border-border bg-popover px-3 py-2 shadow-sm"
-          data-ceo-undo-toast={pending.actionId}
+    <div aria-live="polite">
+      {props.pending.length === 0 ? null : (
+        <ol
+          aria-label={gt`Actions you can still undo`}
+          className="m-0 flex list-none flex-col gap-2 p-0"
         >
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm text-foreground">{pending.summary}</p>
-              <p className="truncate text-xs text-muted-foreground">{pending.title}</p>
-            </div>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={props.undoing.has(pending.actionId)}
-              aria-label={gt`Undo: ${{ summary: pending.summary }}`}
-              onClick={() => props.onUndo(pending)}
+          {props.pending.map((pending) => (
+            <li
+              key={pending.actionId}
+              className="relative overflow-hidden rounded-lg border border-border bg-popover px-3 py-2 shadow-sm"
+              data-ceo-undo-toast={pending.actionId}
             >
-              <Undo2Icon />
-              <T context="verb">Undo</T>
-            </Button>
-          </div>
-          {/* Drains over what is left of the undo window, by the server's clock. */}
-          <span
-            aria-hidden
-            className="absolute inset-x-0 bottom-0 h-0.5 origin-left scale-x-0 bg-primary/60 transition-transform ease-linear starting:scale-x-100"
-            style={{
-              transitionDuration: `${Math.max(0, Date.parse(pending.commitsAt) - asOfMs)}ms`,
-            }}
-          />
-        </li>
-      ))}
-    </ol>
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-foreground">{pending.summary}</p>
+                  <p className="truncate text-xs text-muted-foreground">{pending.title}</p>
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!props.canUndo || props.undoing.has(pending.actionId)}
+                  aria-label={gt`Undo: ${{ summary: pending.summary }}`}
+                  onClick={() => props.onUndo(pending)}
+                >
+                  <Undo2Icon />
+                  <T context="verb">Undo</T>
+                </Button>
+              </div>
+              {/* Drains over what is left of the undo window, by the server's clock. */}
+              <span
+                aria-hidden
+                className="absolute inset-x-0 bottom-0 h-0.5 origin-left scale-x-0 bg-primary/60 transition-transform ease-linear starting:scale-x-100"
+                style={{
+                  transitionDuration: `${Math.max(0, Date.parse(pending.commitsAt) - asOfMs)}ms`,
+                }}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
-/** The newest of the line's notes, or what went wrong with the last action here. */
+/**
+ * The newest of the line's notes, or what went wrong with the last action here, in a status
+ * region that is always mounted so screen readers announce what appears in it.
+ */
 function CeoActivityLine(props: { readonly notice: string | null; readonly line: CeoLine }) {
   const latest = props.line.notes.at(-1) ?? null;
-  if (props.notice !== null) {
-    return (
-      <p className="truncate text-xs text-muted-foreground" role="status">
-        {props.notice}
-      </p>
-    );
-  }
-  if (latest === null) return null;
   return (
-    <p
-      className={cn(
-        "min-w-0 truncate text-xs text-muted-foreground",
-        latest.kind === "failed" && "text-destructive-foreground",
+    <div role="status" className="min-w-0">
+      {props.notice !== null ? (
+        <p className="truncate text-xs text-muted-foreground">{props.notice}</p>
+      ) : latest === null ? null : (
+        <p
+          className={cn(
+            "min-w-0 truncate text-xs text-muted-foreground",
+            latest.kind === "failed" && "text-destructive-foreground",
+          )}
+          data-ceo-note={latest.kind}
+        >
+          <RelativeTime timestamp={latest.at} /> <span aria-hidden>·</span> {latest.text}
+        </p>
       )}
-      role="status"
-      data-ceo-note={latest.kind}
-    >
-      <RelativeTime timestamp={latest.at} /> <span aria-hidden>·</span> {latest.text}
-    </p>
+    </div>
   );
 }

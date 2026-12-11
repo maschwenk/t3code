@@ -21,6 +21,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -158,6 +159,19 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
         </span>
       </CeoModeHeader>
       <CeoMotivatorsSlot fleet={fleet} line={line} />
+      {!switchedOff && live.error !== null && line !== null ? (
+        <div
+          className="flex shrink-0 items-center gap-3 border-b px-4 py-2 text-sm text-destructive"
+          role="alert"
+        >
+          <p className="min-w-0 flex-1">
+            {gt`Lost touch with CEO mode, so this is the last line it sent: ${{ error: live.error }}`}
+          </p>
+          <Button size="xs" variant="outline" onClick={live.refresh}>
+            <T>Reconnect</T>
+          </Button>
+        </div>
+      ) : null}
       {switchedOff ? (
         <Empty className="flex-1">
           <EmptyHeader>

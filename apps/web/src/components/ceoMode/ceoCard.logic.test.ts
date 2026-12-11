@@ -1,4 +1,5 @@
 import {
+  type CeoBriefOption,
   type CeoBriefState,
   type CeoCard,
   type CeoLine,
@@ -12,43 +13,67 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   ceoAnswerStartsWork,
+  ceoCardAllows,
   ceoCardKey,
   ceoCardPicks,
+  type CeoShown,
   ceoShownCard,
+  ceoTallyKey,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
 
-const writtenBrief: CeoBriefState = {
-  status: "ready",
-  brief: {
-    verdict: "decide",
-    confidence: "medium",
-    headline: "The migration ran on staging.",
-    needs: "Say whether to run it in production.",
-    pendingQuestion: null,
-    options: [
-      {
-        label: "Run it in production",
-        messageToThread: "Go ahead.",
-        after: "keep",
-        snoozeUntil: null,
-      },
-      { label: "Wait for Monday", messageToThread: null, after: "snooze", snoozeUntil: null },
-    ],
-    recommended: 1,
-    spokenText: "The migration ran on staging.",
-    snoozeUntil: null,
-    wakeReason: null,
-    looseEnds: [],
-    factsDigest: "",
-    unverified: [],
-    threadId: ThreadId.make("thread-1"),
-    briefKey: "key-1",
-    fromRunId: RunId.make("run-1"),
-    writtenAt: "2026-12-11T15:00:00.000Z",
-    writer: { kind: "agent", modelSelection: null, durationMs: 1_000 },
-  },
+function briefWith(options: ReadonlyArray<CeoBriefOption>, recommended: number): CeoBriefState {
+  return {
+    status: "ready",
+    brief: {
+      verdict: "decide",
+      confidence: "medium",
+      headline: "The migration ran on staging.",
+      needs: "Say whether to run it in production.",
+      pendingQuestion: null,
+      options,
+      recommended,
+      spokenText: "The migration ran on staging.",
+      snoozeUntil: null,
+      wakeReason: null,
+      looseEnds: [],
+      factsDigest: "",
+      unverified: [],
+      threadId: ThreadId.make("thread-1"),
+      briefKey: "key-1",
+      fromRunId: RunId.make("run-1"),
+      writtenAt: "2026-12-11T15:00:00.000Z",
+      writer: { kind: "agent", modelSelection: null, durationMs: 1_000 },
+    },
+  };
+}
+
+const sends: CeoBriefOption = {
+  label: "Run it in production",
+  messageToThread: "Go ahead.",
+  after: "keep",
+  snoozeUntil: null,
 };
+const waitsForMonday: CeoBriefOption = {
+  label: "Wait for Monday",
+  messageToThread: null,
+  after: "snooze",
+  snoozeUntil: null,
+};
+const callsItDone: CeoBriefOption = {
+  label: "Call it done",
+  messageToThread: null,
+  after: "settle",
+  snoozeUntil: null,
+};
+const looksLater: CeoBriefOption = {
+  label: "Look at it later",
+  messageToThread: null,
+  after: "keep",
+  snoozeUntil: null,
+};
+
+const writtenBrief = briefWith([sends, waitsForMonday], 1);
 
 const question: CeoPendingQuestion = {
   requestId: RuntimeRequestId.make("request-1"),
@@ -83,6 +108,45 @@ const card = (brief: CeoBriefState, pendingQuestion: CeoPendingQuestion | null):
   brief,
 });
 
+describe("ceoCardAllows", () => {
+  // The server's rules for a thread waiting on an answer; the phone's cards follow the same ones.
+  it("lets an approval be answered only in its thread", () => {
+    expect(ceoCardAllows(card(writtenBrief, approval))).toEqual({
+      settle: false,
+      snooze: false,
+      reply: false,
+    });
+  });
+
+  it("settles a waiting question only when the next message answers it, and takes a typed answer only where the question does", () => {
+    expect(ceoCardAllows(card(writtenBrief, question))).toEqual({
+      settle: false,
+      snooze: true,
+      reply: true,
+    });
+    expect(ceoCardAllows(card(writtenBrief, { ...question, acceptsTypedAnswer: false }))).toEqual({
+      settle: false,
+      snooze: true,
+      reply: false,
+    });
+    expect(ceoCardAllows(card(writtenBrief, { ...question, answeredBy: "thread" }))).toEqual({
+      settle: false,
+      snooze: true,
+      reply: false,
+    });
+    expect(ceoCardAllows(card(writtenBrief, { ...question, answeredBy: "message" }))).toEqual({
+      settle: true,
+      snooze: true,
+      reply: true,
+    });
+    expect(ceoCardAllows(card(writtenBrief, null))).toEqual({
+      settle: true,
+      snooze: true,
+      reply: true,
+    });
+  });
+});
+
 describe("ceoCardPicks", () => {
   it("answers a waiting question with its own choices, ahead of the brief's options", () => {
     expect(ceoCardPicks(card(writtenBrief, question))).toEqual([
@@ -103,7 +167,23 @@ describe("ceoCardPicks", () => {
   });
 
   it("offers nothing to pick on an approval, which only the thread can answer", () => {
-    expect(ceoCardPicks(card(writtenBrief, approval))).toEqual([]);
+    const allFour = briefWith([sends, callsItDone, waitsForMonday, looksLater], 0);
+    expect(ceoCardPicks(card(allFour, approval))).toEqual([]);
+  });
+
+  it("leaves out the options the server would turn down, keeping their numbers", () => {
+    const allFour = briefWith([sends, callsItDone, waitsForMonday, looksLater], 0);
+    // Answered only in the thread: nothing can be sent or settled from the card.
+    expect(ceoCardPicks(card(allFour, { ...question, answeredBy: "thread" }))).toEqual([
+      { action: { kind: "option", index: 2 }, label: "Wait for Monday", recommended: false },
+      { action: { kind: "option", index: 3 }, label: "Look at it later", recommended: false },
+    ]);
+    // Choices only, and none to show: a message cannot answer it either.
+    const choicesOnly = { ...question, acceptsTypedAnswer: false, choices: [] };
+    expect(ceoCardPicks(card(allFour, choicesOnly)).map((pick) => pick.label)).toEqual([
+      "Wait for Monday",
+      "Look at it later",
+    ]);
   });
 });
 
@@ -121,6 +201,20 @@ describe("ceoAnswerStartsWork", () => {
   });
 });
 
+describe("ceoTallyKey", () => {
+  it("counts an option as what it does, so one that only settles or snoozes is not sent", () => {
+    const written = card(briefWith([sends, callsItDone, waitsForMonday, looksLater], 0), null);
+    expect([0, 1, 2, 3].map((index) => ceoTallyKey(written, { kind: "option", index }))).toEqual([
+      "sent",
+      "settled",
+      "snoozed",
+      null,
+    ]);
+    expect(ceoTallyKey(written, { kind: "settle" })).toBe("settled");
+    expect(ceoTallyKey(written, { kind: "skip" })).toBeNull();
+  });
+});
+
 const lineCard = (threadId: string): CeoCard => ({
   ...card({ status: "queued" }, null),
   threadId: ThreadId.make(threadId),
@@ -128,12 +222,12 @@ const lineCard = (threadId: string): CeoCard => ({
   briefKey: `${threadId}-key`,
 });
 
-const lineOf = (cards: ReadonlyArray<CeoCard>): CeoLine => ({
+const lineOf = (cards: ReadonlyArray<CeoCard>, pending: CeoLine["pending"] = []): CeoLine => ({
   asOf: "2026-12-11T15:00:00.000Z",
   cards,
   toGo: cards.length,
   working: 3,
-  pending: [],
+  pending,
   notes: [],
 });
 
@@ -158,21 +252,56 @@ describe("ceoShownCard", () => {
     expect(view.card).toBe(next);
   });
 
-  it("brings an undone card back once a newer line has it, wherever it lands", () => {
-    const pressedOn = lineOf([next]);
-    const undoing = {
-      key: ceoCardKey(next),
-      returnTo: { threadId: read.threadId, line: pressedOn },
+  it("moves on from a card skipped a second time, though it stays the same card at the back", () => {
+    const [first, second] = [
+      { ...lineCard("first"), skipped: true },
+      { ...lineCard("second"), skipped: true },
+    ];
+    let view = ceoShownCard(lineOf([first, second]), NOTHING_SHOWN);
+    expect(view.card).toBe(first);
+
+    // The line moves it behind the other before the skip's answer is back.
+    view = ceoShownCard(lineOf([second, first]), view.shown);
+    expect(view.card).toBe(first);
+    const skippedHere: CeoShown = { ...view.shown, done: ceoCardKey(first) };
+    view = ceoShownCard(lineOf([second, first]), skippedHere);
+    expect(view.card).toBe(second);
+    // Or the answer comes first, while the line still has it in front.
+    expect(ceoShownCard(lineOf([first, second]), skippedHere).card).toBe(second);
+
+    // Once nothing else waits, it is read again like any other card.
+    view = ceoShownCard(lineOf([first]), view.shown);
+    expect(view.card).toBe(first);
+    expect(view.shown).toEqual({ key: ceoCardKey(first), done: null, returnTo: null });
+  });
+
+  it("brings an undone card back once the line has taken the undo in, wherever it lands", () => {
+    const undone = {
+      actionId: "action-1",
+      threadId: read.threadId,
+      title: read.title,
+      summary: "Settled",
+      commitsAt: "2026-12-11T15:00:05.000Z",
     };
-    expect(ceoShownCard(pressedOn, undoing)).toEqual({ card: next, shown: undoing });
+    const undoing: CeoShown = {
+      key: ceoCardKey(next),
+      done: null,
+      returnTo: { threadId: read.threadId, actionId: "action-1" },
+    };
+    expect(ceoShownCard(lineOf([next], [undone]), undoing)).toEqual({
+      card: next,
+      shown: undoing,
+    });
+    // Another thread finishing while the undo is out does not end the wait.
+    expect(ceoShownCard(lineOf([newer, next], [undone]), undoing).shown).toBe(undoing);
 
     const back = ceoShownCard(lineOf([newer, next, read]), undoing);
     expect(back.card).toBe(read);
-    expect(back.shown).toEqual({ key: ceoCardKey(read), returnTo: null });
+    expect(back.shown).toEqual({ key: ceoCardKey(read), done: null, returnTo: null });
 
-    // The undo did not bring it back: the card on screen stays, and the wait ends.
+    // The undo came too late, so the card is not back: the one on screen stays, and the wait ends.
     const notBack = ceoShownCard(lineOf([newer, next]), undoing);
     expect(notBack.card).toBe(next);
-    expect(notBack.shown).toEqual({ key: ceoCardKey(next), returnTo: null });
+    expect(notBack.shown).toEqual({ key: ceoCardKey(next), done: null, returnTo: null });
   });
 });
