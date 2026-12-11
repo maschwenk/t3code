@@ -11,7 +11,7 @@ import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react
 import { connectionAtomRuntime } from "../../../connection/runtime";
 import { randomUUID } from "../../../lib/utils";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
-import { ceoSoundsMuted } from "./ceoSoundsMuted";
+import { ceoSoundsMuted } from "../motivators/ceoMotivatorAudio";
 import { type CeoMicProblem, type CeoVoiceMic, openCeoVoiceMic } from "./ceoVoiceMic";
 import { createCeoVoicePlayer } from "./ceoVoicePlayer";
 
