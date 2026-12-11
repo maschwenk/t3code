@@ -396,6 +396,11 @@ function mergeClaudeStreamUsage(
       0,
   };
 }
+// Stream starts and replayed snapshots can omit the model; an empty one skips spend reporting.
+function claudeMessageModel(message: { readonly model?: unknown }) {
+  return typeof message.model === "string" ? message.model : "";
+}
+
 // Billing counts the whole message; claudeProviderTurnTokenUsage measures context from its last iteration.
 function claudeRequestTokens(usage: ClaudeMessageUsage) {
   const cacheWrite = optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens) ?? 0;
@@ -12165,7 +12170,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const usage: ClaudeMessageUsage = event.message.usage ?? {};
               context.streamUsage = {
                 messageId: event.message.id,
-                model: event.message.model,
+                model: claudeMessageModel(event.message),
                 usage,
               };
               yield* emitContextUsage(context, usage, true);
@@ -12649,7 +12654,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (stream === null || stream.messageId !== message.message.id) {
                 context.streamUsage = {
                   messageId: message.message.id,
-                  model: message.message.model,
+                  model: claudeMessageModel(message.message),
                   usage: snapshotUsage,
                 };
                 yield* emitContextUsage(context, snapshotUsage);

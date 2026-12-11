@@ -192,7 +192,9 @@ function ThreadLoadBreakdown(props: {
           <span key={part.reason}>
             {index > 0 ? <span className="text-muted-foreground"> · </span> : null}
             <span
-              className={entry.reasons.includes(part.reason) ? "text-warning-foreground" : undefined}
+              className={
+                entry.reasons.includes(part.reason) ? "text-warning-foreground" : undefined
+              }
             >
               {part.text}
             </span>
