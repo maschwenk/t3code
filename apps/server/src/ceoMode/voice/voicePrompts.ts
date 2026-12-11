@@ -114,13 +114,42 @@ export function followLine(
     : { kind: "same", card: same };
 }
 
-/** Quiet context asking for a word-for-word read: 0% median word errors in testing. */
-export function cardReadContent(spoken: string, kind: "new" | "update"): string {
+/**
+ * Quiet context asking for a word-for-word read: 0% median word errors in testing. A result the
+ * voice never said goes first, so it is not lost to the next card.
+ */
+export function cardReadContent(
+  spoken: string,
+  kind: "new" | "update",
+  unsaidResult: string | null = null,
+): string {
   const lead =
     kind === "new"
       ? "New card for the user. It replaces the previous card and is now the current card; earlier cards are finished."
       : "The current card changed; this replaces what you read before and is still the current card.";
-  return `${lead} Read it to the user now, word for word, exactly as written, adding and dropping nothing: ${spoken}`;
+  const text = unsaidResult === null ? spoken : `${unsaidResult} ${spoken}`;
+  return `${lead} Read it to the user now, word for word, exactly as written, adding and dropping nothing: ${text}`;
+}
+
+/** Claude's result, sent the same way when the voice does not start saying it on its own. */
+export function resultReadContent(result: string): string {
+  return `The result of the user's last request. Read it to the user now, word for word, exactly as written, adding and dropping nothing: ${result}`;
+}
+
+const FILLER_WORDS = new Set(
+  "the and for you that this with now then its it's one okay sure right was are has have will just all got".split(
+    " ",
+  ),
+);
+const contentWords = (text: string) =>
+  (text.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter(
+    (word) => word.length >= 3 && !FILLER_WORDS.has(word),
+  );
+
+/** Whether the voice's words so far are it saying `result`: they share a word beyond filler. */
+export function startedSaying(result: string, heard: string): boolean {
+  const wanted = new Set(contentWords(result));
+  return contentWords(heard).some((word) => wanted.has(word));
 }
 
 export interface VoiceActionTally {

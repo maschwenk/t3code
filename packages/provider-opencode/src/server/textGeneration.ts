@@ -31,6 +31,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "checkSettlementReply",
   "suggestNextPrompt",
   "summarizeNextStepProfile",
+  "ceoVoiceTurn",
   "generateTranscriptionPostProcessing",
 ]);
 

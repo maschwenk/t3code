@@ -1,7 +1,15 @@
 import { ThreadId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
-import { followLine, lineEmptyText, resumeMessage, spokenCard } from "./voicePrompts.ts";
+import {
+  cardReadContent,
+  followLine,
+  lineEmptyText,
+  resultReadContent,
+  resumeMessage,
+  spokenCard,
+  startedSaying,
+} from "./voicePrompts.ts";
 import { DATABASE_QUESTION, voiceBrief, voiceCard } from "./voiceTestCards.ts";
 
 describe("followLine", () => {
@@ -71,6 +79,40 @@ describe("spokenCard", () => {
     );
     assert.isAtMost(long.length, 1_400);
     assert.isTrue(long.endsWith("The checks passed."));
+  });
+});
+
+describe("making sure Claude's result is said", () => {
+  it("counts the voice as saying the result once its words overlap the result's, beyond filler", () => {
+    assert.isTrue(startedSaying("Merging the fix.", " Merging"));
+    assert.isTrue(startedSaying("Snoozing until Monday at 9 a.m.", " Okay, snoozing"));
+    assert.isFalse(startedSaying("Skipping this one for now.", " Next card coming up."));
+    assert.isFalse(startedSaying("Sending that.", " And the"));
+  });
+
+  it("asks for the result word for word, unchanged", () => {
+    assert.isTrue(
+      resultReadContent("Merging the fix.").endsWith(
+        "word for word, exactly as written, adding and dropping nothing: Merging the fix.",
+      ),
+    );
+  });
+
+  it("reads a result the voice never said at the start of the next card, not after it", () => {
+    assert.isTrue(
+      cardReadContent(
+        "Fix the login redirect loop.",
+        "new",
+        "Settling this thread as is.",
+      ).endsWith(
+        "adding and dropping nothing: Settling this thread as is. Fix the login redirect loop.",
+      ),
+    );
+    assert.isTrue(
+      cardReadContent("Fix the login redirect loop.", "new").endsWith(
+        "adding and dropping nothing: Fix the login redirect loop.",
+      ),
+    );
   });
 });
 

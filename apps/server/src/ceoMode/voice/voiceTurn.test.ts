@@ -24,6 +24,7 @@ function reply(
 ): ClaudeReply {
   const text = options.text ?? "";
   return {
+    route: "http",
     stopReason: options.stopReason ?? (calls.length > 0 ? "tool_use" : "end_turn"),
     content: [
       ...(text === "" ? [] : [{ type: "text", text }]),

@@ -577,6 +577,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           checkSettlementReply: () => Effect.die("unused"),
           suggestNextPrompt: () => Effect.die("unused"),
           summarizeNextStepProfile: () => Effect.die("unused"),
+          ceoVoiceTurn: () => Effect.die("unused"),
           generateThreadTitle: (input) =>
             Effect.sync(() => {
               calls.push(input.modelSelection);
@@ -693,6 +694,7 @@ it.effect(
           checkSettlementReply: () => Effect.die("unused"),
           suggestNextPrompt: () => Effect.die("unused"),
           summarizeNextStepProfile: () => Effect.die("unused"),
+          ceoVoiceTurn: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generateReviewGuide: (input) =>
             Effect.sync(() => {

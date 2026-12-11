@@ -13,6 +13,7 @@ import {
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
   buildNextStepProfilePrompt,
+  buildCeoVoiceTurnPrompt,
   buildNextStepsPrompt,
   buildReviewGuidePrompt,
   buildSettlementReplyPrompt,
@@ -273,6 +274,17 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     });
   });
 
+  const ceoVoiceTurn: ProviderTextGeneration["ceoVoiceTurn"] = Effect.fn(`${name}.ceoVoiceTurn`)(
+    function* (input) {
+      return yield* run({
+        operation: "ceoVoiceTurn",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildCeoVoiceTurnPrompt(input),
+      });
+    },
+  );
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -285,6 +297,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     checkSettlementReply,
     suggestNextPrompt,
     summarizeNextStepProfile,
+    ceoVoiceTurn,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
 }

@@ -22,7 +22,11 @@ export interface VoiceTurnResult {
   /** What the voice says: the readback, an answer, or why nothing changed. */
   readonly say: string;
   readonly acted: { readonly act: VoiceAct; readonly result: CeoActResult } | null;
-  readonly calls: ReadonlyArray<{ readonly ms: number; readonly stopReason: string | null }>;
+  readonly calls: ReadonlyArray<{
+    readonly ms: number;
+    readonly stopReason: string | null;
+    readonly route: ClaudeReply["route"];
+  }>;
   /** Why the turn failed, for logs; null when it worked. */
   readonly failure: string | null;
 }
@@ -39,7 +43,7 @@ export const runVoiceTurn = Effect.fn("CeoVoice.turn")(function* (
   input: { readonly card: CeoCard; readonly userContent: string; readonly nowMs: number },
 ) {
   const messages: Array<ClaudeMessage> = [{ role: "user", content: input.userContent }];
-  const calls: Array<{ ms: number; stopReason: string | null }> = [];
+  const calls: Array<{ ms: number; stopReason: string | null; route: ClaudeReply["route"] }> = [];
   const failed = (failure: string): VoiceTurnResult => ({
     say: SOMETHING_WENT_WRONG,
     acted: null,
@@ -49,8 +53,8 @@ export const runVoiceTurn = Effect.fn("CeoVoice.turn")(function* (
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     const reply = yield* deps.ask(messages).pipe(Effect.result);
     if (reply._tag === "Failure") return failed(reply.failure.detail);
-    const { stopReason, toolCalls, text, ms } = reply.success;
-    calls.push({ ms, stopReason });
+    const { stopReason, toolCalls, text, ms, route } = reply.success;
+    calls.push({ ms, stopReason, route });
     if (stopReason === "max_tokens" || stopReason === "refusal") {
       return failed(`the reply stopped early (${stopReason})`);
     }

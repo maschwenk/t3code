@@ -8,7 +8,10 @@ import {
   nextSpeechState,
   OUTPUT_IDLE,
   outputBargeIn,
+  outputDropping,
+  outputHold,
   outputPlayback,
+  outputRelease,
   outputTalkingUntil,
   type OutputState,
   parseLiveEvent,
@@ -139,7 +142,7 @@ describe("assistant audio relay", () => {
   });
 
   it("drops the rest of an answer the user talked over, until the endpoint goes quiet", () => {
-    const interrupted = outputBargeIn(5_000);
+    const interrupted = outputBargeIn(OUTPUT_IDLE, 5_000);
     assert.deepStrictEqual(
       relay(interrupted, [
         [5_100, SPEECH],
@@ -153,7 +156,7 @@ describe("assistant audio relay", () => {
   });
 
   it("keeps dropping the interrupted answer through its pauses while the user is still talking", () => {
-    let state = outputBargeIn(5_000);
+    let state = outputBargeIn(OUTPUT_IDLE, 5_000);
     const relayed: Array<boolean> = [];
     for (const [nowMs, chunk] of [
       [5_100, SILENCE],
@@ -166,6 +169,44 @@ describe("assistant audio relay", () => {
     assert.deepStrictEqual(relayed, [false, false]);
     // Once the user stops, the next answer plays.
     assert.isTrue(nextOutputState(state, SILENCE, 5_300, false).relay);
+  });
+
+  it("holds back the voice's own words while Claude works, then relays Claude's result from its next pause", () => {
+    // "Merged." said before Claude's result: in the undo window, that is a guess.
+    const held = outputHold(OUTPUT_IDLE, 2_000);
+    const waiting = relay(held, [
+      [2_400, SPEECH],
+      [2_500, SPEECH],
+      [2_600, SILENCE],
+    ]);
+    assert.deepStrictEqual(waiting.relayed, [false, false, false]);
+    assert.isTrue(outputDropping(waiting.state));
+    // The result arrives while the voice is still guessing: the rest of that guess is dropped too.
+    const released = outputRelease(waiting.state, 3_000);
+    assert.deepStrictEqual(
+      relay(released, [
+        [3_000, SPEECH],
+        [3_100, SILENCE],
+        [3_200, SPEECH],
+      ]).relayed,
+      [false, false, true],
+    );
+    // A barge-in while held keeps the hold.
+    assert.strictEqual(outputBargeIn(held, 2_200).heldSince, 2_000);
+  });
+
+  it("changes nothing on a result with no hold, and lets go of a hold Claude never answers", () => {
+    const talking = relay(OUTPUT_IDLE, [[1_000, SPEECH]]).state;
+    assert.strictEqual(outputRelease(talking, 1_050), talking);
+    const stuck = outputHold(OUTPUT_IDLE, 1_000);
+    assert.deepStrictEqual(relay(stuck, [[20_000, SPEECH]]).relayed, [false]);
+    assert.deepStrictEqual(
+      relay(stuck, [
+        [26_000, SILENCE],
+        [26_100, SPEECH],
+      ]).relayed,
+      [false, true],
+    );
   });
 
   it("counts the voice as talking while the client says it is still playing", () => {

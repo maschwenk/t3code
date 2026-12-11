@@ -48,8 +48,10 @@ import {
   EMPTY_TALLY,
   followLine,
   lineEmptyText,
+  resultReadContent,
   resumeMessage,
   spokenCard,
+  startedSaying,
   type VoiceActionTally,
 } from "./voicePrompts.ts";
 import {
@@ -62,7 +64,10 @@ import {
   nextSpeechState,
   OUTPUT_IDLE,
   outputBargeIn,
+  outputDropping,
+  outputHold,
   outputPlayback,
+  outputRelease,
   outputTalkingUntil,
   pcmDurationMs,
   pcmLevel,
@@ -77,10 +82,18 @@ const TICK = "200 millis";
 const PRE_ROLL_MS = 800;
 /** Mic audio kept while reconnecting after the user started talking. */
 const MAX_BUFFERED_MS = 10_000;
-/** After an append, how long to wait for the voice to start talking before reading a card. */
-const SPEECH_START_HOLD_MS = 1_500;
+/**
+ * After an append, how long to wait for the voice to start talking before reading a card. It took
+ * up to 1.8 s to start a word-for-word read in testing.
+ */
+const SPEECH_START_HOLD_MS = 2_500;
 /** Quiet after playback ends before a card is read. */
 const QUIET_GAP_MS = 400;
+/**
+ * No card is read this soon after the user stops talking: the voice hands a request on up to
+ * about 2 s after the last word, and a card read in between talked over the answer.
+ */
+const REPLY_WINDOW_MS = 2_000;
 const USAGE_EVERY_MS = 10_000;
 const SETTINGS_EVERY_MS = 5_000;
 const TRANSCRIPT_TURNS = 12;
@@ -97,6 +110,15 @@ const ACK_DELAY_MS = 800;
  */
 const TRANSCRIPT_SETTLE_MS = 300;
 const TRANSCRIPT_SETTLE_MAX_MS = 800;
+/**
+ * D17: the voice's own words between a hand-off and Claude's result never reach the user (it
+ * said "Merged." inside the undo window), and the result is read word for word when the voice has
+ * not started saying it `RESULT_READ_WAIT_MS` after it went in. False relays the voice as it talks.
+ */
+const HOLD_VOICE_UNTIL_RESULT = true;
+const RESULT_READ_WAIT_MS = 1_000;
+/** While the voice talks without saying the result, how long to wait before reading it anyway. */
+const RESULT_READ_MAX_WAIT_MS = 3_000;
 
 type Phase = "connecting" | "live" | "asleep" | "capped" | "ended";
 
@@ -279,6 +301,14 @@ const make = Effect.gen(function* () {
     let keepEverything = false;
     let output = OUTPUT_IDLE;
     let holdUntil = 0;
+    /** Claude's result, until the voice is heard saying it or it is read word for word. */
+    let resultRead: {
+      readonly text: string;
+      readonly since: number;
+      readonly heard: string;
+    } | null = null;
+    /** A result sent word for word and not heard yet; it goes first in the next card read. */
+    let unsaid: { readonly text: string; readonly heard: string } | null = null;
     let lastActivity = startedAt;
     let lastUserTranscriptAt = 0;
     let lastUsageEmit = 0;
@@ -344,6 +374,10 @@ const make = Effect.gen(function* () {
         return Effect.void;
       }
       holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
+      if (HOLD_VOICE_UNTIL_RESULT) {
+        output = outputRelease(output, nowMs);
+        resultRead = { text: content, since: nowMs, heard: "" };
+      }
       return sendLive({
         type: "session.commentary.append",
         event_id: nextId("commentary"),
@@ -353,12 +387,15 @@ const make = Effect.gen(function* () {
     };
 
     const bargeIn = (nowMs: number) => {
-      output = outputBargeIn(nowMs);
+      output = outputBargeIn(output, nowMs);
+      resultRead = null;
+      unsaid = null;
       return emit({ type: "audio.drop" });
     };
 
     const quiet = (nowMs: number) =>
       turnsInFlight === 0 &&
+      resultRead === null &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -480,6 +517,9 @@ const make = Effect.gen(function* () {
       speech = QUIET;
       buffered = [];
       keepEverything = false;
+      output = OUTPUT_IDLE;
+      resultRead = null;
+      unsaid = null;
       yield* emitState;
       // Before the link is dropped: its seconds count only once the close records them.
       yield* emitUsage(nowMs);
@@ -572,6 +612,7 @@ const make = Effect.gen(function* () {
             yield* Effect.logInfo("CEO mode voice turn", {
               via,
               claudeMs: result.calls.map((call) => call.ms),
+              route: result.calls.map((call) => call.route),
               acted: acted?.act.action.kind ?? null,
               outcome: acted?.result.outcome ?? null,
               failure: result.failure,
@@ -597,15 +638,19 @@ const make = Effect.gen(function* () {
           type: "session.thinking.append",
           event_id: nextId("card"),
           delegation_id: null,
-          content: cardReadContent(spoken, kind),
+          content: cardReadContent(spoken, kind, unsaid?.text ?? null),
         });
+        unsaid = null;
         yield* emit({ type: "card", threadId: card.threadId, briefKey: card.briefKey });
         yield* messagesFor(card).pipe(Effect.forkIn(scope));
         return;
       }
       if (lineEmptyPending) {
         lineEmptyPending = false;
-        yield* say(lineEmptyText(tally, line?.working ?? 0), null, nowMs);
+        const empty = lineEmptyText(tally, line?.working ?? 0);
+        const before = unsaid?.text;
+        unsaid = null;
+        yield* say(before === undefined ? empty : `${before} ${empty}`, null, nowMs);
       }
     });
 
@@ -655,6 +700,11 @@ const make = Effect.gen(function* () {
           speech = step.state;
           if (speech.speaking) lastActivity = nowMs;
           if (muted || phase === "capped" || phase === "ended") return;
+          if (HOLD_VOICE_UNTIL_RESULT && step.started) {
+            resultRead = null;
+            unsaid = null;
+          }
+          if (step.ended) holdUntil = Math.max(holdUntil, nowMs + REPLY_WINDOW_MS);
           if (phase === "live" && link !== null) {
             if (step.started && outputTalkingUntil(output) > nowMs) yield* bargeIn(nowMs);
             yield* sendLive({ type: "session.input_audio.append", audio: event.pcm });
@@ -724,11 +774,25 @@ const make = Effect.gen(function* () {
           return;
         }
         case "session.output_transcript.delta": {
+          if (HOLD_VOICE_UNTIL_RESULT && outputDropping(output)) return;
+          if (resultRead !== null) {
+            const heard = resultRead.heard + event.delta;
+            resultRead = startedSaying(resultRead.text, heard) ? null : { ...resultRead, heard };
+          }
+          if (unsaid !== null) {
+            const heard = unsaid.heard + event.delta;
+            unsaid = startedSaying(unsaid.text, heard) ? null : { ...unsaid, heard };
+          }
           yield* addTranscript("assistant", "voice", event.delta);
           return;
         }
         case "session.delegation.created": {
           lastActivity = nowMs;
+          if (HOLD_VOICE_UNTIL_RESULT) {
+            output = outputHold(output, nowMs);
+            resultRead = null;
+            unsaid = null;
+          }
           // An empty append with the delegation's id cancels the automatic "Okay, doing that".
           yield* sendLive({
             type: "session.thinking.append",
@@ -754,6 +818,24 @@ const make = Effect.gen(function* () {
         default:
           return;
       }
+    });
+
+    /** Sends Claude's result the way cards go in: quiet context asking for a word-for-word read. */
+    const readResult = Effect.fn("CeoVoice.readResult")(function* (nowMs: number) {
+      if (resultRead === null) return;
+      const { text, since } = resultRead;
+      resultRead = null;
+      unsaid = { text, heard: "" };
+      holdUntil = Math.max(holdUntil, nowMs + SPEECH_START_HOLD_MS);
+      yield* Effect.logInfo("CEO mode voice read the result word for word", {
+        waitedMs: nowMs - since,
+      });
+      yield* sendLive({
+        type: "session.thinking.append",
+        event_id: nextId("result"),
+        delegation_id: null,
+        content: resultReadContent(text),
+      });
     });
 
     const onTick = Effect.fn("CeoVoice.onTick")(function* (nowMs: number) {
@@ -782,6 +864,13 @@ const make = Effect.gen(function* () {
         nowMs - Math.max(lastActivity, outputTalkingUntil(output)) >= IDLE_HANG_UP_MS
       ) {
         return yield* hangUp(nowMs, "asleep");
+      }
+      if (resultRead !== null && phase === "live") {
+        const waited = nowMs - resultRead.since;
+        const talking = outputTalkingUntil(output) > nowMs;
+        if (waited >= RESULT_READ_WAIT_MS && (!talking || waited >= RESULT_READ_MAX_WAIT_MS)) {
+          yield* readResult(nowMs);
+        }
       }
       yield* present(nowMs);
       if (phase === "live" && nowMs - lastUsageEmit >= USAGE_EVERY_MS) yield* emitUsage(nowMs);
@@ -947,7 +1036,7 @@ const make = Effect.gen(function* () {
         if (!settings.ceoModeEnabled) return yield* new CeoModeError({ reason: "disabled" });
         const url = liveSessionsUrl(settings.ceoVoice.endpointUrl);
         const apiKey = yield* readKey(settings.ceoVoice.apiKey);
-        if (url === null || apiKey === "" || !(yield* claude.configured)) {
+        if (url === null || apiKey === "") {
           return yield* new CeoVoiceError({ reason: "not_configured" });
         }
         const day = yield* today;

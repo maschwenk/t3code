@@ -84,6 +84,8 @@ const MAX_PAUSE_MS = 1_000;
 const DROP_MAX_MS = 3_000;
 /** How long a client's "still playing" counts without another report. */
 const CLIENT_PLAYING_MS = 15_000;
+/** The longest the voice is held back while Claude works; Claude itself times out at 20 s. */
+const HOLD_MAX_MS = 25_000;
 
 export interface OutputState {
   /** When the client's queue of relayed assistant audio runs out, by the server's count. */
@@ -97,6 +99,8 @@ export interface OutputState {
    * plays the pauses relayed after speech, and counting those would relay more pauses.
    */
   readonly clientPlayingUntil: number;
+  /** Set from a hand-off until Claude's result: the voice's own words meanwhile are dropped. */
+  readonly heldSince: number | null;
 }
 
 export const OUTPUT_IDLE: OutputState = {
@@ -104,6 +108,7 @@ export const OUTPUT_IDLE: OutputState = {
   speechEnd: 0,
   droppingSince: null,
   clientPlayingUntil: 0,
+  heldSince: null,
 };
 
 /** Until when the voice is talking, by the server's count or the client's own report. */
@@ -122,6 +127,10 @@ export function nextOutputState(
   nowMs: number,
   userSpeaking = false,
 ): { readonly state: OutputState; readonly relay: boolean } {
+  if (state.heldSince !== null) {
+    if (nowMs - state.heldSince < HOLD_MAX_MS) return { state, relay: false };
+    return nextOutputState(outputRelease(state, nowMs), chunk, nowMs, userSpeaking);
+  }
   const speech = chunk.level >= OUTPUT_SILENCE_LEVEL;
   if (
     state.droppingSince !== null &&
@@ -147,12 +156,25 @@ export function nextOutputState(
 }
 
 /** The user talked over the voice: the client drops its queue, and the rest of the answer is dropped here. */
-export const outputBargeIn = (nowMs: number): OutputState => ({
+export const outputBargeIn = (state: OutputState, nowMs: number): OutputState => ({
   playbackEnd: nowMs,
   speechEnd: nowMs,
   droppingSince: nowMs,
   clientPlayingUntil: nowMs,
+  heldSince: state.heldSince,
 });
+
+/** A request went to Claude: the voice's own words are held back until its result. */
+export const outputHold = (state: OutputState, nowMs: number): OutputState =>
+  state.heldSince === null ? { ...state, heldSince: nowMs } : state;
+
+/** Claude's result went to the voice: the rest of any guess it is saying is dropped until it pauses. */
+export const outputRelease = (state: OutputState, nowMs: number): OutputState =>
+  state.heldSince === null ? state : { ...state, heldSince: null, droppingSince: nowMs };
+
+/** Whether the voice's words are being dropped, so their transcript is not shown either. */
+export const outputDropping = (state: OutputState) =>
+  state.heldSince !== null || state.droppingSince !== null;
 
 /** A client's report of its own playback, which lags the server's count on a slow device. */
 export function outputPlayback(state: OutputState, playing: boolean, nowMs: number): OutputState {
