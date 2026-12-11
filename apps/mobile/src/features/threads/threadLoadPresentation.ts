@@ -4,24 +4,19 @@ import type {
   ThreadLoadReason,
   ThreadLoadUsage,
 } from "@t3tools/contracts";
+import {
+  formatThreadLoadCores as formatCores,
+  formatThreadLoadMemory,
+} from "@t3tools/client-runtime/thread-load-format";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
-const MB = 1024 ** 2;
-const GB = 1024 ** 3;
+export { formatThreadLoadMemory };
 
 export function formatThreadLoadCores(cores: number, resolve: MessageResolver = m): string {
-  return resolve(msg({ context: "CPU cores in use" })`${{ cores: cores.toFixed(1) }} cores`);
-}
-
-export function formatThreadLoadMemory(bytes: number): string {
-  const mb = Math.round(bytes / MB);
-  if (mb < 1024) return `${mb} MB`;
-  const gb = bytes / GB;
-  // Picked after rounding, so 9.96 GB reads "10 GB" rather than "10.0 GB".
-  return gb < 9.95 ? `${gb.toFixed(1)} GB` : `${Math.round(gb)} GB`;
+  return resolve(msg({ context: "CPU cores in use" })`${{ cores: formatCores(cores) }} cores`);
 }
 
 function dollars(usd: number): string {
