@@ -427,6 +427,8 @@ const isZero = (usage: ThreadLoadUsage) =>
 export function threadLoadEntries(
   families: ReadonlyArray<FamilyLoad>,
   liveThreadIds: ReadonlySet<ThreadId>,
+  /** This server. Its own children, such as a thread's terminal or agent CLI, are never left running. */
+  serverPid: number,
 ): ReadonlyArray<ThreadLoadEntry> {
   return families.map((family) => ({
     threadId: family.threadId,
@@ -434,7 +436,9 @@ export function threadLoadEntries(
     own: roundUsage(family.own),
     tokens: family.tokens,
     leftRunning:
-      family.processes.length > 0 && !family.memberIds.some((id) => liveThreadIds.has(id)),
+      family.processes.length > 0 &&
+      !family.memberIds.some((id) => liveThreadIds.has(id)) &&
+      !family.processes.some((process) => process.ppid === serverPid),
     reasons: family.reasons,
     children: family.children
       .map((child) => ({ threadId: child.threadId, ...roundUsage(child) }))
@@ -449,7 +453,10 @@ export function threadLoadEntries(
           cpuCores: rounded.cpuCores,
           memoryBytes: rounded.memoryBytes,
           leftRunning:
-            process.ppid <= 1 || (!process.parentSampled && !liveThreadIds.has(process.threadId)),
+            process.ppid <= 1 ||
+            (!process.parentSampled &&
+              process.ppid !== serverPid &&
+              !liveThreadIds.has(process.threadId)),
         };
       })
       .filter((process) => process.cpuCores > 0 || process.memoryBytes > 0)
@@ -523,7 +530,7 @@ const make = Effect.gen(function* () {
       sampledAt: usage.sampledAtUnixMs,
       intervalMs: SAMPLE_INTERVAL_MS,
       floors: THREAD_LOAD_FLOORS,
-      threads: threadLoadEntries(measured.families, liveThreadIds),
+      threads: threadLoadEntries(measured.families, liveThreadIds, globalThis.process.pid),
     };
     yield* Ref.set(latest, { load, at: yield* Clock.currentTimeMillis });
     return { load, baseline: measured.state.previous === null };

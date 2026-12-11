@@ -90,7 +90,7 @@ const sample = (
   });
   return {
     state: measured.state,
-    entries: threadLoadEntries(measured.families, input.live ?? new Set()),
+    entries: threadLoadEntries(measured.families, input.live ?? new Set(), SERVER_PID),
   };
 };
 
@@ -328,7 +328,8 @@ describe("measureThreadLoad", () => {
           threadId: children[ordinal - 1]!,
           cpuCores: 0,
           memoryBytes: (1000 + ordinal * 100) * MiB,
-          leftRunning: true,
+          // Started by this server, so still attached.
+          leftRunning: false,
         })),
       },
     ]);
@@ -385,6 +386,24 @@ describe("measureThreadLoad", () => {
         ["p301", false],
       ],
     });
+  });
+
+  it("never marks a process this server started, such as a thread's terminal, as left running", () => {
+    const thread = id("terminal-only");
+    const { entries } = sample(initialThreadLoadState, {
+      lineages: new Map([[thread, listed(thread)]]),
+      usage: usage(100_000, [
+        proc({ pid: 400, ppid: SERVER_PID, threadId: thread, footprintBytes: 5 * GiB }),
+        proc({ pid: 401, ppid: 400, footprintBytes: GiB }),
+      ]),
+    });
+    assert.deepEqual(
+      entries.map((entry) => [
+        entry.leftRunning,
+        entry.topProcesses.map((process) => process.leftRunning),
+      ]),
+      [[false, [false, false]]],
+    );
   });
 });
 
