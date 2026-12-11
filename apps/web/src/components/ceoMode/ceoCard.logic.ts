@@ -65,9 +65,9 @@ export function ceoShownCard(
 }
 
 /**
- * What a card can take, by the server's rules (the phone's cards use the same): an approval is
- * answered only in its thread, a question settles only once the next message answers it, and a
- * typed reply goes out as that message or as the question's own typed answer.
+ * What a card can take, by the server's rules (the phone's cards use the same): a question not
+ * read yet or an approval is answered only in its thread, a question settles only once the next
+ * message answers it, and a typed reply goes out as that message or as the question's own answer.
  */
 export interface CeoCardAllows {
   readonly settle: boolean;
@@ -75,10 +75,13 @@ export interface CeoCardAllows {
   readonly reply: boolean;
 }
 
+const NOTHING_ALLOWED: CeoCardAllows = { settle: false, snooze: false, reply: false };
+
 export function ceoCardAllows(card: CeoCard): CeoCardAllows {
+  if (card.questionUnread) return NOTHING_ALLOWED;
   const question = card.question;
   if (question === null) return { settle: true, snooze: true, reply: true };
-  if (question.kind === "approval") return { settle: false, snooze: false, reply: false };
+  if (question.kind === "approval") return NOTHING_ALLOWED;
   return {
     settle: question.answeredBy === "message",
     snooze: true,
@@ -106,7 +109,7 @@ const sendsMessage = (option: CeoBriefOption) => (option.messageToThread?.trim()
  */
 export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
   const question = card.question;
-  if (question?.kind === "approval") return [];
+  if (card.questionUnread || question?.kind === "approval") return [];
   if (question?.answeredBy === "card" && question.questionId !== null) {
     const choices = question.choices;
     if (choices.length > 0) {

@@ -1,13 +1,14 @@
-import type {
-  CeoActResult,
-  CeoCard,
-  CeoCardAction,
-  CeoLine,
-  CeoPendingAction,
-  CeoUndoResult,
-  KeybindingCommand,
-  ResolvedKeybindingsConfig,
-  ThreadId,
+import {
+  type CeoActResult,
+  type CeoCard,
+  type CeoCardAction,
+  type CeoLine,
+  type CeoPendingAction,
+  type CeoUndoResult,
+  CEO_QUESTION_UNREAD_REASON,
+  type KeybindingCommand,
+  type ResolvedKeybindingsConfig,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -525,7 +526,10 @@ function CeoCardPanel({
           {question.text}
         </blockquote>
       ) : null}
-      {question?.answeredBy === "thread" ? (
+      {card.questionUnread ? (
+        // The server's refusal, word for word, so the hint and a refused action never disagree.
+        <p className="text-xs text-muted-foreground">{CEO_QUESTION_UNREAD_REASON}</p>
+      ) : question?.answeredBy === "thread" ? (
         <p className="text-xs text-muted-foreground">
           {question.kind === "approval" ? (
             <T>Approve or decline it in the thread.</T>
