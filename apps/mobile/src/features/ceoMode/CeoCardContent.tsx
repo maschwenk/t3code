@@ -1,5 +1,11 @@
-import { type CeoCard, type CeoLineReason, CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
+import {
+  type CeoCard,
+  type CeoLineReason,
+  type CeoLooseEnd,
+  CEO_QUESTION_UNREAD_REASON,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -12,6 +18,8 @@ import {
   ceoBriefNotice,
   ceoCardChoices,
   ceoCardText,
+  ceoLooseEnds,
+  ceoLooseEndUnowned,
   type CeoBriefNotice,
   type CeoCardChoice,
 } from "./ceoCardLogic";
@@ -23,7 +31,10 @@ const REASON_ICONS: Record<CeoLineReason, AppSymbolName> = {
   settled_too_early: "exclamationmark.circle",
 };
 
-/** What one card says: why it is in the line, what happened, what it needs, and the answers. */
+/**
+ * What one card says: why it is in the line, what happened, what it needs, what is left loose,
+ * and the answers with what each one sends.
+ */
 export function CeoCardContent(props: {
   readonly card: CeoCard;
   readonly onChoice: (choice: CeoCardChoice) => void;
@@ -33,6 +44,7 @@ export function CeoCardContent(props: {
   const { card } = props;
   const text = ceoCardText(card);
   const choices = ceoCardChoices(card);
+  const looseEnds = ceoLooseEnds(card);
   const notice = ceoBriefNotice(card);
   const reason =
     card.reason === "waiting"
@@ -88,6 +100,7 @@ export function CeoCardContent(props: {
           </AppText>
         </View>
       )}
+      {looseEnds.length === 0 ? null : <LooseEnds ends={looseEnds} />}
       {notice === null ? null : <BriefNotice notice={notice} />}
       {card.questionUnread ? (
         <AppText textRole="footnote" className="text-foreground-muted">
@@ -104,7 +117,7 @@ export function CeoCardContent(props: {
       {choices.length > 0 ? (
         <View className="mt-1 gap-2">
           {choices.map((choice) => (
-            <ChoiceButton
+            <Choice
               key={`${choice.action.kind}:${choice.action.index}`}
               choice={choice}
               onPress={() => props.onChoice(choice)}
@@ -157,7 +170,131 @@ function DecorativeIcon(props: {
   );
 }
 
-function ChoiceButton(props: { readonly choice: CeoCardChoice; readonly onPress: () => void }) {
+/**
+ * The loose ends, the ones nobody owns and the ones left running first, each saying who owns it
+ * and, when it is left running, that it costs money.
+ */
+function LooseEnds(props: { readonly ends: ReadonlyArray<CeoLooseEnd> }) {
+  const gt = useGT();
+  return (
+    <View className="gap-1.5">
+      <AppText textRole="label" className="font-t3-semibold text-foreground-muted">
+        {gt({ context: "label before what a thread left unfinished" })`Loose ends`}
+      </AppText>
+      {props.ends.map((end) => {
+        const unowned = ceoLooseEndUnowned(end);
+        const owner = unowned ? gt`No owner` : gt`Owned by ${{ owner: end.coveredBy ?? "" }}`;
+        const running = end.kind === "resource" ? gt`Left running, costs money` : null;
+        return (
+          <View key={`${end.kind}\n${end.what}`} className="gap-0.5">
+            <AppText textRole="body">{end.what}</AppText>
+            <AppText
+              textRole="caption"
+              className={
+                unowned || running !== null ? "text-warning-foreground" : "text-foreground-muted"
+              }
+            >
+              {running === null ? owner : `${owner} · ${running}`}
+            </AppText>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+/**
+ * An answer button. Under it, what it does outside the thread in the user's name, always shown,
+ * then what it sends to the thread's agent, one line until that line is tapped. One tap on the
+ * button still picks it.
+ */
+function Choice(props: { readonly choice: CeoCardChoice; readonly onPress: () => void }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const { choice } = props;
+  const outside =
+    choice.outsideEffect === null
+      ? null
+      : gt({
+          context: "what an answer does beyond the thread, in the user's name",
+        })`Outside this thread: ${{
+          effect: choice.outsideEffect,
+        }}`;
+  if (choice.message === null && outside === null) {
+    return <ChoiceButton choice={choice} hint={null} onPress={props.onPress} />;
+  }
+  const sends =
+    choice.message === null
+      ? null
+      : gt({ context: "what an answer button sends to the thread's agent" })`Sends: ${{
+          message: choice.message,
+        }}`;
+  return (
+    <View className="gap-1">
+      <ChoiceButton choice={choice} hint={outside} onPress={props.onPress} />
+      {outside === null ? null : (
+        <View className="flex-row items-start gap-1.5 px-2 pt-1">
+          <DecorativeIcon
+            name="exclamationmark.triangle"
+            size={13}
+            tintColorClassName="accent-warning-foreground"
+          />
+          <AppText textRole="footnote" className="min-w-0 flex-1 text-warning-foreground">
+            {outside}
+          </AppText>
+        </View>
+      )}
+      {sends === null ? null : (
+        <ChoiceMessage
+          sends={sends}
+          expanded={expanded}
+          onToggle={() => setExpanded((open) => !open)}
+        />
+      )}
+    </View>
+  );
+}
+
+function ChoiceMessage(props: {
+  readonly sends: string;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  const gt = useGT();
+  const { sends, expanded } = props;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={sends}
+      accessibilityHint={expanded ? gt`Shows it on one line` : gt`Shows all of it`}
+      accessibilityState={{ expanded }}
+      onPress={props.onToggle}
+      // Below only: the answer button sits just above.
+      hitSlop={{ bottom: 8 }}
+      className="flex-row items-start gap-1.5 px-2 py-2 active:opacity-70"
+    >
+      <AppText
+        textRole="footnote"
+        className="min-w-0 flex-1 text-foreground-muted"
+        numberOfLines={expanded ? 0 : 1}
+      >
+        {sends}
+      </AppText>
+      <DecorativeIcon
+        name={expanded ? "chevron.up" : "chevron.down"}
+        size={11}
+        tintColorClassName="accent-icon-muted"
+      />
+    </Pressable>
+  );
+}
+
+function ChoiceButton(props: {
+  readonly choice: CeoCardChoice;
+  /** Read after the label: what the answer does outside the thread. */
+  readonly hint: string | null;
+  readonly onPress: () => void;
+}) {
   const gt = useGT();
   const { choice } = props;
   return (
@@ -170,6 +307,7 @@ function ChoiceButton(props: { readonly choice: CeoCardChoice; readonly onPress:
             }}, recommended`
           : choice.label
       }
+      accessibilityHint={props.hint ?? undefined}
       onPress={props.onPress}
       className={cn(
         "min-h-12 flex-row items-center gap-2 rounded-2xl px-4 py-3 active:opacity-70",

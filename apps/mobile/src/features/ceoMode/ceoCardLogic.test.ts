@@ -4,6 +4,7 @@ import {
   type CeoBriefOption,
   type CeoCard,
   type CeoLine,
+  type CeoLooseEnd,
   type CeoPendingAction,
   type CeoPendingQuestion,
   ProjectId,
@@ -20,6 +21,7 @@ import {
   ceoCardChoices,
   ceoCardKey,
   ceoCardText,
+  ceoLooseEnds,
   type CeoSession,
   type CeoSessionEvent,
   ceoSessionReducer,
@@ -451,10 +453,14 @@ describe("what a card shows", () => {
   it("answers a waiting question's fixed choices directly instead of the brief's options", () => {
     const waiting = card("w", { reason: "waiting", question: question(["Postgres", "SQLite"]) });
 
-    expect(ceoCardChoices(waiting)).toEqual([
-      { label: "Postgres", action: { kind: "choice", index: 0 }, recommended: false },
-      { label: "SQLite", action: { kind: "choice", index: 1 }, recommended: false },
-    ]);
+    const answer = (label: string, index: number) => ({
+      label,
+      action: { kind: "choice", index },
+      recommended: false,
+      message: null,
+      outsideEffect: null,
+    });
+    expect(ceoCardChoices(waiting)).toEqual([answer("Postgres", 0), answer("SQLite", 1)]);
   });
 
   it("takes only skip and open until CEO mode can read what the thread asks", () => {
@@ -534,11 +540,34 @@ describe("what a card shows", () => {
     expect(labels(question([], { ...thread, kind: "approval" }))).toEqual([]);
   });
 
-  it("offers the brief's options with the writer's pick marked", () => {
-    expect(ceoCardChoices(card("a")).map((choice) => [choice.label, choice.recommended])).toEqual([
-      ["Roll out to everyone", true],
-      ["Hold at 10%", false],
-      ["Leave it settled", false],
+  it("offers the brief's options with the writer's pick marked and what each one sends", () => {
+    expect(
+      ceoCardChoices(card("a")).map((choice) => [choice.label, choice.recommended, choice.message]),
+    ).toEqual([
+      ["Roll out to everyone", true, "Roll the flag out to 100% and watch errors."],
+      ["Hold at 10%", false, "Keep the flag at 10% and check again tomorrow."],
+      ["Leave it settled", false, null],
+    ]);
+  });
+
+  it("lists the loose ends nobody owns or that are left running first", () => {
+    const end = (kind: CeoLooseEnd["kind"], what: string, coveredBy: string | null) =>
+      ({ kind, what, evidence: "", coveredBy }) satisfies CeoLooseEnd;
+    const looseEnds = [
+      end("pr", "The docs pull request waits for review.", "the weekly docs schedule"),
+      end("followup", "Tell the beta testers the fix shipped.", null),
+      end("resource", "A preview server is still up.", "the cleanup thread"),
+      end("resource", "A rented build machine is still running.", null),
+      end("flag", "The new editor flag is at 10%.", " "),
+    ];
+    const shown = card("e", { brief: { status: "ready", brief: brief("e", { looseEnds }) } });
+
+    expect(ceoLooseEnds(shown).map((loose) => loose.what)).toEqual([
+      "A rented build machine is still running.",
+      "Tell the beta testers the fix shipped.",
+      "The new editor flag is at 10%.",
+      "A preview server is still up.",
+      "The docs pull request waits for review.",
     ]);
   });
 

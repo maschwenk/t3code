@@ -3,6 +3,7 @@ import type {
   CeoCard,
   CeoCardAction,
   CeoLine,
+  CeoLooseEnd,
   CeoPendingAction,
 } from "@t3tools/contracts";
 
@@ -95,6 +96,13 @@ export interface CeoCardChoice {
   readonly label: string;
   readonly action: Extract<CeoCardAction, { readonly kind: "option" | "choice" }>;
   readonly recommended: boolean;
+  /** What picking it sends to the thread's agent; null when it sends nothing beyond the label. */
+  readonly message: string | null;
+  /**
+   * What picking it does outside the thread in the user's name, quoting any text it will post;
+   * null when it stays inside the thread.
+   */
+  readonly outsideEffect: string | null;
 }
 
 /**
@@ -152,13 +160,16 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
       label: choice.label,
       action: { kind: "choice", index },
       recommended: false,
+      message: null,
+      outsideEffect: null,
     }));
   }
   if (card.brief.status !== "ready") return [];
   const allows = ceoCardAllows(card);
   const { options, recommended } = card.brief.brief;
   return options.flatMap((option, index): ReadonlyArray<CeoCardChoice> => {
-    const sends = (option.messageToThread?.trim() ?? "") !== "";
+    const message = option.messageToThread?.trim() ?? "";
+    const sends = message !== "";
     const taken = sends
       ? allows.reply
       : option.after === "settle"
@@ -172,9 +183,30 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
         label: option.label,
         action: { kind: "option", index },
         recommended: index === recommended,
+        message: sends ? message : null,
+        outsideEffect: null,
       },
     ];
   });
+}
+
+/**
+ * The brief's loose ends, the ones nobody owns and the ones left running (rented machines,
+ * sandboxes, background jobs, which cost money) first, each group in the writer's order.
+ */
+export function ceoLooseEnds(card: CeoCard): ReadonlyArray<CeoLooseEnd> {
+  if (card.brief.status !== "ready") return [];
+  const weight = (end: CeoLooseEnd) =>
+    (ceoLooseEndUnowned(end) ? 2 : 0) + (end.kind === "resource" ? 1 : 0);
+  return card.brief.brief.looseEnds
+    .map((end, index) => ({ end, index }))
+    .sort((left, right) => weight(right.end) - weight(left.end) || left.index - right.index)
+    .map(({ end }) => end);
+}
+
+/** No schedule or other thread already owns it. */
+export function ceoLooseEndUnowned(end: CeoLooseEnd): boolean {
+  return (end.coveredBy?.trim() ?? "") === "";
 }
 
 export interface CeoCardText {
