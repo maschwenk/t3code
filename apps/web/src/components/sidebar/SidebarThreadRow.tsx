@@ -143,6 +143,7 @@ import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
 } from "./SidebarThreadHostPressure";
+import { SidebarThreadLoadBadge, useSidebarThreadLoad } from "./SidebarThreadLoad";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
   resolveSidebarRowLines,
@@ -1395,6 +1396,28 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const hostPressureIcon = (
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
+  const threadLoad = useSidebarThreadLoad(thread.environmentId, thread.id);
+  const loadClassName = sidebarRowItemFlexClassName(
+    { id: "load", form: null, key: "load" },
+    titleStretches,
+  );
+  const loadBadge =
+    threadLoad === null ? null : (
+      <SidebarThreadLoadBadge
+        environmentId={thread.environmentId}
+        entry={threadLoad}
+        className={loadClassName}
+      />
+    );
+  const compactLoadBadge =
+    threadLoad === null ? null : (
+      <SidebarThreadLoadBadge
+        environmentId={thread.environmentId}
+        entry={threadLoad}
+        compact
+        className={loadClassName}
+      />
+    );
 
   const environmentIcon = (
     <EnvironmentMachineIcon
@@ -1581,6 +1604,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
         return subagentsBadge;
+      case "load":
+        return loadBadge;
       case "pullRequest":
         return prBadge;
       case "issues":
@@ -1777,6 +1802,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {multiline ? titleLineItems : null}
             {pinIndicator}
             {hostPressureIcon}
+            {multiline || !shows("load") ? null : compactLoadBadge}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
             {isRegeneratingTitle ? (

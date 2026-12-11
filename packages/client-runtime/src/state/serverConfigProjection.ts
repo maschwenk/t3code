@@ -14,8 +14,8 @@ export interface ServerConfigProjection {
 }
 
 /**
- * Published themes, usage-limit sources and host pressure are current machine
- * state, so a cache could restore a set the machine no longer reports.
+ * Published themes, usage-limit sources, host pressure and thread load are current
+ * machine state, so a cache could restore a set the machine no longer reports.
  */
 export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
   if (
@@ -119,11 +119,16 @@ export function applyServerConfigProjection(
       const carriedSources = Option.isSome(current)
         ? current.value.config.usageLimitSources
         : undefined;
-      // A server without the event would never clear carried pressure.
-      const heldPressure = Option.isSome(current) ? current.value.config.hostPressure : undefined;
+      // A server without the event would never clear carried pressure or load.
+      const held = Option.getOrUndefined(current)?.config;
       const carriedPressure =
-        heldPressure !== undefined && event.config.environment.capabilities.hostPressure === true
-          ? heldPressure
+        held?.hostPressure !== undefined &&
+        event.config.environment.capabilities.hostPressure === true
+          ? held.hostPressure
+          : undefined;
+      const carriedLoad =
+        held?.threadLoad !== undefined && event.config.environment.capabilities.threadLoad === true
+          ? held.threadLoad
           : undefined;
       const config: ServerConfig = {
         ...event.config,
@@ -134,6 +139,7 @@ export function applyServerConfigProjection(
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
         ...(carriedPressure === undefined ? {} : { hostPressure: carriedPressure }),
+        ...(carriedLoad === undefined ? {} : { threadLoad: carriedLoad }),
       };
       return Option.some({
         // Every reconnect re-sends the whole config, usually unchanged apart from timestamps.
@@ -210,14 +216,20 @@ export function applyServerConfigProjection(
         });
       });
     case "threadLoadUpdated":
-      return Option.map(current, (projection) => ({
-        config: {
-          ...projection.config,
-          threadLoad: reuseUnchanged(projection.config.threadLoad, event.payload),
-        },
-        latestEvent: event,
-        source: "live",
-      }));
+      return Option.flatMap(current, (projection) => {
+        // As with calm pressure: the same projection, but Some so the session replays the clear.
+        const empty = event.payload.threads.length === 0;
+        if (empty && projection.config.threadLoad === undefined) return current;
+        const { threadLoad: previous, ...config } = projection.config;
+        return Option.some({
+          // Unchanged entries keep their identity, so only rows whose numbers moved re-render.
+          config: empty
+            ? config
+            : { ...config, threadLoad: reuseUnchanged(previous, event.payload) },
+          latestEvent: event,
+          source: "live",
+        });
+      });
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({
         config: {

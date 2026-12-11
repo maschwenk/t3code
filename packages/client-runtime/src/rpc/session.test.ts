@@ -5,6 +5,9 @@ import {
   type ServerConfig as ServerConfigType,
   ServerConfigStreamEvent,
   type ServerConfigStreamEvent as ServerConfigStreamEventType,
+  type ServerConfigStreamThreadLoadUpdatedEvent,
+  ThreadId,
+  type ThreadLoad,
   WS_METHODS,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
@@ -200,6 +203,44 @@ const SOURCE_EVENT: ServerConfigStreamEventType = {
   },
 };
 
+const LOAD_SERVER_CONFIG: ServerConfigType = {
+  ...SERVER_CONFIG,
+  environment: {
+    ...SERVER_CONFIG.environment,
+    capabilities: { ...SERVER_CONFIG.environment.capabilities, threadLoad: true },
+  },
+};
+const threadLoadEvent = (
+  threads: ThreadLoad["threads"],
+): ServerConfigStreamThreadLoadUpdatedEvent => ({
+  version: 1,
+  type: "threadLoadUpdated",
+  payload: {
+    sampledAt: 1_000,
+    intervalMs: 30_000,
+    floors: { cpuCores: 1, memoryBytes: 4_000_000_000, usdPerHour: 20 },
+    threads,
+  },
+});
+const usage = { cpuCores: 2.5, memoryBytes: 9_200_000_000, usdPerHour: 31 };
+const LOAD_EVENT = threadLoadEvent([
+  {
+    threadId: ThreadId.make("thread-1"),
+    ...usage,
+    own: usage,
+    tokens: { input: 1_000, cacheRead: 90_000, cacheWrite: 4_000, output: 2_000 },
+    leftRunning: false,
+    reasons: ["cpu", "memory", "spend"],
+    children: [],
+    topProcesses: [],
+  },
+]);
+const MARKER_EVENT: ServerConfigStreamEventType = {
+  version: 1,
+  type: "keybindingsUpdated",
+  payload: { keybindings: [], issues: [] },
+};
+
 const makeFactory = Effect.fn("TestRpcSessionFactory.make")(function* (
   options: RpcSession.RpcSessionOptions = {},
 ) {
@@ -274,6 +315,29 @@ const publishConfigEvents = Effect.fn("TestRpcSessionFactory.publishConfigEvents
       values: events.map((event) => encodeServerConfigStreamEvent(event)),
     }),
   );
+});
+
+/**
+ * What a subscriber that joins now receives, up to a marker the server sends after it joined.
+ * `observed` follows the shared stream, so the marker is consumed there too.
+ */
+const replayToLateSubscriber = Effect.fn("TestRpcSessionFactory.replayToLateSubscriber")(function* (
+  session: RpcSession.RpcSession,
+  socket: TestWebSocket,
+  input: RpcSession.RpcSessionOptions,
+  observed: Queue.Queue<ServerConfigStreamEventType>,
+) {
+  const started = yield* Deferred.make<void>();
+  const replay = yield* session.subscribeServerConfig(input).pipe(
+    Stream.tap(() => Deferred.succeed(started, undefined)),
+    Stream.takeUntil((item) => item.type === "keybindingsUpdated"),
+    Stream.runCollect,
+    Effect.forkChild,
+  );
+  yield* Deferred.await(started);
+  yield* publishConfigEvents(socket, [MARKER_EVENT]);
+  expect(yield* Queue.take(observed)).toEqual(MARKER_EVENT);
+  return Array.from(yield* Fiber.join(replay));
 });
 
 describe("RpcSessionFactory", () => {
@@ -599,23 +663,8 @@ describe("RpcSessionFactory", () => {
       for (const event of events) {
         yield* publishConfigEvents(socket, [event]);
         expect(yield* Queue.take(observed)).toEqual(event);
-        const started = yield* Deferred.make<void>();
-        const replay = yield* session.subscribeServerConfig(options).pipe(
-          Stream.tap(() => Deferred.succeed(started, undefined)),
-          Stream.takeUntil((item) => item.type === "keybindingsUpdated"),
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-        yield* Deferred.await(started);
-        const marker: ServerConfigStreamEventType = {
-          version: 1,
-          type: "keybindingsUpdated",
-          payload: { keybindings: [], issues: [] },
-        };
-        yield* publishConfigEvents(socket, [marker]);
-        expect(yield* Queue.take(observed)).toEqual(marker);
-        const replayed = Array.from(yield* Fiber.join(replay));
-        expect(replayed.slice(1)).toEqual([...themes, event, marker]);
+        const replayed = yield* replayToLateSubscriber(session, socket, options, observed);
+        expect(replayed.slice(1)).toEqual([...themes, event, MARKER_EVENT]);
         let projection = applyServerConfigProjection(Option.none(), {
           version: 1,
           type: "snapshot",
@@ -632,6 +681,42 @@ describe("RpcSessionFactory", () => {
       expect(socket.sent.map((message) => decodeJson(message)).filter(isRpcRequest)).toHaveLength(
         1,
       );
+    }),
+  );
+
+  it.effect("replays the latest thread load, and its clear, to a late subscriber", () =>
+    Effect.gen(function* () {
+      const options = { threadLoad: true };
+      const { factory, sockets } = yield* makeFactory(options);
+      const session = yield* factory.connect(PREPARED);
+      const ready = yield* Effect.forkChild(session.ready);
+      const socket = yield* awaitSocket(sockets);
+      socket.open();
+      yield* completeInitialConfig(socket, encodeServerConfig(LOAD_SERVER_CONFIG), options);
+      yield* Fiber.join(ready);
+      const observed = yield* Queue.unbounded<ServerConfigStreamEventType>();
+      yield* session.subscribeServerConfig().pipe(
+        Stream.runForEach((event) => Queue.offer(observed, event)),
+        Effect.forkChild,
+      );
+      expect((yield* Queue.take(observed)).type).toBe("snapshot");
+      // A screen still holding the load when the clear arrives, as after a missed update.
+      let held = applyServerConfigProjection(Option.none(), {
+        version: 1,
+        type: "snapshot",
+        config: LOAD_SERVER_CONFIG,
+      });
+      held = applyServerConfigProjection(held, LOAD_EVENT);
+      for (const event of [LOAD_EVENT, threadLoadEvent([])]) {
+        yield* publishConfigEvents(socket, [event]);
+        expect(yield* Queue.take(observed)).toEqual(event);
+        const replayed = yield* replayToLateSubscriber(session, socket, options, observed);
+        expect(replayed.slice(1)).toEqual([event, MARKER_EVENT]);
+        for (const item of replayed) held = applyServerConfigProjection(held, item);
+        expect(Option.getOrThrow(held).config.threadLoad).toEqual(
+          event === LOAD_EVENT ? LOAD_EVENT.payload : undefined,
+        );
+      }
     }),
   );
 
