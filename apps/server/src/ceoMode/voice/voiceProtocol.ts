@@ -18,12 +18,6 @@ export function decodeClientPcm(base64: string): Uint8Array | null {
   return bytes;
 }
 
-/** Decoded length of base64 text, without decoding it. */
-export function base64ByteLength(base64: string): number {
-  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
-}
-
 export const pcmDurationMs = (byteLength: number) => byteLength / CEO_VOICE_BYTES_PER_MS;
 
 /** Root mean square of 16-bit little-endian samples: about 30 in a quiet room, thousands in speech. */
@@ -81,6 +75,93 @@ export function nextSpeechState(
     ended: !speaking && state.speaking,
   };
 }
+
+/** Assistant audio below this level is silence: the endpoint streams it between answers too. */
+const OUTPUT_SILENCE_LEVEL = 100;
+/** Silence relayed after speech, so pauses inside an answer survive and the rest is not sent. */
+const MAX_PAUSE_MS = 1_000;
+/** How long after a barge-in the interrupted answer's speech is still dropped. */
+const DROP_MAX_MS = 3_000;
+/** How long a client's "still playing" counts without another report. */
+const CLIENT_PLAYING_MS = 15_000;
+
+export interface OutputState {
+  /** When the client's queue of relayed assistant audio runs out, by the server's count. */
+  readonly playbackEnd: number;
+  /** When the last relayed speech finishes playing, by the server's count. */
+  readonly speechEnd: number;
+  /** Set by a barge-in: the interrupted answer is dropped until it falls silent. */
+  readonly droppingSince: number | null;
+  /**
+   * Until when the client says it is still playing. Kept apart from `speechEnd`: a client also
+   * plays the pauses relayed after speech, and counting those would relay more pauses.
+   */
+  readonly clientPlayingUntil: number;
+}
+
+export const OUTPUT_IDLE: OutputState = {
+  playbackEnd: 0,
+  speechEnd: 0,
+  droppingSince: null,
+  clientPlayingUntil: 0,
+};
+
+/** Until when the voice is talking, by the server's count or the client's own report. */
+export const outputTalkingUntil = (state: OutputState) =>
+  Math.max(state.speechEnd, state.clientPlayingUntil);
+
+/**
+ * Whether to relay one chunk of assistant audio, assuming the client plays each chunk at the
+ * later of its arrival and the end of the one before. Silence is relayed only as a pause right
+ * after speech; after a barge-in, speech is dropped until the endpoint goes silent.
+ */
+export function nextOutputState(
+  state: OutputState,
+  chunk: { readonly durationMs: number; readonly level: number },
+  nowMs: number,
+): { readonly state: OutputState; readonly relay: boolean } {
+  const speech = chunk.level >= OUTPUT_SILENCE_LEVEL;
+  if (state.droppingSince !== null && speech && nowMs - state.droppingSince < DROP_MAX_MS) {
+    return { state, relay: false };
+  }
+  const start = Math.max(state.playbackEnd, nowMs);
+  if (!speech && start >= state.speechEnd + MAX_PAUSE_MS) {
+    return { state: { ...state, droppingSince: null }, relay: false };
+  }
+  const playbackEnd = start + chunk.durationMs;
+  return {
+    state: {
+      ...state,
+      playbackEnd,
+      speechEnd: speech ? playbackEnd : state.speechEnd,
+      droppingSince: null,
+    },
+    relay: true,
+  };
+}
+
+/** The user talked over the voice: the client drops its queue, and the rest of the answer is dropped here. */
+export const outputBargeIn = (nowMs: number): OutputState => ({
+  playbackEnd: nowMs,
+  speechEnd: nowMs,
+  droppingSince: nowMs,
+  clientPlayingUntil: nowMs,
+});
+
+/** A client's report of its own playback, which lags the server's count on a slow device. */
+export function outputPlayback(state: OutputState, playing: boolean, nowMs: number): OutputState {
+  return playing
+    ? { ...state, clientPlayingUntil: nowMs + CLIENT_PLAYING_MS }
+    : {
+        ...state,
+        playbackEnd: Math.min(state.playbackEnd, nowMs),
+        speechEnd: Math.min(state.speechEnd, nowMs),
+        clientPlayingUntil: nowMs,
+      };
+}
+
+/** Decoded assistant audio, for its level and length. */
+export const decodeOutputPcm = (base64: string): Uint8Array => Buffer.from(base64, "base64");
 
 /**
  * The WebSocket URL for live sessions on the configured endpoint. Takes a base URL with or

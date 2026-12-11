@@ -2,10 +2,15 @@ import { CEO_VOICE_BYTES_PER_MS, CEO_VOICE_MAX_AUDIO_BYTES } from "@t3tools/cont
 import { assert, describe, it } from "@effect/vitest";
 
 import {
-  base64ByteLength,
   decodeClientPcm,
   liveSessionsUrl,
+  nextOutputState,
   nextSpeechState,
+  OUTPUT_IDLE,
+  outputBargeIn,
+  outputPlayback,
+  outputTalkingUntil,
+  type OutputState,
   parseLiveEvent,
   pcmDurationMs,
   pcmLevel,
@@ -38,12 +43,6 @@ describe("client audio", () => {
     // Node's decoder would skip the `!` and decode the rest.
     assert.isNull(decodeClientPcm("AAAA!AAA"));
     assert.isNull(decodeClientPcm(base64(tone(520, 1_000))));
-  });
-
-  it("knows a chunk's length from its base64 without decoding it", () => {
-    for (const length of [0, 2, 4, 6, 480, 4_800]) {
-      assert.strictEqual(base64ByteLength(base64(new Uint8Array(length))), length);
-    }
   });
 
   it("measures loudness as the root mean square of the samples", () => {
@@ -100,6 +99,75 @@ describe("speech detection", () => {
       [20, 9_000, false],
     ]);
     assert.deepStrictEqual(result.changes, ["started", "ended"]);
+  });
+});
+
+describe("assistant audio relay", () => {
+  const SPEECH = { durationMs: 100, level: 3_000 };
+  const SILENCE = { durationMs: 100, level: 0 };
+  /** Feeds chunks arriving at the given times; returns which were relayed. */
+  const relay = (state: OutputState, chunks: ReadonlyArray<[number, typeof SPEECH]>) => {
+    let current = state;
+    const relayed: Array<boolean> = [];
+    for (const [nowMs, chunk] of chunks) {
+      const step = nextOutputState(current, chunk, nowMs);
+      current = step.state;
+      relayed.push(step.relay);
+    }
+    return { state: current, relayed };
+  };
+
+  it("relays an answer with its pauses, but not the silence the endpoint streams between answers", () => {
+    assert.deepStrictEqual(relay(OUTPUT_IDLE, [[1_000, SILENCE]]).relayed, [false]);
+    // Answers arrive faster than they play; the voice is talking until the last word has played.
+    const answer = relay(OUTPUT_IDLE, [
+      [1_000, SPEECH],
+      [1_010, SPEECH],
+    ]);
+    assert.strictEqual(answer.state.speechEnd, 1_200);
+    const after = relay(
+      answer.state,
+      Array.from({ length: 14 }, (_, index): [number, typeof SPEECH] => [
+        1_020 + index * 100,
+        SILENCE,
+      ]),
+    );
+    // A second of silence after the last word is relayed as a pause, then nothing.
+    assert.strictEqual(after.relayed.filter(Boolean).length, 10);
+    assert.isFalse(after.relayed.at(-1));
+    assert.strictEqual(after.state.speechEnd, 1_200);
+  });
+
+  it("drops the rest of an answer the user talked over, until the endpoint goes quiet", () => {
+    const interrupted = outputBargeIn(5_000);
+    assert.deepStrictEqual(
+      relay(interrupted, [
+        [5_100, SPEECH],
+        [5_200, SILENCE],
+        [5_300, SPEECH],
+      ]).relayed,
+      [false, true, true],
+    );
+    // Never longer than a few seconds, so the next answer is not lost.
+    assert.deepStrictEqual(relay(interrupted, [[8_100, SPEECH]]).relayed, [true]);
+  });
+
+  it("counts the voice as talking while the client says it is still playing", () => {
+    const playing = outputPlayback(OUTPUT_IDLE, true, 1_000);
+    assert.isAbove(outputTalkingUntil(playing), 10_000);
+    assert.strictEqual(outputTalkingUntil(outputPlayback(playing, false, 1_100)), 1_100);
+  });
+
+  it("does not let a client playing the relayed pause stretch it, which would relay silence forever", () => {
+    let state = relay(OUTPUT_IDLE, [[1_000, SPEECH]]).state;
+    let relayed = 0;
+    for (let nowMs = 1_100; nowMs < 10_000; nowMs += 100) {
+      // The client reports playing whenever audio reaches it.
+      const step = nextOutputState(state, SILENCE, nowMs);
+      state = step.relay ? outputPlayback(step.state, true, nowMs) : step.state;
+      if (step.relay) relayed += 1;
+    }
+    assert.isAtMost(relayed, 10);
   });
 });
 

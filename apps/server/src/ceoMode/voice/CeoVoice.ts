@@ -46,18 +46,24 @@ import {
   CEO_VOICE_INSTRUCTIONS,
   cardReadContent,
   EMPTY_TALLY,
+  followLine,
   lineEmptyText,
   resumeMessage,
   spokenCard,
   type VoiceActionTally,
 } from "./voicePrompts.ts";
 import {
-  base64ByteLength,
   CEO_VOICE_MODEL,
   decodeClientPcm,
+  decodeOutputPcm,
   type LiveServerEvent,
   liveSessionsUrl,
+  nextOutputState,
   nextSpeechState,
+  OUTPUT_IDLE,
+  outputBargeIn,
+  outputPlayback,
+  outputTalkingUntil,
   pcmDurationMs,
   pcmLevel,
   QUIET,
@@ -75,9 +81,6 @@ const MAX_BUFFERED_MS = 10_000;
 const SPEECH_START_HOLD_MS = 1_500;
 /** Quiet after playback ends before a card is read. */
 const QUIET_GAP_MS = 400;
-/** Audio of an interrupted answer keeps arriving with gaps shorter than this. */
-const DROP_GAP_MS = 300;
-const DROP_MAX_MS = 3_000;
 const USAGE_EVERY_MS = 10_000;
 const SETTINGS_EVERY_MS = 5_000;
 const TRANSCRIPT_TURNS = 12;
@@ -268,11 +271,8 @@ const make = Effect.gen(function* () {
     let speech = QUIET;
     let buffered: Array<{ readonly pcm: string; readonly ms: number }> = [];
     let keepEverything = false;
-    let playbackEnd = 0;
+    let output = OUTPUT_IDLE;
     let holdUntil = 0;
-    let dropping = false;
-    let dropStarted = 0;
-    let lastOutputAt = 0;
     let lastActivity = startedAt;
     let lastUsageEmit = 0;
     let lastSettingsRead = startedAt;
@@ -346,9 +346,7 @@ const make = Effect.gen(function* () {
     };
 
     const bargeIn = (nowMs: number) => {
-      dropping = true;
-      dropStarted = nowMs;
-      playbackEnd = nowMs;
+      output = outputBargeIn(nowMs);
       return emit({ type: "audio.drop" });
     };
 
@@ -356,7 +354,7 @@ const make = Effect.gen(function* () {
       turnsInFlight === 0 &&
       !speech.speaking &&
       nowMs >= holdUntil &&
-      nowMs >= playbackEnd + QUIET_GAP_MS;
+      nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
 
     /** Records a closed link's billed seconds; runs once per link, whatever ended it. */
     const watch = Effect.fn("CeoVoice.watch")(function* (opened: LiveLink, gen: number) {
@@ -598,30 +596,27 @@ const make = Effect.gen(function* () {
       const first = line === null;
       line = next;
       const showing = presented;
+      const step = followLine(showing?.card ?? null, next.cards);
+      if (step.kind === "same") {
+        if (showing !== null) presented = { card: step.card, spoken: showing.spoken };
+        pendingRead = null;
+        return;
+      }
+      if (step.kind === "update") {
+        pendingRead = { card: step.card, kind: "update" };
+        return;
+      }
       if (showing !== null) {
-        const same = next.cards.find((card) => card.threadId === showing.card.threadId);
-        if (same !== undefined) {
-          const briefArrived =
-            same.brief.status === "ready" && showing.card.brief.status !== "ready";
-          if (same.briefKey !== showing.card.briefKey || briefArrived) {
-            pendingRead = { card: same, kind: "update" };
-          } else {
-            presented = { card: same, spoken: showing.spoken };
-          }
-          return;
-        }
-        // The card left the line: acted on here or elsewhere, or its thread started running.
         presented = null;
         yield* emit({ type: "card", threadId: null, briefKey: null });
       }
-      const front = next.cards[0];
-      if (front === undefined) {
+      if (step.kind === "empty") {
         pendingRead = null;
         // Said once: when the last card leaves, or when voice starts with nothing to do.
         lineEmptyPending = showing !== null || first;
         return;
       }
-      pendingRead = { card: front, kind: "new" };
+      pendingRead = { card: step.card, kind: "new" };
       // A card that shows up while asleep is read at once (the line was empty or moved on).
       yield* reconnect("card");
     });
@@ -644,7 +639,7 @@ const make = Effect.gen(function* () {
           if (speech.speaking) lastActivity = nowMs;
           if (muted || phase === "capped" || phase === "ended") return;
           if (phase === "live" && link !== null) {
-            if (step.started && playbackEnd > nowMs) yield* bargeIn(nowMs);
+            if (step.started && outputTalkingUntil(output) > nowMs) yield* bargeIn(nowMs);
             yield* sendLive({ type: "session.input_audio.append", audio: event.pcm });
             return;
           }
@@ -684,12 +679,8 @@ const make = Effect.gen(function* () {
           return;
         }
         case "playback": {
-          if (event.playing) {
-            lastActivity = nowMs;
-            playbackEnd = Math.max(playbackEnd, nowMs + 250);
-          } else {
-            playbackEnd = Math.min(playbackEnd, nowMs);
-          }
+          if (event.playing) lastActivity = nowMs;
+          output = outputPlayback(output, event.playing, nowMs);
           return;
         }
       }
@@ -698,15 +689,14 @@ const make = Effect.gen(function* () {
     const onLive = Effect.fn("CeoVoice.onLive")(function* (event: LiveServerEvent, nowMs: number) {
       switch (event.type) {
         case "session.output_audio.delta": {
-          const gap = nowMs - lastOutputAt;
-          lastOutputAt = nowMs;
-          if (dropping) {
-            // Still the answer the user talked over: it arrives back to back.
-            if (gap < DROP_GAP_MS && nowMs - dropStarted < DROP_MAX_MS) return;
-            dropping = false;
-          }
-          playbackEnd = Math.max(playbackEnd, nowMs) + pcmDurationMs(base64ByteLength(event.delta));
-          yield* emit({ type: "audio", pcm: event.delta });
+          const bytes = decodeOutputPcm(event.delta);
+          const step = nextOutputState(
+            output,
+            { durationMs: pcmDurationMs(bytes.length), level: pcmLevel(bytes) },
+            nowMs,
+          );
+          output = step.state;
+          if (step.relay) yield* emit({ type: "audio", pcm: event.delta });
           return;
         }
         case "session.input_transcript.delta": {
@@ -736,7 +726,7 @@ const make = Effect.gen(function* () {
           return;
         }
         case "error": {
-          yield* Effect.logDebug("CEO mode voice endpoint error", {
+          yield* Effect.logWarning("CEO mode voice endpoint error", {
             code: event.error.code ?? null,
             message: event.error.message,
           });
@@ -766,12 +756,11 @@ const make = Effect.gen(function* () {
         };
         if (capReached(spend)) return yield* stopForCap(nowMs);
       }
-      if (dropping && nowMs - dropStarted >= DROP_MAX_MS) dropping = false;
       if (
         phase === "live" &&
         turnsInFlight === 0 &&
         !speech.speaking &&
-        nowMs - Math.max(lastActivity, playbackEnd) >= IDLE_HANG_UP_MS
+        nowMs - Math.max(lastActivity, outputTalkingUntil(output)) >= IDLE_HANG_UP_MS
       ) {
         return yield* hangUp(nowMs, "asleep");
       }
@@ -910,7 +899,6 @@ const make = Effect.gen(function* () {
       Effect.catch((error) => Queue.offer(inbox, { kind: "ceoOff", error })),
       Effect.forkIn(scope),
     );
-    yield* emitState;
     yield* openLink(false);
 
     /** Ends the session: stops its fibers and closes every link it opened; usage is recorded by `watch`. */

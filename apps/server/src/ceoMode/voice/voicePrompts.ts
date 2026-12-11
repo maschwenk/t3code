@@ -87,6 +87,33 @@ export function spokenCard(card: CeoCard): string {
   return clip(parts.filter((part) => part !== "").join(" "));
 }
 
+/**
+ * What the voice does when the line changes. It stays on the card it read until that card is acted
+ * on, skipped or gone, so a card that lands ahead of it never takes over what the user is talking
+ * about; then it moves to the first card. The same card is read again when its thread moved on or
+ * its brief arrived.
+ */
+export function followLine(
+  presented: CeoCard | null,
+  cards: ReadonlyArray<CeoCard>,
+):
+  | { readonly kind: "same" | "update" | "new"; readonly card: CeoCard }
+  | { readonly kind: "empty" } {
+  const front = cards[0];
+  if (front === undefined) return { kind: "empty" };
+  const same =
+    presented === null ? undefined : cards.find((card) => card.threadId === presented.threadId);
+  // A skip leaves the card in the line, at the back; it stays only when nothing else is left.
+  const skippedSince = same !== undefined && same.skipped && presented?.skipped === false;
+  if (presented === null || same === undefined || (skippedSince && same !== front)) {
+    return { kind: "new", card: front };
+  }
+  const briefArrived = same.brief.status === "ready" && presented.brief.status !== "ready";
+  return same.briefKey !== presented.briefKey || briefArrived
+    ? { kind: "update", card: same }
+    : { kind: "same", card: same };
+}
+
 /** Quiet context asking for a word-for-word read: 0% median word errors in testing. */
 export function cardReadContent(spoken: string, kind: "new" | "update"): string {
   const lead =

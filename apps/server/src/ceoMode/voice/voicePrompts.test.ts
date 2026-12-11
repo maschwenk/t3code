@@ -1,7 +1,46 @@
+import { ThreadId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
-import { lineEmptyText, resumeMessage, spokenCard } from "./voicePrompts.ts";
+import { followLine, lineEmptyText, resumeMessage, spokenCard } from "./voicePrompts.ts";
 import { DATABASE_QUESTION, voiceBrief, voiceCard } from "./voiceTestCards.ts";
+
+describe("followLine", () => {
+  const login = voiceCard();
+  const billing = voiceCard({
+    threadId: ThreadId.make("thread:billing"),
+    title: "Run the billing migration",
+  });
+
+  it("moves on when the card it read was skipped to the back, though it is still in the line", () => {
+    const skipped = { ...login, skipped: true };
+    assert.deepStrictEqual(followLine(login, [billing, skipped]), { kind: "new", card: billing });
+    // The only card left: stay on it rather than read the card just skipped again.
+    assert.strictEqual(followLine(login, [skipped]).kind, "same");
+  });
+
+  it("stays on the card the user is talking about when another lands ahead of it", () => {
+    // "Skip this one" while a returning thread jumps to the front must still skip the card read.
+    assert.deepStrictEqual(followLine(login, [billing, login]), { kind: "same", card: login });
+    assert.deepStrictEqual(followLine(login, [billing]), { kind: "new", card: billing });
+  });
+
+  it("reads the same card again when its thread moved on or its brief arrived, and not otherwise", () => {
+    assert.strictEqual(followLine(login, [login, billing]).kind, "same");
+    assert.strictEqual(
+      followLine(login, [{ ...login, briefKey: "run:voice2|-|-|active" }]).kind,
+      "update",
+    );
+    const writing = voiceCard({
+      brief: { status: "writing", startedAt: "2026-12-10T14:59:00.000Z" },
+    });
+    assert.strictEqual(followLine(writing, [login]).kind, "update");
+  });
+
+  it("reads the first card when voice starts, and notices an empty line", () => {
+    assert.deepStrictEqual(followLine(null, [billing, login]), { kind: "new", card: billing });
+    assert.deepStrictEqual(followLine(login, []), { kind: "empty" });
+  });
+});
 
 describe("spokenCard", () => {
   it("reads a ready card's spoken text and numbers its options the way a pick names them", () => {
