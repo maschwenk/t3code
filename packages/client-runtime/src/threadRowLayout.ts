@@ -19,6 +19,7 @@ export const SIDEBAR_ROW_ITEMS = [
     label: msg({ context: "the AI provider running a thread, shown as its logo" })`Provider`,
   },
   { id: "subagents", label: msg("Running subagents") },
+  { id: "load", label: msg("Load and spend") },
   // A thread's status, such as Working or Done, shows in the time's place.
   {
     id: "time",
@@ -86,6 +87,7 @@ const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
     "subagents",
     "pullRequest",
     "issues",
+    "load",
     "agents",
   ],
   hidden: ["branch:wide"],
@@ -107,7 +109,7 @@ function parseToken(stored: string): Omit<SidebarRowToken, "key"> | null {
 export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
   top: ["projectIcon", "title:wrap", "time"],
   middle: [],
-  bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
+  bottom: ["environment:wide", "spacer", "pullRequest", "load", "agents"],
   hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
   keep: ["middle", "bottom"],
 };
@@ -125,7 +127,11 @@ export function resolveSidebarRowLayout(
     hidden: [],
     keepLines: [],
   };
-  const place = (line: SidebarRowLine, token: Omit<SidebarRowToken, "key">) => {
+  const place = (
+    line: SidebarRowLine,
+    token: Omit<SidebarRowToken, "key">,
+    before?: SidebarRowItemId,
+  ) => {
     if (token.id === "spacer") {
       if (line !== "hidden") layout[line].push({ ...token, key: `spacer-${spacers++}` });
       return;
@@ -133,10 +139,9 @@ export function resolveSidebarRowLayout(
     if (placed.has(token.id)) return;
     placed.add(token.id);
     // Every row needs its title, so a hidden title goes back to the middle line.
-    layout[token.id === "title" && line === "hidden" ? "middle" : line].push({
-      ...token,
-      key: token.id,
-    });
+    const target = layout[token.id === "title" && line === "hidden" ? "middle" : line];
+    const index = target.findIndex((placedToken) => placedToken.id === before);
+    target.splice(index === -1 ? target.length : index, 0, { ...token, key: token.id });
   };
   const hasStored = SIDEBAR_ROW_LINES.some((line) => (stored[line]?.length ?? 0) > 0);
   // Stored under "keep" next to the lines.
@@ -151,12 +156,17 @@ export function resolveSidebarRowLayout(
       if (token) place(line, token);
     }
   }
-  // Items a saved layout never mentions, such as ones added later, take their default line.
+  // Items a saved layout never mentions, such as ones added later, take their default line, ahead
+  // of the item they precede there. A line the layout emptied stays empty, or a kept line would
+  // come back blank on every card, so they wait in hidden.
   for (const line of SIDEBAR_ROW_LINES) {
-    for (const value of defaults[line]) {
-      const token = parseToken(value);
-      if (token && token.id !== "spacer") place(line, token);
-    }
+    const emptied = hasStored && line !== "hidden" && stored[line]?.length === 0;
+    const tokens = defaults[line].flatMap((value) => parseToken(value) ?? []);
+    tokens.forEach((token, index) => {
+      if (token.id === "spacer") return;
+      const before = tokens.slice(index + 1).find((next) => next.id !== "spacer")?.id;
+      place(emptied ? "hidden" : line, token, before);
+    });
   }
   return layout;
 }
