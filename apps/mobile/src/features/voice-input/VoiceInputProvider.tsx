@@ -42,7 +42,7 @@ import {
 } from "./voiceDestination";
 import { voiceRecordingStore } from "./voiceRecordingStore";
 import { RECENT_RECORDING_MS, type KeptRecording } from "./voiceRecordings";
-import { cleanUpDictation, hasDictationCleanup, prepareDictationCleanup } from "./dictationCleanup";
+import { dictationTranscriptCleanup } from "./dictationCleanup";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -156,7 +156,6 @@ export const voiceInputAtom = Atom.make((get) => {
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {
-      prepareDictationCleanup();
       const token = acquireAudioSession("recording");
       audioToken = token;
       try {
@@ -193,10 +192,7 @@ export const voiceInputAtom = Atom.make((get) => {
     publishAudioLevels: (levels) => audioLevels.set(levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
     // Every engine's final text, on the phone or from an environment, goes in cleaned up.
-    postProcess: hasDictationCleanup
-      ? (transcript, { locale, engine }) =>
-          cleanUpDictation(transcript, { language: locale, engine })
-      : undefined,
+    cleanup: dictationTranscriptCleanup,
     onOutcome: reportVoiceDictation,
     recordings: voiceRecordingStore,
   });

@@ -6,6 +6,11 @@ Live words while dictation records (`ios/LiveWords.swift`) are adapted from Hex'
 `AppleLiveTranscriber` (`ios/HEXKeyboard/AppleLiveTranscriber.swift`) and
 `LiveTranscriptAccumulator` (`ios/HEXShared/LiveDictation.swift`).
 
+Dictation cleanup (`ios/HexDictationCleanup/`, a Swift package) is ported from Hex's dictation
+pipeline (`ios/HEXShared/`) and its cleanup tagger V3 (`ios/HEXMobile/CleanupV3/`), with Hex's
+tests. Each ported file names its Hex source in its header; the package carries this license as
+`LICENSE.hex`.
+
 - Upstream project: https://github.com/anomalyco/hex
 - Revision: `5f009c91640a81c1442cc560d1c3a8433e5c8c58`
 - License: MIT, Copyright (c) 2026 Christopher Langton

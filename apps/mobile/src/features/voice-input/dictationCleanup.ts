@@ -8,12 +8,23 @@ import { dictationCleanup } from "../../native/dictationCleanup";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import type { VoiceTranscriptCleanup } from "./voiceInputSession";
 
 /** Longest a dictation waits for cleanup before it goes in as the engine wrote it. */
 const CLEANUP_TIMEOUT_MS = 4_000;
 
-/** False on Android and on builds without Hex's cleanup, where dictation goes in as written. */
-export const hasDictationCleanup = dictationCleanup !== null;
+/**
+ * The voice session's cleanup: every dictation, Retry and Transcribe again goes in through
+ * `cleanUpDictation`. Undefined on Android and on builds without Hex's cleanup, where text goes
+ * in as the engine wrote it.
+ */
+export const dictationTranscriptCleanup: VoiceTranscriptCleanup | undefined = dictationCleanup
+  ? {
+      prepare: prepareDictationCleanup,
+      clean: (transcript, { locale, engine }) =>
+        cleanUpDictation(transcript, { language: locale, engine }),
+    }
+  : undefined;
 
 /**
  * The text a final transcript goes into the composer as: Hex's cleanup in the Settings → Voice
@@ -54,8 +65,8 @@ export async function cleanUpDictation(
   }
 }
 
-/** Loads the cleanup model while the person records, so their dictation finds it ready. */
-export function prepareDictationCleanup(): void {
+/** Loads the cleanup model while the audio is recorded or read, so its cleanup finds it ready. */
+function prepareDictationCleanup(): void {
   try {
     dictationCleanup?.prepareDictationCleanup();
   } catch {}

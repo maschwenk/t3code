@@ -18,7 +18,7 @@
     {
       "bundles": ["mobile"],
       "license": "MIT",
-      "name": "Hex dictation cleanup and cleanup tagger (adapted from anomalyco/hex)",
+      "name": "Hex dictation cleanup, cleanup tagger and live words (adapted from anomalyco/hex)",
       "sourceUrl": "https://github.com/anomalyco/hex",
       "generatedNotices": [
         {

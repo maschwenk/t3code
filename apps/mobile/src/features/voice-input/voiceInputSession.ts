@@ -9,6 +9,7 @@ import {
   type VoiceInputControllerDependencies,
   type VoiceInputPhase,
   type VoiceInputState,
+  type VoiceTranscriptionEngine,
 } from "@t3tools/client-runtime/voice-input";
 
 import { m } from "../../i18n/messages";
@@ -41,10 +42,25 @@ export type VoiceRecordingSample = {
   readonly metering: number | undefined;
 };
 
+/**
+ * Turns a final transcript into the text that goes in. Every way a recording becomes text runs it
+ * once: a dictation, its Retry, and Transcribe again in Settings → Voice.
+ */
+export type VoiceTranscriptCleanup = {
+  /** Loads what cleaning needs while the audio is still being recorded or read. */
+  readonly prepare: () => void;
+  /** Never rejects: on any failure it resolves with `transcript` as the engine wrote it. */
+  readonly clean: (
+    transcript: string,
+    options: { readonly locale: string; readonly engine: VoiceTranscriptionEngine | undefined },
+  ) => Promise<string>;
+};
+
 export type VoiceInputSessionDependencies = Omit<
   VoiceInputControllerDependencies,
-  "readDraft" | "commitDraft" | "onStateChange" | "keeper"
+  "readDraft" | "commitDraft" | "onStateChange" | "keeper" | "postProcess"
 > & {
+  readonly cleanup?: VoiceTranscriptCleanup | undefined;
   /** Reads the live recorder, or null when it is not capturing. */
   readonly sampleRecording: () => VoiceRecordingSample | null;
   /** Levels change every metering tick, so they bypass React state. */
@@ -106,12 +122,18 @@ export class VoiceInputSession {
 
   constructor(dependencies: VoiceInputSessionDependencies) {
     this.dependencies = dependencies;
-    const recordings = dependencies.recordings;
+    const { recordings, cleanup } = dependencies;
     this.controller = new VoiceInputController({
       resolve: m,
       ...dependencies,
       ...(recordings
         ? { keeper: recordings.keeperFor(() => this.target?.persistent === true) }
+        : {}),
+      ...(cleanup
+        ? {
+            postProcess: (transcript, { locale, engine }) =>
+              cleanup.clean(transcript, { locale, engine }),
+          }
         : {}),
       onStateChange: (state) => this.handleStateChange(state),
       // The controller places the transcript after the starting selection, through any edits.
@@ -161,6 +183,7 @@ export class VoiceInputSession {
     if (!next) return Promise.resolve();
     this.target = next;
     this.startText = next.readDraft()?.text ?? null;
+    this.dependencies.cleanup?.prepare();
     return this.controller.retry();
   }
 
@@ -168,6 +191,7 @@ export class VoiceInputSession {
     if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
     this.target = target;
     this.startText = target.readDraft()?.text ?? null;
+    this.dependencies.cleanup?.prepare();
     return this.controller.start();
   }
 
@@ -180,9 +204,12 @@ export class VoiceInputSession {
     this.controller.offerKeptRecording(keptVoiceRecording(recording), message);
   }
 
-  /** Transcribes a kept recording with today's engine, for Settings → Voice; returns the text. */
+  /**
+   * Transcribes a kept recording with today's engine, for Settings → Voice; returns the text as a
+   * dictation would insert it, cleaned up.
+   */
   async transcribeAgain(id: string, signal: AbortSignal): Promise<string> {
-    const recordings = this.dependencies.recordings;
+    const { recordings, cleanup } = this.dependencies;
     const recording = recordings?.get(id);
     const transcriber = this.dependencies.getTranscriber();
     if (!recordings || !recording || !transcriber) {
@@ -191,10 +218,16 @@ export class VoiceInputSession {
         message: m(msg("Voice transcription is not available.")),
       });
     }
-    const text = await runTranscriptionOperation(async () => {
+    cleanup?.prepare();
+    const heard = await runTranscriptionOperation(async () => {
       const prepared = await transcriber.prepare({ signal });
-      return (await prepared.transcribe(recording.uri, { signal })).trim();
+      const transcript = await prepared.transcribe(recording.uri, { signal });
+      return { transcript: transcript.trim(), locale: prepared.locale, engine: prepared.engine };
     });
+    const text =
+      heard.transcript && cleanup
+        ? (await cleanup.clean(heard.transcript, heard)).trim()
+        : heard.transcript;
     recordings.transcribed(id, text);
     return text;
   }

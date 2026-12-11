@@ -134,6 +134,9 @@ export function createParakeetV2Transcriber(input: {
       void model.catch(() => {});
       return {
         locale: "en",
+        // Hex's cleanup tagger reads Parakeet's text differently from Apple's. A recording that
+        // goes to the Mac instead comes back from Parakeet there too.
+        engine: "parakeet",
         transcribe: async (uri, { signal }) => {
           let failure: unknown;
           try {

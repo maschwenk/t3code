@@ -78,7 +78,9 @@ public class T3VoiceTranscriptionModule: Module {
     }
 
     AsyncFunction("downloadParakeetV2Model") { () async throws -> Bool in
-      try await ParakeetModel.v2.download()
+      // English dictation on this iPhone goes in cleaned up, so its cleanup model comes along.
+      DictationCleanupModel.shared.downloadAutomatically()
+      return try await ParakeetModel.v2.download()
     }
 
     Function("cancelParakeetV2ModelDownload") {
