@@ -12,17 +12,19 @@ import {
   EnvironmentId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useReducer, useRef, useState } from "react";
-import { View, type ViewInstance } from "react-native";
+import { Platform, View, type ViewInstance } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { CEO_READY_VIEW_MODES, ceoViewModeToOpen, type CeoViewMode } from "../../lib/ceoViewMode";
+import { ceoReadyViewModes, ceoViewModeToOpen, type CeoViewMode } from "../../lib/ceoViewMode";
 import { uuidv4 } from "../../lib/uuid";
+import { ceoVoiceAudio } from "../../native/ceoVoiceAudio";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { ENVIRONMENT_REQUEST_INTERRUPTED, useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -58,6 +60,8 @@ import { CeoStatusStrip } from "./CeoStatusStrip";
 import { CeoSummaryText } from "./CeoSummaryText";
 import { CeoSwipeCard } from "./CeoSwipeCard";
 import { showCeoWrapUp } from "./ceoWrapUp";
+import { CeoVoicePanel } from "./voice/CeoVoicePanel";
+import { useCeoVoice } from "./voice/useCeoVoice";
 
 /**
  * Flies an answered card into the header's fleet strip when the answer gives its thread work. A
@@ -145,14 +149,48 @@ function CeoModeScreen(props: {
     return () => setCeoModeEnvironmentOnScreen(null);
   }, [props.environmentId]);
 
-  const mode = ceoViewModeToOpen(
-    AsyncResult.isSuccess(preferences) ? preferences.value.ceoModeLastMode : undefined,
-  );
-  const changeMode = (next: CeoViewMode) => {
-    if (CEO_READY_VIEW_MODES.has(next) && next !== mode) {
-      void savePreferences({ ceoModeLastMode: next });
+  const voiceHere =
+    environments.find((environment) => environment.environmentId === props.environmentId)?.voice ===
+    true;
+  const readyModes = ceoReadyViewModes(ceoVoiceAudio !== null && voiceHere);
+  // Why voice fell back to text on this visit (capped, not set up); kept until a mode is picked.
+  const [voiceStopped, setVoiceStopped] = useState<string | null>(null);
+  const mode: CeoViewMode =
+    voiceStopped !== null
+      ? "text"
+      : ceoViewModeToOpen(
+          AsyncResult.isSuccess(preferences) ? preferences.value.ceoModeLastMode : undefined,
+          readyModes,
+        );
+  const voice = useCeoVoice({
+    environmentId: props.environmentId,
+    active: mode !== "text",
+    muted: mode === "readAloud",
+    title: gt`CEO mode`,
+  });
+  const voiceView = voice.view;
+  if (voiceView?.textFallback === true && voiceStopped === null) {
+    setVoiceStopped(voiceView.note ?? voiceView.failure?.message ?? gt`Voice stopped.`);
+  }
+  const [voiceUndone, setVoiceUndone] = useState<ReadonlySet<string>>(() => new Set());
+  const voiceWorking = voiceView?.working === true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a light tap when the working sound starts, felt with the phone in hand
+  useEffect(() => {
+    if (voiceWorking) {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
+  }, [voiceWorking]);
+  const changeMode = (next: CeoViewMode) => {
+    if (!readyModes.has(next)) return;
+    setVoiceStopped(null);
+    if (next !== mode) void savePreferences({ ceoModeLastMode: next });
   };
+  const voiceUnavailableHint =
+    Platform.OS !== "ios"
+      ? gt`Voice is on iPhone only for now.`
+      : ceoVoiceAudio === null
+        ? gt`Needs a newer build of the app.`
+        : gt`Needs a newer T3 on this machine.`;
 
   const failureText = (result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Success") return "";
@@ -165,6 +203,8 @@ function CeoModeScreen(props: {
 
   /** Sends an action on a card already claimed, and gives the claim back once it is answered. */
   const send = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
+    // A tap counts as activity: it wakes a sleeping voice, which then reads the next card.
+    voice.session?.wake();
     const cardKey = ceoCardKey(card);
     const clientActionId = uuidv4();
     const changesLine = action.kind !== "open";
@@ -218,6 +258,9 @@ function CeoModeScreen(props: {
     const result = await undo({ environmentId: props.environmentId, input: { actionId } });
     if (result._tag === "Success") {
       dispatch({ type: "undoAnswered", actionId, undone: result.value.outcome === "undone" });
+      if (result.value.outcome === "undone") {
+        setVoiceUndone((undone) => new Set(undone).add(actionId));
+      }
     } else {
       dispatch({ type: "undoFailed", actionId, message: failureText(result) });
     }
@@ -279,7 +322,20 @@ function CeoModeScreen(props: {
       ? environments[(index + 1) % environments.length]
       : undefined;
   const switchedOff = isCeoModeOff(view.failure);
-  const toasts = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
+  const undoable = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
+  // The voice panel shows its own actions with their Undo; the strip keeps the rest.
+  const voiceActionIds = new Set(
+    mode === "text"
+      ? []
+      : (voiceView?.actions ?? []).flatMap((action) =>
+          action.actionId === null ? [] : [action.actionId],
+        ),
+  );
+  const toasts = undoable.filter((action) => !voiceActionIds.has(action.actionId));
+  const voiceCardTitle =
+    voiceView?.card != null && current !== null && voiceView.card.threadId !== current.threadId
+      ? (line?.cards.find((card) => card.threadId === voiceView.card?.threadId)?.title ?? null)
+      : null;
   // While the keyboard is up the card needs the room more than the quiet note does.
   const stripShown = line !== null && !switchedOff && !(keyboardVisible && toasts.length === 0);
   const settleLabel =
@@ -300,6 +356,8 @@ function CeoModeScreen(props: {
         fleet={view.data?.fleet ?? null}
         line={line}
         mode={mode}
+        readyModes={readyModes}
+        unavailableHint={voiceUnavailableHint}
         onModeChange={changeMode}
         environment={
           nextEnvironment === undefined || index < 0
@@ -337,6 +395,31 @@ function CeoModeScreen(props: {
           )}
         </View>
       </View>
+      {mode === "text" || switchedOff ? null : (
+        <CeoVoicePanel
+          view={voiceView}
+          problem={voice.problem}
+          route={voice.route}
+          echoCancellation={voice.echoCancellation}
+          muted={mode === "readAloud"}
+          voiceCardTitle={voiceCardTitle}
+          undoableIds={new Set(undoable.map((action) => action.actionId))}
+          undoneIds={voiceUndone}
+          onUndo={(actionId) => void undoAction(actionId)}
+          onToggleMic={() => changeMode(mode === "readAloud" ? "voice" : "readAloud")}
+          onWake={() => voice.session?.wake()}
+          onRetry={voice.retry}
+        />
+      )}
+      {voiceStopped === null || switchedOff ? null : (
+        <AppText
+          textRole="footnote"
+          className="px-4 pb-1 text-center text-foreground-muted"
+          accessibilityLiveRegion="polite"
+        >
+          {gt`Voice stopped: ${{ note: voiceStopped }}`}
+        </AppText>
+      )}
       {line === null || !stripShown ? null : (
         <CeoStatusStrip
           environmentId={props.environmentId}
