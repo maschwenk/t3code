@@ -254,57 +254,96 @@ const sentOf = (live: FakeLive, kind: string) =>
 
 const cardRead = (live: FakeLive) => sentOf(live, "card").length > 0;
 
-/** 100 ms of the voice's audio: speech loud enough to relay, or silence. */
-const voicePcm = (loud: boolean) => {
+/** Each loud 100 ms chunk of the voice's audio carries the id of the word it belongs to. */
+const LOUD = 3_000;
+const spokenWords: Array<{ readonly word: string; readonly chunks: number }> = [];
+
+/** 100 ms of the voice's audio: speech of word `id`, as loud as any other word's, or silence. */
+const voicePcm = (id: number | null) => {
   const bytes = Buffer.alloc(4_800);
-  const amplitude = loud ? 3_000 : 0;
-  for (let sample = 0; sample < 2_400; sample += 1) {
-    bytes.writeInt16LE(sample % 2 === 0 ? amplitude : -amplitude, sample * 2);
+  if (id !== null) {
+    for (let sample = 0; sample < 2_400; sample += 1) {
+      bytes.writeInt16LE(sample % 2 === 0 ? LOUD : -LOUD, sample * 2);
+    }
+    bytes.writeInt16LE(LOUD + 1 + id, 0);
   }
   return bytes.toString("base64");
 };
-const VOICE_SPEECH = voicePcm(true);
-const VOICE_SILENCE = voicePcm(false);
-/** The endpoint sends each word's transcript this many 100 ms chunks ahead of its audio. */
-const TRANSCRIPT_LEAD = 3;
+
+interface SpeakOptions {
+  /** How far each word's transcript runs ahead of its audio; negative when it lags behind. */
+  readonly leadMs?: number;
+  /** Spaces end each word in the transcript instead of starting it. */
+  readonly trailingSpaces?: boolean;
+  /** The transcript has no timeline, like an endpoint that never sends one. */
+  readonly untimed?: boolean;
+}
 
 /**
- * The endpoint's voice saying `script` in real time from timeline position `at`: each word is
- * 300 ms of speech, "Snooz|ing" comes in two pieces, and a number is a pause in ms. Each piece
- * of the transcript goes out ahead of its audio with its place on the timeline; audio has none.
+ * The endpoint's voice saying `script` in real time from timeline position `at`. A word takes 200
+ * to 400 ms by its length, "Snooz|ing" comes in two pieces, a number is a pause in ms, and "~" is
+ * 100 ms of noise. Each piece of the transcript goes out ahead of its audio with its word's span
+ * on the timeline in 200 ms steps, as the endpoint sends it; audio carries no timestamps.
  */
-const speak = (live: FakeLive, at: number, script: ReadonlyArray<string | number>) =>
+const speak = (
+  live: FakeLive,
+  at: number,
+  script: ReadonlyArray<string | number>,
+  options: SpeakOptions = {},
+) =>
   Effect.gen(function* () {
-    const frames: Array<{ readonly loud: boolean; readonly word?: string }> = [];
+    const lead = Math.round((options.leadMs ?? 300) / 100);
+    const frames: Array<number | null> = [];
+    const pieces: Array<{
+      readonly frame: number;
+      readonly text: string;
+      readonly start: number;
+      readonly end: number;
+    }> = [];
     for (const part of script) {
       if (typeof part === "number") {
-        for (let ms = 0; ms < part; ms += 100) frames.push({ loud: false });
+        for (let ms = 0; ms < part; ms += 100) frames.push(null);
         continue;
       }
       for (const word of part.split(" ")) {
-        const [first = "", rest] = word.split("|");
-        frames.push(
-          { loud: true, word: ` ${first}` },
-          rest === undefined ? { loud: true } : { loud: true, word: rest },
-          { loud: true },
-        );
+        const parts = word.split("|");
+        const whole = parts.join("");
+        const chunks = whole === "~" ? 1 : whole.length <= 3 ? 2 : whole.length <= 6 ? 3 : 4;
+        const id = spokenWords.push({ word: whole, chunks }) - 1;
+        const first = frames.length;
+        for (let chunk = 0; chunk < chunks; chunk += 1) frames.push(id);
+        if (whole === "~") continue;
+        const start = at + Math.floor(first / 2) * 200;
+        const end = at + Math.ceil((first + chunks) / 2) * 200;
+        for (const [index, text] of parts.entries()) {
+          const spaced = options.trailingSpaces
+            ? index === parts.length - 1
+              ? `${text} `
+              : text
+            : index === 0
+              ? ` ${text}`
+              : text;
+          pieces.push({ frame: first + index, text: spaced, start, end });
+        }
       }
     }
-    for (let index = -TRANSCRIPT_LEAD; index < frames.length; index += 1) {
-      const ahead = frames[index + TRANSCRIPT_LEAD]?.word;
-      if (ahead !== undefined) {
-        yield* live.push({
-          type: "session.output_transcript.delta",
-          delta: ahead,
-          start_ms: at + (index + TRANSCRIPT_LEAD) * 100,
-        });
+    for (let step = -Math.max(lead, 0); step < frames.length + Math.max(-lead, 0); step += 1) {
+      for (const piece of pieces) {
+        if (piece.frame - lead !== step) continue;
+        yield* live.push(
+          options.untimed
+            ? { type: "session.output_transcript.delta", delta: piece.text }
+            : {
+                type: "session.output_transcript.delta",
+                delta: piece.text,
+                start_ms: piece.start,
+                end_ms: piece.end,
+              },
+        );
       }
-      const frame = frames[index];
+      const frame = frames[step];
       if (frame !== undefined) {
-        yield* live.push({
-          type: "session.output_audio.delta",
-          delta: frame.loud ? VOICE_SPEECH : VOICE_SILENCE,
-        });
+        yield* live.push({ type: "session.output_audio.delta", delta: voicePcm(frame) });
       }
       yield* advance(100);
     }
@@ -322,15 +361,30 @@ const pickUntilRead = (world: World, voiceSessionId: string, readback: string) =
     return { user, live };
   });
 
-/** What reached the user of the voice: 100 ms chunks of its speech, and its words. */
-const heard = (events: ReadonlyArray<CeoVoiceServerEvent>) => ({
-  speech: events.filter((event) => event.type === "audio" && event.pcm === VOICE_SPEECH).length,
-  words: events
-    .flatMap((event) =>
-      event.type === "transcript" && event.speaker === "assistant" ? [event.text] : [],
-    )
-    .join(""),
-});
+/**
+ * What reached the user of the voice: the words whose audio was relayed, in order; whether each
+ * of them was relayed in full; and the words shown.
+ */
+const heard = (events: ReadonlyArray<CeoVoiceServerEvent>) => {
+  const ids: Array<number> = [];
+  const counts = new Map<number, number>();
+  for (const event of events) {
+    if (event.type !== "audio") continue;
+    const id = Buffer.from(event.pcm, "base64").readInt16LE(0) - LOUD - 1;
+    if (spokenWords[id] === undefined) continue;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (ids.at(-1) !== id) ids.push(id);
+  }
+  return {
+    words: ids.map((id) => spokenWords[id]?.word).join(" "),
+    whole: ids.every((id) => counts.get(id) === spokenWords[id]?.chunks),
+    text: events
+      .flatMap((event) =>
+        event.type === "transcript" && event.speaker === "assistant" ? [event.text] : [],
+      )
+      .join(""),
+  };
+};
 
 /** 100 ms of the voice's speech from the endpoint. */
 const OUTPUT_SPEECH: LiveServerEvent = {
@@ -494,8 +548,7 @@ describe("CEO mode voice session", () => {
 
 describe("CEO mode voice while Claude's result is read", () => {
   const MERGE = "Sending option one: merge the fix.";
-  /** Chunks of speech in "Sending option one: merge the fix.", six words of three chunks each. */
-  const MERGE_SPEECH = 18;
+  const SNOOZE = "Snoozing until Monday at 9 AM.";
   /** The line once the pick is in: the next card waits to be read. */
   const NEXT_LINE: CeoStreamItem = {
     kind: "line",
@@ -514,6 +567,20 @@ describe("CEO mode voice while Claude's result is read", () => {
     },
   };
 
+  /** Claude's result goes to the voice, which then says `script`: what of it reached the user. */
+  const resultHeard = (
+    world: World,
+    voiceSessionId: string,
+    result: string,
+    script: ReadonlyArray<string | number>,
+    options?: SpeakOptions,
+  ) =>
+    Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(world, voiceSessionId, result);
+      yield* speak(live, 10_000, script, options);
+      return heard(user.events());
+    });
+
   it.effect("asks the voice to read Claude's result word for word as soon as it is in", () => {
     const world = makeWorld();
     return Effect.gen(function* () {
@@ -523,46 +590,145 @@ describe("CEO mode voice while Claude's result is read", () => {
     }).pipe(Effect.provide(layerVoice(world)));
   });
 
-  it.effect("drops the voice's guess before the result, though the guess pauses inside it", () => {
+  const PLAYS: ReadonlyArray<{
+    readonly when: string;
+    readonly result: string;
+    readonly script: ReadonlyArray<string | number>;
+    readonly options?: SpeakOptions;
+    readonly hears: string;
+  }> = [
+    {
+      when: "once the voice said all of it, and none of the guess before or the words after",
+      result: MERGE,
+      script: ["Which one?", 400, "Merged.", 400, MERGE, 400, "Merged it.", 1_000],
+      hears: MERGE,
+    },
+    {
+      when: "said in two sentences with a pause between",
+      result: "Sending option one: merge the fix. Settle was not done.",
+      script: ["Sending option one: merge the fix.", 400, "Settle was not done.", 1_000],
+      hears: "Sending option one: merge the fix. Settle was not done.",
+    },
+    {
+      when: "whose words come in pieces and whose time the voice says in words",
+      result: SNOOZE,
+      script: ["Okay.", 400, "Snoozed.", 400, "Snooz|ing until Monday at nine a.m.", 1_000],
+      hears: "Snoozing until Monday at nine a.m.",
+    },
+    {
+      when: "whose times, numbers and contractions the voice says another way",
+      result: "That's 23 threads and PR #192, due at 8:00 AM.",
+      script: ["That is twenty-three threads and PR number 192, due at 8 a.|m.", 1_000],
+      hears: "That is twenty-three threads and PR number 192, due at 8 a.m.",
+    },
+    {
+      when: "whose transcript runs two of its words together",
+      result: SNOOZE,
+      script: ["Snoozing until Monday at|9 AM.", 1_000],
+      hears: "Snoozing until Monday at9 AM.",
+    },
+    {
+      when: "whose transcript puts spaces after words instead of before",
+      result: MERGE,
+      script: [MERGE, 1_000],
+      options: { trailingSpaces: true },
+      hears: MERGE,
+    },
+    {
+      when: "whose transcript comes with its audio",
+      result: MERGE,
+      script: ["Merged.", 400, MERGE, 1_000],
+      options: { leadMs: 0 },
+      hears: MERGE,
+    },
+    {
+      when: "whose transcript comes after its audio",
+      result: MERGE,
+      script: ["Merged.", 400, MERGE, 1_000],
+      options: { leadMs: -200 },
+      hears: MERGE,
+    },
+    {
+      when: "after noise with no words, long before it and between the guess and it",
+      result: MERGE,
+      script: ["~", 2_000, "Merged.", 400, "~", 1_000, MERGE, 1_000],
+      hears: MERGE,
+    },
+  ];
+  it.effect.each(PLAYS)("plays a result $when", ({ result, script, options, hears }) => {
     const world = makeWorld();
     return Effect.gen(function* () {
-      const { user, live } = yield* pickUntilRead(world, "voice-i", MERGE);
-      yield* speak(live, 10_000, ["Which one?", 400, "Merged.", 400, MERGE, 1_000]);
-
-      const { speech, words } = heard(user.events());
-      assert.strictEqual(speech, MERGE_SPEECH);
-      assert.notInclude(words, "Merged.");
-      assert.include(words, MERGE);
+      const { words, whole, text } = yield* resultHeard(world, "voice-i", result, script, options);
+      assert.strictEqual(words, hears);
+      assert.isTrue(whole);
+      assert.strictEqual(text.trim(), hears);
     }).pipe(Effect.provide(layerVoice(world)));
   });
 
-  it.effect("relays the result when the voice runs straight into it from its guess", () => {
-    const world = makeWorld();
-    return Effect.gen(function* () {
-      const { user, live } = yield* pickUntilRead(world, "voice-j", MERGE);
-      yield* speak(live, 10_000, ["Which one?", 400, `Merged. ${MERGE}`, 1_000]);
-
-      // A cut inside one stretch of speech keeps clear of the guess: the first word can lose its start.
-      const { speech, words } = heard(user.events());
-      assert.isAtLeast(speech, MERGE_SPEECH - 2);
-      assert.isAtMost(speech, MERGE_SPEECH);
-      assert.notInclude(words, "Merged.");
-      assert.include(words, MERGE);
-    }).pipe(Effect.provide(layerVoice(world)));
-  });
-
-  it.effect("drops what the voice adds right after the result", () => {
-    const world = makeWorld();
-    return Effect.gen(function* () {
-      const { user, live } = yield* pickUntilRead(world, "voice-k", MERGE);
-      yield* speak(live, 10_000, [`${MERGE} Merged it.`, 1_000]);
-
-      const { speech, words } = heard(user.events());
-      assert.isAtLeast(speech, MERGE_SPEECH - 2);
-      assert.isAtMost(speech, MERGE_SPEECH);
-      assert.notInclude(words, "Merged it.");
-    }).pipe(Effect.provide(layerVoice(world)));
-  });
+  const PLAYS_NOTHING: ReadonlyArray<{
+    readonly when: string;
+    readonly result: string;
+    readonly script: ReadonlyArray<string | number>;
+    readonly options?: SpeakOptions;
+  }> = [
+    {
+      when: "runs into the result from its guess without a pause",
+      result: MERGE,
+      script: [`Merged. ${MERGE}`, 1_000],
+    },
+    {
+      when: "runs on from the result into words of its own",
+      result: MERGE,
+      script: [`${MERGE} Merged it.`, 1_000],
+    },
+    {
+      when: "runs on into a word whose transcript comes only with its audio",
+      result: MERGE,
+      script: [`${MERGE} Done!`, 1_000],
+      options: { leadMs: 0 },
+    },
+    {
+      when: "leaves out the result's negation",
+      result: "The PR is not the issue.",
+      script: ["The PR is the issue.", 1_000],
+    },
+    {
+      when: "trades the result's caveat for a claim of its own",
+      result: "Sending option one: merge the fix. Settle was not done.",
+      script: [MERGE, 400, "Settled.", 1_000],
+    },
+    {
+      when: "says the result's words in another order",
+      result: MERGE,
+      script: ["Merge the fix: sending option one.", 1_000],
+    },
+    {
+      when: "flips the sign of the result's number",
+      result: "The balance is -5 dollars.",
+      script: ["The balance is 5 dollars.", 1_000],
+    },
+    {
+      when: "fuses a word of its own onto the result's last",
+      result: SNOOZE,
+      script: ["Snoozing until Monday at 9 AM—done.", 1_000],
+    },
+    {
+      when: "fuses a negation onto the result's first word",
+      result: MERGE,
+      script: ["Not-sending option one: merge the fix.", 1_000],
+    },
+  ];
+  it.effect.each(PLAYS_NOTHING)(
+    "plays nothing when the voice $when",
+    ({ result, script, options }) => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { words, text } = yield* resultHeard(world, "voice-j", result, script, options);
+        assert.strictEqual(words, "");
+        assert.strictEqual(text, "");
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
 
   it.effect(
     "lets no rewording that claims more than the result through, and asks for the result again",
@@ -572,76 +738,147 @@ describe("CEO mode voice while Claude's result is read", () => {
         const { user, live } = yield* pickUntilRead(world, "voice-l", MERGE);
         yield* speak(live, 10_000, ["It's merged. Thread settled.", 1_200]);
         yield* until("the result to be asked for again", () => sentOf(live, "result").length > 1);
-        assert.strictEqual(heard(user.events()).speech, 0);
+        assert.strictEqual(heard(user.events()).words, "");
 
         yield* speak(live, 20_000, [MERGE, 1_000]);
-        const { speech, words } = heard(user.events());
-        assert.strictEqual(speech, MERGE_SPEECH);
-        assert.notInclude(words, "merged.");
+        const { words, whole, text } = heard(user.events());
+        assert.strictEqual(words, MERGE);
+        assert.isTrue(whole);
+        assert.notInclude(text, "merged.");
       }).pipe(Effect.provide(layerVoice(world)));
     },
   );
 
   it.effect(
-    "relays a result whose time the voice says in words and whose words come in pieces, and none of the guess before it",
+    "asks for a result again after the voice fused a word onto it, and plays the retry",
     () => {
       const world = makeWorld();
       return Effect.gen(function* () {
-        const { user, live } = yield* pickUntilRead(
-          world,
-          "voice-m",
-          "Snoozing until Monday at 9 AM.",
-        );
-        yield* speak(live, 10_000, [
-          "Okay.",
-          400,
-          "Snoozed.",
-          400,
-          "Snooz|ing until Monday at nine a.m.",
-          1_000,
-        ]);
+        const { user, live } = yield* pickUntilRead(world, "voice-m", SNOOZE);
+        yield* speak(live, 10_000, ["Snoozing until Monday at 9 AM—done.", 1_200]);
+        yield* until("the result to be asked for again", () => sentOf(live, "result").length > 1);
+        assert.strictEqual(heard(user.events()).words, "");
 
-        const { speech, words } = heard(user.events());
-        assert.strictEqual(speech, 6 * 3);
-        assert.notInclude(words, "Snoozed.");
-        assert.include(words, "Snoozing until Monday at nine a.m.");
+        yield* speak(live, 20_000, [SNOOZE, 1_000]);
+        assert.strictEqual(heard(user.events()).words, SNOOZE);
       }).pipe(Effect.provide(layerVoice(world)));
     },
   );
 
-  it.effect("does not read the next card over a result the voice has just started", () => {
+  it.effect("plays a result whose words lie on the timeline far from the guess before it", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(world, "voice-n", MERGE);
+      // The endpoint's timeline ran ahead of its audio between the two replies.
+      yield* speak(live, 10_000, ["Merged.", 400]);
+      yield* speak(live, 12_800, [MERGE, 1_000]);
+      const { words, whole } = heard(user.events());
+      assert.strictEqual(words, MERGE);
+      assert.isTrue(whole);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect("reads the next card only once the result being checked has played", () => {
     const world = makeWorld();
     return Effect.gen(function* () {
       const lines = yield* Queue.unbounded<CeoStreamItem>();
       yield* Effect.gen(function* () {
-        const { user, live } = yield* pickUntilRead(world, "voice-n", MERGE);
+        const { user, live } = yield* pickUntilRead(world, "voice-o", MERGE);
         yield* Queue.offer(lines, NEXT_LINE);
         // The result's first word is transcribed during the pause, before its audio comes.
         yield* speak(live, 10_000, ["I will look at that one for you now.", 600, MERGE, 1_000]);
         yield* until("the next card to be read", () => sentOf(live, "card").length > 1);
 
-        assert.include(heard(user.events()).words, MERGE);
+        const events = user.events();
+        assert.strictEqual(heard(events).words, MERGE);
+        assert.isAbove(
+          events.findLastIndex((event) => event.type === "card" && event.threadId !== null),
+          events.findLastIndex((event) => event.type === "audio"),
+        );
         assert.notInclude(String(sentOf(live, "card")[1]?.content), MERGE);
       }).pipe(Effect.provide(layerVoice(world, 20, lines)));
     });
   });
 
-  it.effect("relays a result whose transcript runs two of its words together", () => {
+  it.effect("cuts all the voice still says when the user talks over a result being checked", () => {
     const world = makeWorld();
     return Effect.gen(function* () {
-      const { user, live } = yield* pickUntilRead(
-        world,
-        "voice-o",
-        "Snoozing until Monday at 9 AM.",
-      );
-      // "9" comes without a space before it, so it joins "at" like the rest of a word would.
-      yield* speak(live, 10_000, ["Snoozing until Monday at|9 AM.", 1_000]);
+      const { user, live } = yield* pickUntilRead(world, "voice-p", MERGE);
+      yield* speak(live, 10_000, ["It's merged."]);
+      // The user starts to talk, or a noise sounds like it, and the voice goes on regardless.
+      yield* user.send(audio(true), audio(true), audio(true));
+      yield* user.send(audio(false));
+      yield* speak(live, 11_000, [200, "Thread settled.", 500, "All done here.", 1_000]);
 
-      const { speech, words } = heard(user.events());
-      assert.strictEqual(speech, 5 * 3);
-      assert.include(words, "Monday at9 AM.");
+      assert.isTrue(user.events().some((event) => event.type === "audio.drop"));
+      const { words, text } = heard(user.events());
+      assert.strictEqual(words, "");
+      assert.strictEqual(text, "");
     }).pipe(Effect.provide(layerVoice(world)));
   });
+
+  it.effect(
+    "holds the voice's words over a result being checked when the user types a request, until its result",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(world, "voice-q", MERGE);
+        world.replies.push({ calls: [toolCall("skip", { readback: "Skipping it." })] });
+        yield* speak(live, 10_000, ["It's merged."]);
+        yield* user.send({ type: "typed", text: "Skip this one." });
+        yield* until("the voice to be told to stop", () => sentOf(live, "stop").length > 0);
+        yield* speak(live, 11_000, [200, "Thread settled.", 600]);
+        yield* until(
+          "the typed request's result to go in",
+          () => sentOf(live, "result").length > 1,
+        );
+        yield* speak(live, 14_000, ["Skipping it.", 1_000]);
+
+        const { words, whole } = heard(user.events());
+        assert.strictEqual(words, "Skipping it.");
+        assert.isTrue(whole);
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect(
+    "reads a result again on the next session when the endpoint drops the one it was checked on",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(world, "voice-r", MERGE);
+        yield* speak(live, 10_000, ["It's merged.", 400]);
+        yield* live.finish({ seconds: 12, reason: "expired" });
+        yield* until("the session to sleep", () => user.states().includes("asleep"));
+        yield* user.send({ type: "wake" });
+        yield* until("a new session", () => world.links.length > 1);
+        const next = yield* linkAt(world, 1);
+        yield* until("the result to be read on it", () => sentOf(next, "result").length > 0);
+        yield* speak(next, 0, [MERGE, 1_000]);
+
+        const { words, whole } = heard(user.events());
+        assert.strictEqual(words, MERGE);
+        assert.isTrue(whole);
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect(
+    "cuts the voice's guess until it pauses when its transcript has no timeline, then relays it as before",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(world, "voice-s", MERGE);
+        yield* speak(live, 0, ["It's merged.", 300, "Thread settled.", 1_500, MERGE, 1_000], {
+          untimed: true,
+        });
+
+        const { words, whole } = heard(user.events());
+        assert.strictEqual(words, MERGE);
+        assert.isTrue(whole);
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
 
   it.effect(
     "streams silence to the endpoint while the mic is muted, since a session without input audio never starts",
