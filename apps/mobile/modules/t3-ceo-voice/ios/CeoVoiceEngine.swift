@@ -96,7 +96,11 @@ final class CeoVoiceEngine: @unchecked Sendable {
   private var cueStoppedAt: TimeInterval?
   private var interrupted = false
   private var voiceProcessing = false
-  private var scheduled = 0
+  /// Speech queued and not yet played back, oldest first. A restart or rebuild schedules it again.
+  private var unplayed: [AVAudioPCMBuffer] = []
+  private var unplayedFrames = 0
+  /// Two minutes of speech; anything past it while the engine stays down is dropped.
+  private static let maxUnplayedFrames = CeoVoicePcm.sampleRate * 120
   private var generation = 0
   private var playing = false
   private var rebuildSchedule = RebuildSchedule()
@@ -337,11 +341,12 @@ final class CeoVoiceEngine: @unchecked Sendable {
   }
 
   /// Builds a fresh engine on a freshly configured session: after a route change, a call or Siri,
-  /// a media-services reset, or a switch between talk and read-aloud.
+  /// a media-services reset, or a switch between talk and read-aloud. Speech not yet played
+  /// carries over.
   private func rebuildEngine(reason: String) throws {
     rebuildSchedule.cancel()
     removeObservers()
-    dropPlaybackLocked()
+    generation += 1
     teardownEngineLocked()
     do {
       try configureSession()
@@ -352,7 +357,8 @@ final class CeoVoiceEngine: @unchecked Sendable {
       throw error
     }
     observe()
-    CeoVoiceLog.note("engine restarted: \(reason)")
+    replayUnplayedLocked()
+    CeoVoiceLog.note("engine rebuilt: \(reason); \(formatsNote())")
     delegate?.ceoVoiceRoute(Self.routeInfo())
   }
 
@@ -370,6 +376,27 @@ final class CeoVoiceEngine: @unchecked Sendable {
       delegate?.ceoVoiceError(error.localizedDescription)
       return false
     }
+  }
+
+  /// Starts the same engine again after a change that stopped it at the same formats; a rebuild
+  /// if that fails.
+  private func restartForSystem() {
+    guard running, let engine else { return }
+    guard rebuildBudget.spend(at: ProcessInfo.processInfo.systemUptime) else {
+      delegate?.ceoVoiceError(EngineError.unsettledRoute.localizedDescription)
+      return
+    }
+    do {
+      engine.prepare()
+      try engine.start()
+    } catch {
+      CeoVoiceLog.note("restart failed: \(error.localizedDescription); rebuilding")
+      rebuildForSystem(reason: "the engine would not start again")
+      return
+    }
+    replayUnplayedLocked()
+    if cueOn { startCueLocked() }
+    CeoVoiceLog.note("engine started again; \(formatsNote())")
   }
 
   private func removeObservers() {
@@ -424,7 +451,8 @@ final class CeoVoiceEngine: @unchecked Sendable {
   /// burst, which runs once the burst settles, if the engine still needs it then.
   private func configurationChanged() {
     guard running, !interrupted else { return }
-    CeoVoiceLog.note("audio configuration changed; engine \(engine?.isRunning == true ? "running" : "stopped")")
+    CeoVoiceLog.note(
+      "audio configuration changed; engine \(engine?.isRunning == true ? "running" : "stopped"); \(formatsNote())")
     rebuildSchedule.changed(at: ProcessInfo.processInfo.systemUptime)
     queue.asyncAfter(deadline: .now() + RebuildSchedule.settle) { [weak self] in
       guard let self, rebuildSchedule.fire(at: ProcessInfo.processInfo.systemUptime) else { return }
@@ -438,9 +466,23 @@ final class CeoVoiceEngine: @unchecked Sendable {
     switch ConfigurationChange.decide(engineRunning: engineRunning, formatsChanged: formatsChanged()) {
     case .keep:
       CeoVoiceLog.note("audio configuration settled; the engine kept running")
+    case .restart:
+      restartForSystem()
     case .rebuild:
-      rebuildForSystem(reason: engineRunning ? "the audio format changed" : "the audio route changed")
+      rebuildForSystem(reason: "the audio format changed")
     }
+  }
+
+  /// The hardware formats now, for the log: no audio, no names.
+  private func formatsNote() -> String {
+    guard let engine else { return "no engine" }
+    let output = engine.outputNode.outputFormat(forBus: 0)
+    var note = "out \(Int(output.sampleRate)) Hz \(output.channelCount) ch"
+    if builtInput != nil {
+      let input = engine.inputNode.outputFormat(forBus: 0)
+      note += ", in \(Int(input.sampleRate)) Hz \(input.channelCount) ch"
+    }
+    return note
   }
 
   private func formatsChanged() -> Bool {
@@ -550,41 +592,58 @@ final class CeoVoiceEngine: @unchecked Sendable {
   }
 
   private func enqueueLocked(_ base64: String) {
-    guard running, !interrupted, let player, let playFormat,
+    guard running, !interrupted, let playFormat,
       let samples = CeoVoicePcm.floats(fromBase64: base64),
       let buffer = AVAudioPCMBuffer(
         pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(samples.count)),
       let channel = buffer.floatChannelData?[0]
     else { return }
-    // Speech that arrives while the engine is down is dropped; the rebuild starts clean.
-    guard engine?.isRunning == true else {
-      engineStoppedUnexpectedly()
-      return
-    }
     buffer.frameLength = AVAudioFrameCount(samples.count)
     samples.withUnsafeBufferPointer { source in
       guard let base = source.baseAddress else { return }
       channel.update(from: base, count: samples.count)
     }
-    let scheduledIn = generation
-    scheduled += 1
-    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-      self?.queue.async { self?.played(scheduledIn) }
-    }
-    guard playIfRunning(player) else { return }
+    guard unplayedFrames + Int(buffer.frameLength) <= Self.maxUnplayedFrames else { return }
+    unplayed.append(buffer)
+    unplayedFrames += Int(buffer.frameLength)
     if !playing {
       playing = true
       delegate?.ceoVoicePlayback(playing: true)
     }
+    // While the engine is down the speech waits in `unplayed` for the restart.
+    guard let player, engine?.isRunning == true else {
+      engineStoppedUnexpectedly()
+      return
+    }
+    schedule(buffer, on: player)
+    playIfRunning(player)
   }
 
+  private func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
+    let scheduledIn = generation
+    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+      self?.queue.async { self?.played(scheduledIn) }
+    }
+  }
+
+  /// One player plays its buffers in order, so each callback is for the oldest unplayed one.
   private func played(_ scheduledIn: Int) {
-    guard scheduledIn == generation else { return }
-    scheduled = max(0, scheduled - 1)
-    if scheduled == 0, playing {
+    guard scheduledIn == generation, !unplayed.isEmpty else { return }
+    unplayedFrames -= Int(unplayed.removeFirst().frameLength)
+    if unplayed.isEmpty, playing {
       playing = false
       delegate?.ceoVoicePlayback(playing: false)
     }
+  }
+
+  /// After a restart or rebuild: the speech not yet played starts again on the running player.
+  /// The buffer cut off by the stop plays again from its start, at most a chunk of repeat.
+  private func replayUnplayedLocked() {
+    generation += 1
+    guard let player, engine?.isRunning == true else { return }
+    player.stop()
+    for buffer in unplayed { schedule(buffer, on: player) }
+    playIfRunning(player)
   }
 
   private func clearLocked() {
@@ -595,7 +654,8 @@ final class CeoVoiceEngine: @unchecked Sendable {
   /// Drops queued speech: buffers stopped here report back under the old generation and are ignored.
   private func dropPlaybackLocked() {
     generation += 1
-    scheduled = 0
+    unplayed = []
+    unplayedFrames = 0
     player?.stop()
     if playing {
       playing = false

@@ -29,23 +29,28 @@ struct RebuildSchedule {
 
 /// What a settled burst of changes calls for.
 enum RebuildDecision: Equatable {
+  /// New hardware formats: a new engine, connected for them.
   case rebuild
+  /// Stopped at the same formats: start the same engine again. A new engine would set up voice
+  /// processing again, which can itself report another change.
+  case restart
   /// The engine came through running, at the formats it was built with.
   case keep
 }
 
 enum ConfigurationChange {
-  /// A stopped engine is always rebuilt; a running one only when the hardware formats changed.
+  /// A stopped engine is never left stopped; a new one is built only for new formats.
   static func decide(engineRunning: Bool, formatsChanged: Bool) -> RebuildDecision {
-    engineRunning && !formatsChanged ? .keep : .rebuild
+    if formatsChanged { return .rebuild }
+    return engineRunning ? .keep : .restart
   }
 }
 
-/// Caps automatic rebuilds so a route that never settles ends in an error instead of a loop,
-/// counting only the last `window` seconds: a long call with many AirPods swaps stays fine.
+/// Caps automatic restarts and rebuilds so a route that never settles ends in an error instead of
+/// a loop, counting only the last `window` seconds: a long call with many AirPods swaps stays fine.
 struct RebuildBudget {
   static let window = 60.0
-  static let limit = 8
+  static let limit = 10
   private var spent: [Double] = []
 
   /// Takes one rebuild at `now`; false when `limit` already ran in the last `window` seconds.
