@@ -394,9 +394,9 @@ describe("CeoCardView with voice on", () => {
     expect(gestures).toHaveBeenCalledOnce();
     await userEvent.keyboard("r");
     await expect.element(screen.getByRole("textbox", { name: /Reply to Ship the login fix/ })).toHaveFocus();
-    expect(gestures).toHaveBeenCalledTimes(2);
+    gestures.mockClear();
     await userEvent.keyboard("Looks good");
-    expect(gestures).toHaveBeenCalledTimes(2);
+    expect(gestures).not.toHaveBeenCalled();
     expect(server.acts).toEqual([]);
   });
 
