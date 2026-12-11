@@ -287,13 +287,13 @@ final class CeoVoiceEngine: @unchecked Sendable {
     }
     let routeChange = center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { [weak self] _ in
       let route = Self.routeInfo()
-      self?.queue.async {
+      self?.queue.async { [weak self] in
         guard let self, running else { return }
         delegate?.ceoVoiceRoute(route)
       }
     }
     let reset = center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
-      self?.queue.async {
+      self?.queue.async { [weak self] in
         guard let self else { return }
         // The old session object is gone: configure the new one before rebuilding.
         try? configureSession()
