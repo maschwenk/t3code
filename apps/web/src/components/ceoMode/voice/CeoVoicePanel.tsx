@@ -1,4 +1,8 @@
-import type { CeoVoiceBubble, CeoVoiceView } from "@t3tools/client-runtime/ceo-voice";
+import type {
+  CeoVoiceBubble,
+  CeoVoiceFailureReason,
+  CeoVoiceView,
+} from "@t3tools/client-runtime/ceo-voice";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
@@ -10,25 +14,32 @@ import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Kbd } from "../../ui/kbd";
+import { ceoVoiceBubbleParts, type CeoVoiceUnheard } from "./ceoVoiceHeard";
 import type { CeoMicProblem } from "./ceoVoiceMic";
 
 // The card itself has the full text: a short look back keeps the card and its keys in view.
 const BUBBLES_SHOWN = 3;
 
 /**
- * Voice and read-aloud above the card: where the voice is (connecting, live, asleep, capped),
- * the mic switch, what was said, a box to type to it, and today's spend against the cap.
+ * Voice and read-aloud above the card: where the voice is (connecting, live, asleep, paused,
+ * ended), the mic switch, what was said, a box to type to it, and today's spend against the cap.
  */
 export function CeoVoicePanel(props: {
   readonly view: CeoVoiceView | null;
+  readonly paused: boolean;
+  readonly unheard: CeoVoiceUnheard;
   readonly micWanted: boolean;
   readonly micProblem: CeoMicProblem | null;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly onMicToggle: () => void;
   readonly onTyped: (text: string) => void;
+  /** A click on the panel: starts audio, and resumes or wakes the voice. */
+  readonly onGesture: () => void;
+  readonly onRetry: () => void;
 }) {
   const gt = useGT();
   const { view } = props;
+  const ended = view?.phase === "ended" && !view.textFallback ? view : null;
   const [draft, setDraft] = useState("");
   const micKey = shortcutLabelForCommand(props.keybindings, "ceo.mic", {
     context: { ceoModeOpen: true },
@@ -46,11 +57,22 @@ export function CeoVoicePanel(props: {
       aria-label={gt`Voice`}
       className="flex shrink-0 flex-col gap-3 border-b px-4 py-3"
       data-ceo-voice-panel
-      data-ceo-voice-phase={view?.phase ?? "starting"}
+      data-ceo-voice-phase={props.paused ? "paused" : (view?.phase ?? "starting")}
+      onPointerDown={props.onGesture}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <CeoVoiceStateLine view={view} micWanted={props.micWanted} />
+        <CeoVoiceStateLine view={view} paused={props.paused} micWanted={props.micWanted} />
         <div className="min-w-0 flex-1" />
+        {props.paused ? (
+          <Button size="xs" variant="outline" onClick={props.onGesture} data-ceo-voice-resume>
+            <T>Resume</T>
+          </Button>
+        ) : null}
+        {ended === null ? null : (
+          <Button size="xs" variant="outline" onClick={props.onRetry} data-ceo-voice-retry>
+            <T>Try again</T>
+          </Button>
+        )}
         <Button
           size="xs"
           variant={props.micWanted ? "default" : "outline"}
@@ -74,6 +96,11 @@ export function CeoVoicePanel(props: {
           {view.note}
         </p>
       ) : null}
+      {ended === null ? null : (
+        <p className="text-xs text-muted-foreground" role="alert" data-ceo-voice-ended>
+          <CeoVoiceEndedText reason={ended.failure?.reason ?? null} />
+        </p>
+      )}
       {bubbles.length === 0 ? null : (
         <ol
           aria-label={gt`What was said`}
@@ -82,7 +109,11 @@ export function CeoVoicePanel(props: {
           data-ceo-voice-transcript
         >
           {bubbles.slice(-BUBBLES_SHOWN).map((bubble) => (
-            <CeoVoiceBubbleRow key={`${bubble.speaker}:${bubble.turn}`} bubble={bubble} />
+            <CeoVoiceBubbleRow
+              key={`${bubble.speaker}:${bubble.turn}`}
+              bubble={bubble}
+              unheard={props.unheard.get(bubble.turn)}
+            />
           ))}
         </ol>
       )}
@@ -124,15 +155,16 @@ const formatUsd = (amount: number) => usd.format(amount);
 
 function CeoVoiceStateLine(props: {
   readonly view: CeoVoiceView | null;
+  readonly paused: boolean;
   readonly micWanted: boolean;
 }) {
   const gt = useGT();
   const view = props.view;
-  const phase = view?.phase ?? "starting";
+  const phase = props.paused ? "paused" : (view?.phase ?? "starting");
   const dot =
     phase === "live"
       ? "bg-success"
-      : phase === "asleep"
+      : phase === "asleep" || phase === "paused"
         ? "bg-muted-foreground/50"
         : phase === "capped" || phase === "ended"
           ? "bg-destructive"
@@ -140,6 +172,8 @@ function CeoVoiceStateLine(props: {
   const label = (() => {
     if (view?.reconnecting) return gt`Reconnecting…`;
     switch (phase) {
+      case "paused":
+        return gt`Paused while this window was hidden`;
       case "starting":
       case "connecting":
         return gt`Connecting…`;
@@ -170,7 +204,14 @@ function CeoVoiceStateLine(props: {
   );
 }
 
-function CeoVoiceBubbleRow({ bubble }: { readonly bubble: CeoVoiceBubble }) {
+function CeoVoiceBubbleRow({
+  bubble,
+  unheard,
+}: {
+  readonly bubble: CeoVoiceBubble;
+  /** What never played: the user talked over it. */
+  readonly unheard: ReadonlyArray<readonly [number, number]> | undefined;
+}) {
   const gt = useGT();
   const user = bubble.speaker === "user";
   return (
@@ -183,7 +224,16 @@ function CeoVoiceBubbleRow({ bubble }: { readonly bubble: CeoVoiceBubble }) {
     >
       <span className="line-clamp-3">
         <span className="sr-only">{user ? gt`You said:` : gt`Voice said:`} </span>
-        {bubble.text}
+        {ceoVoiceBubbleParts(bubble.text, unheard).map((part) =>
+          part.heard ? (
+            <span key={part.start}>{part.text}</span>
+          ) : (
+            <span key={part.start} className="text-muted-foreground/60" data-ceo-voice-unheard>
+              <span className="sr-only">{gt`Not heard:`} </span>
+              {part.text}
+            </span>
+          ),
+        )}
         {bubble.via === "typed" ? (
           <span className="ms-1 text-xs text-muted-foreground">
             <T context="a request the user typed rather than spoke">(typed)</T>
@@ -192,6 +242,18 @@ function CeoVoiceBubbleRow({ bubble }: { readonly bubble: CeoVoiceBubble }) {
       </span>
     </li>
   );
+}
+
+/** Why a voice session ended that the machine did not end for the day. */
+function CeoVoiceEndedText({ reason }: { readonly reason: CeoVoiceFailureReason | null }) {
+  switch (reason) {
+    case "unavailable":
+      return <T>Voice can't reach the realtime voice endpoint right now.</T>;
+    case "lost":
+      return <T>Voice lost its connection to this machine.</T>;
+    default:
+      return <T>The machine ended this voice session.</T>;
+  }
 }
 
 function CeoMicProblemText({ problem }: { readonly problem: CeoMicProblem }) {

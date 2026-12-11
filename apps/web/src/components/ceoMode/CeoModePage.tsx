@@ -12,7 +12,7 @@ import * as Schema from "effect/Schema";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { CrownIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { isElectron } from "../../env";
 import { randomUUID } from "../../lib/utils";
@@ -31,6 +31,7 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { armCeoChime, playCeoChime } from "./ceoChime";
 import { type CeoCallOutcome, CeoCardView, useCeoShownCard } from "./CeoCardView";
 import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
+import { createCeoSessionTally } from "./ceoSessionTally";
 import { CeoThreadPane } from "./CeoThreadPane";
 import { type CeoViewMode, ceoViewModesReady, useCeoViewMode } from "./ceoViewMode";
 import { CeoVoicePanel, CeoVoiceStoppedNote } from "./voice/CeoVoicePanel";
@@ -138,17 +139,23 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const line = live.data?.line ?? null;
   const fleet = live.data?.fleet ?? null;
   const switchedOff = isCeoModeError(live.failure) && live.failure.reason === "disabled";
+  // The card view is up: voice reads and acts only on cards the user can see.
+  const showsCards = !switchedOff && !(live.error !== null && line === null);
   // Why voice went back to text (today's cap, not set up), until the user picks a mode again.
   const [voiceStopped, setVoiceStopped] = useState<CeoVoiceView | null>(null);
+  const [tally] = useState(createCeoSessionTally);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the session tally's memory of cards current, so an action the voice reports after its card left the line still counts
+  useEffect(() => tally.seeLine(line), [line, tally]);
   const voice = useCeoVoice({
     environmentId,
-    on: viewMode !== "text",
+    on: viewMode !== "text" && showsCards,
     micWanted: viewMode === "voice",
     onMicFailed: () => setViewMode("read_aloud"),
     onTextFallback: (ended) => {
       setVoiceStopped(ended);
       setViewMode("text");
     },
+    onAction: (action) => tally.countVoice(action),
   });
   const voiceView = voice.view;
   // While voice is on, the screen shows the card it is on, so what is said acts on what is shown.
@@ -157,6 +164,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const pickMode = (mode: CeoViewMode) => {
     setVoiceStopped(null);
     setViewMode(mode);
+    if (mode !== "text") voice.gesture();
   };
 
   const openThread = (target: CeoCard) =>
@@ -244,11 +252,15 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
             {viewMode === "text" ? null : (
               <CeoVoicePanel
                 view={voiceView}
+                paused={voice.paused}
+                unheard={voice.unheard}
                 micWanted={viewMode === "voice"}
                 micProblem={voice.micProblem}
                 keybindings={keybindings}
                 onMicToggle={() => pickMode(viewMode === "voice" ? "read_aloud" : "voice")}
                 onTyped={voice.typed}
+                onGesture={voice.gesture}
+                onRetry={voice.retry}
               />
             )}
             <CeoCardView
@@ -281,7 +293,10 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 )
               }
               onOpenThread={openThread}
-              onGesture={armCeoChime}
+              onGesture={() => {
+                armCeoChime();
+                voice.gesture();
+              }}
               chime={playCeoChime}
               onMicToggle={
                 viewMode === "text"
@@ -289,6 +304,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                   : () => pickMode(viewMode === "voice" ? "read_aloud" : "voice")
               }
               voiceActions={voiceView?.actions}
+              tally={tally}
             />
           </aside>
         </div>

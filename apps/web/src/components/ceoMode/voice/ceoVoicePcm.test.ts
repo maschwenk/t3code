@@ -4,6 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import {
   base64Pcm16ToFloat32,
   bytesToBase64,
+  ceoPcm16DurationMs,
   CEO_VOICE_CHUNK_SAMPLES,
   CEO_VOICE_RATE,
   encodePcm16Chunk,
@@ -77,4 +78,12 @@ it("turns 48 kHz mic audio into 40 ms chunks of 24 kHz PCM16, as fast as it is c
   // A half-scale sine has an RMS of about 0.354 of full scale.
   const steady = chunks.at(-1)!;
   expect(steady.level / 32_768).toBeCloseTo(0.354, 1);
+});
+
+it("knows how long the voice's audio plays from its base64 length, without decoding it", () => {
+  const halfSecond = bytesToBase64(new Uint8Array(new Int16Array(12_000).buffer));
+  expect(ceoPcm16DurationMs(halfSecond)).toBe(500);
+  // One sample and a stray odd byte: the odd byte plays nothing.
+  expect(ceoPcm16DurationMs(bytesToBase64(new Uint8Array(3)))).toBeCloseTo(1 / 24, 6);
+  expect(ceoPcm16DurationMs(bytesToBase64(new Uint8Array(2)))).toBeCloseTo(1 / 24, 6);
 });

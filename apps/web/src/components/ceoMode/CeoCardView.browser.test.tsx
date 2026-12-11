@@ -26,6 +26,7 @@ import {
   type CeoWorkStarted,
   useCeoShownCard,
 } from "./CeoCardView";
+import { type CeoSessionTallyStore, createCeoSessionTally } from "./ceoSessionTally";
 
 const AS_OF = "2026-12-11T15:00:00.000Z";
 /** Five seconds after `AS_OF`: the end of an undo window opened then. */
@@ -302,6 +303,9 @@ function Harness(props: {
   readonly chime?: () => void;
   readonly onOpenThread?: (card: CeoCard) => void;
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
+  /** Voice is on: Space is the mic. */
+  readonly onMicToggle?: () => void;
+  readonly tally?: CeoSessionTallyStore;
 }) {
   const current = useSyncExternalStore(props.server.subscribe, props.server.getLine);
   const shown = useCeoShownCard(current);
@@ -317,12 +321,71 @@ function Harness(props: {
       onWorkStarted={props.onWorkStarted ?? (() => undefined)}
       onGesture={() => undefined}
       chime={props.chime ?? (() => undefined)}
+      onMicToggle={props.onMicToggle}
+      tally={props.tally}
     />
   );
 }
 
 const shownCardTitle = () =>
   page.getByRole("region", { name: "Current card" }).getByRole("heading");
+
+describe("CeoCardView with voice on", () => {
+  it("takes Space as the mic whatever button has focus, so a click's focus never acts on the next card", async () => {
+    const server = new FakeCeoServer(
+      line([
+        card("thread-a", "Ship the login fix", {
+          brief: readyBrief("thread-a", "The login fix passed.", ["Ship it", "Hold it"]),
+        }),
+        card("thread-b", "Fix the flaky checkout test", {
+          brief: readyBrief("thread-b", "It read the clock twice.", ["Retry it", "Skip it"]),
+        }),
+      ]),
+    );
+    const micToggles = vi.fn<() => void>();
+    await using screen = await render(<Harness server={server} onMicToggle={micToggles} />);
+
+    await screen.getByRole("button", { name: /Ship it/ }).click();
+    await expect.element(shownCardTitle()).toHaveTextContent("Fix the flaky checkout test");
+    await userEvent.keyboard(" ");
+    expect(micToggles).toHaveBeenCalledOnce();
+    await userEvent.keyboard("{Enter}");
+    expect(server.acts.map((entry) => entry.threadId)).toEqual(["thread-a"]);
+
+    // R opens the reply box; Escape puts focus back on Reply, where Space is still the mic.
+    await userEvent.keyboard("r");
+    const reply = screen.getByRole("textbox", { name: /Reply to Fix the flaky checkout test/ });
+    await expect.element(reply).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toHaveFocus();
+    await userEvent.keyboard(" ");
+    expect(micToggles).toHaveBeenCalledTimes(2);
+    await expect.element(reply).not.toBeInTheDocument();
+  });
+
+  it("counts what the voice did in the session line once the cards run out", async () => {
+    const acted = card("thread-a", "Ship the login fix", {
+      brief: readyBrief("thread-a", "The login fix passed.", ["Ship it", "Hold it"]),
+    });
+    const server = new FakeCeoServer(line([acted]));
+    const tally = createCeoSessionTally();
+    tally.seeLine(server.getLine());
+    await using screen = await render(<Harness server={server} tally={tally} />);
+    server.leave("thread-a");
+    tally.countVoice({
+      key: "action-9:1",
+      threadId: acted.threadId,
+      title: acted.title,
+      outcome: "pending",
+      summary: "Ship it",
+      actionId: "action-9",
+      undoUntilMs: Date.parse(COMMITS_AT),
+    });
+    await expect
+      .element(screen.getByText("This session: 1 card, 1 sent, 0 settled, 0 snoozed"))
+      .toBeVisible();
+  });
+});
 
 describe("CeoCardView", () => {
   it("walks the line with keys: numbers answer, letters run the fixed actions, typing in the reply box stays text", async () => {

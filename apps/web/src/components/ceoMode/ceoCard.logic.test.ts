@@ -20,8 +20,10 @@ import {
   ceoShownCard,
   ceoTallyKey,
   ceoVoicePendingAction,
+  ceoVoiceTallyKey,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
+import { createCeoSessionTally } from "./ceoSessionTally";
 
 function briefWith(options: ReadonlyArray<CeoBriefOption>, recommended: number): CeoBriefState {
   return {
@@ -380,5 +382,56 @@ describe("ceoVoicePendingAction", () => {
     expect(ceoVoicePendingAction(done, lineOf([], [listed]))).toBeNull();
     expect(ceoVoicePendingAction(stale, lineOf([], [listed]))).toBeNull();
     expect(ceoVoicePendingAction(null, lineOf([], [listed]))).toBeNull();
+  });
+});
+
+describe("what the voice did, in the session's count", () => {
+  const acted = card(briefWith([sends, waitsForMonday, callsItDone, looksLater], 0), null);
+  const voiceDid = (summary: string, actionId = "action-1") => ({
+    key: `${actionId}:1`,
+    threadId: acted.threadId,
+    title: acted.title,
+    outcome: "pending" as const,
+    summary,
+    actionId,
+    undoUntilMs: Date.parse("2026-12-11T15:00:05.000Z"),
+  });
+
+  it("counts a picked option as what it does, as an answer on the page would", () => {
+    expect(ceoVoiceTallyKey(voiceDid("Run it in production"), acted)).toBe("sent");
+    expect(ceoVoiceTallyKey(voiceDid("Wait for Monday"), acted)).toBe("snoozed");
+    expect(ceoVoiceTallyKey(voiceDid("Call it done"), acted)).toBe("settled");
+    expect(ceoVoiceTallyKey(voiceDid("Look at it later"), acted)).toBeNull();
+    expect(ceoVoiceTallyKey(voiceDid("Run it in production, then snooze"), acted)).toBe("sent");
+    expect(ceoVoiceTallyKey(voiceDid("Look at it later, then snooze"), acted)).toBe("snoozed");
+  });
+
+  it("counts the fixed actions and typed answers by the server's summary", () => {
+    expect(ceoVoiceTallyKey(voiceDid("Settled"), acted)).toBe("settled");
+    expect(ceoVoiceTallyKey(voiceDid("Snoozed until 8 AM"), null)).toBe("snoozed");
+    expect(ceoVoiceTallyKey(voiceDid("Answered: Only the first shard"), null)).toBe("sent");
+    expect(ceoVoiceTallyKey(voiceDid("Sent: Ship it, then snooze"), null)).toBe("sent");
+  });
+
+  it("counts nothing for a skip, a request that changed nothing, or an option on an unknown card", () => {
+    const done = { ...voiceDid("Skipped"), outcome: "done" as const, actionId: null };
+    const stale = { ...voiceDid("The thread moved on"), outcome: "stale" as const, actionId: null };
+    expect(ceoVoiceTallyKey(done, acted)).toBeNull();
+    expect(ceoVoiceTallyKey(stale, acted)).toBeNull();
+    expect(ceoVoiceTallyKey(voiceDid("Run it in production"), null)).toBeNull();
+  });
+
+  it("counts each spoken action once, against a card the line already dropped, and takes an undone one back", () => {
+    const tally = createCeoSessionTally();
+    tally.seeLine(lineOf([acted]));
+    // The action leaves the line before the voice's event about it arrives.
+    tally.seeLine(lineOf([]));
+    tally.countVoice(voiceDid("Run it in production", "action-1"));
+    tally.countVoice(voiceDid("Run it in production", "action-1"));
+    tally.countVoice(voiceDid("Call it done", "action-2"));
+    tally.count("action-3", "snoozed");
+    expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 1, snoozed: 1 });
+    tally.undone("action-1");
+    expect(tally.getSnapshot()).toEqual({ sent: 0, settled: 1, snoozed: 1 });
   });
 });

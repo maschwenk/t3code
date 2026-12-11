@@ -1,7 +1,20 @@
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { bytesToBase64, CEO_VOICE_RATE } from "./ceoVoicePcm";
 import { createCeoVoicePlayer } from "./ceoVoicePlayer";
+
+/** A real click first: browsers run an AudioContext only after one. */
+async function runningAudioContext(): Promise<AudioContext> {
+  const button = document.createElement("button");
+  button.textContent = "Start audio";
+  document.body.append(button);
+  await userEvent.click(page.getByRole("button", { name: "Start audio" }));
+  button.remove();
+  const context = new AudioContext();
+  await context.resume();
+  return context;
+}
 
 const RENDER_RATE = 48_000;
 
@@ -46,8 +59,9 @@ it("drops everything queued the moment the user talks over the voice, then plays
   const player = createCeoVoicePlayer({ context, onPlayingChange: playing, cueMuted: () => false });
   // A long answer, queued faster than real time, as the server sends it.
   for (let chunk = 0; chunk < 10; chunk++) player.play(steadyPcm(0.1, 16_000));
+  let unplayedMs = 0;
   void context.suspend(0.3).then(() => {
-    player.clear();
+    unplayedMs = player.clear();
     // The next answer arrives after the barge-in and plays at once.
     player.play(steadyPcm(0.2, -16_000));
     void context.resume();
@@ -61,7 +75,46 @@ it("drops everything queued the moment the user talks over the voice, then plays
   expect(at(0.33)).toBe(0);
   expect(at(0.45)).toBeLessThan(-0.4);
   expect(loudSpan(rendered).last).toBeCloseTo(0.55, 1);
+  // The second of answer, queued from 50 ms in, had 750 ms left: what the user never heard.
+  expect(unplayedMs).toBeGreaterThan(740);
+  expect(unplayedMs).toBeLessThan(760);
   await vi.waitFor(() => expect(playing.mock.calls).toEqual([[true], [false], [true], [false]]));
+});
+
+it("never counts the voice as playing while the speakers are suspended, so no heartbeat keeps it billed", async () => {
+  const context = new AudioContext();
+  await context.suspend();
+  const playing = vi.fn<(playing: boolean) => void>();
+  const player = createCeoVoicePlayer({ context, onPlayingChange: playing, cueMuted: () => false });
+  expect(player.play(steadyPcm(0.5, 16_000))).toBe(false);
+  player.setWorkingCue(true);
+  expect(playing).not.toHaveBeenCalled();
+  expect(player.clear()).toBe(0);
+  player.close();
+  await context.close();
+});
+
+it("drops the queue and reports not playing when the speakers suspend mid-answer", async () => {
+  const context = await runningAudioContext();
+  const playing = vi.fn<(playing: boolean) => void>();
+  const dropped = vi.fn<(unplayedMs: number) => void>();
+  const player = createCeoVoicePlayer({
+    context,
+    onPlayingChange: playing,
+    onDropped: dropped,
+    cueMuted: () => false,
+  });
+  expect(player.play(steadyPcm(2, 16_000))).toBe(true);
+  expect(playing.mock.calls).toEqual([[true]]);
+  await context.suspend();
+  await vi.waitFor(() => expect(playing.mock.calls).toEqual([[true], [false]]));
+  expect(dropped).toHaveBeenCalledOnce();
+  expect(dropped.mock.calls[0]![0]).toBeGreaterThan(1_500);
+  // Still suspended: the next chunk is dropped too, and nothing claims to play.
+  expect(player.play(steadyPcm(0.2, 16_000))).toBe(false);
+  expect(playing.mock.calls).toEqual([[true], [false]]);
+  player.close();
+  await context.close();
 });
 
 it("plays a soft working sound while asked, never over speech, and not when CEO mode's sounds are muted", async () => {

@@ -246,3 +246,32 @@ export function ceoTallyKey(card: CeoCard, action: CeoCardAction): keyof CeoSess
       return null;
   }
 }
+
+/**
+ * Which count an action the voice took adds to. Its event names no kind, so this reads the
+ * summary the server writes for the card it acted on: an option's label (", then snooze" when a
+ * snooze was asked with it), "Settled", "Snoozed…", "Answered: …" or "Sent: …".
+ */
+export function ceoVoiceTallyKey(
+  action: CeoVoiceAction,
+  card: CeoCard | null,
+): keyof CeoSessionTally | null {
+  if (action.outcome !== "pending") return null;
+  if (card !== null && card.brief.status === "ready") {
+    const options = card.brief.brief.options;
+    const picked = options.findIndex((option) => option.label === action.summary);
+    if (picked !== -1) return ceoTallyKey(card, { kind: "option", index: picked });
+    const snoozedAfter = options.findIndex(
+      (option) => `${option.label}, then snooze` === action.summary,
+    );
+    if (snoozedAfter !== -1) {
+      return ceoAnswerStartsWork(card, { kind: "option", index: snoozedAfter })
+        ? "sent"
+        : "snoozed";
+    }
+  }
+  if (action.summary === "Settled") return "settled";
+  if (action.summary.startsWith("Snoozed")) return "snoozed";
+  if (action.summary.startsWith("Answered: ") || action.summary.startsWith("Sent: ")) return "sent";
+  return null;
+}
