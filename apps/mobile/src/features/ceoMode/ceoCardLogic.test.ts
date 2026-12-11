@@ -84,6 +84,7 @@ function card(threadId: string, overrides: Partial<CeoCard> = {}): CeoCard {
     briefKey: `${threadId}:run-1`,
     skipped: false,
     question: null,
+    questionUnread: false,
     brief: { status: "ready", brief: brief(threadId) },
     ...overrides,
   };

@@ -108,6 +108,7 @@ const card = (brief: CeoBriefState, pendingQuestion: CeoPendingQuestion | null):
   briefKey: "key-1",
   skipped: false,
   question: pendingQuestion,
+  questionUnread: false,
   brief,
 });
 

@@ -76,6 +76,7 @@ export function voiceCard(overrides: Partial<CeoCard> = {}): CeoCard {
     briefKey: "run:voice|-|-|active",
     skipped: false,
     question: null,
+    questionUnread: false,
     brief: { status: "ready", brief: voiceBrief() },
     ...overrides,
   };
