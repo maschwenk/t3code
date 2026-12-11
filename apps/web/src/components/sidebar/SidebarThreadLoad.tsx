@@ -54,22 +54,20 @@ function usageParts(gt: GT, usage: ThreadLoadUsage) {
   return parts;
 }
 
-/** CPU, memory and spend for a thread over a floor, with the parts over it in warning color. */
+/**
+ * The parts of a thread's CPU, memory and spend that are over a floor, in warning color. The
+ * rest, and what makes them up, is in the hover breakdown: a sidebar line has no room for it.
+ */
 export function SidebarThreadLoadBadge(props: {
   readonly environmentId: EnvironmentId;
   readonly entry: ThreadLoadEntry;
-  /** One-line rows show only the parts over a floor. */
-  readonly compact?: boolean;
   readonly className?: string;
 }) {
   const gt = useGT();
   const { entry } = props;
   const over = (reason: ThreadLoadReason) => entry.reasons.includes(reason);
   const parts = usageParts(gt, entry);
-  const shown =
-    props.compact === true && entry.reasons.length > 0
-      ? parts.filter((part) => over(part.reason))
-      : parts;
+  const shown = entry.reasons.length > 0 ? parts.filter((part) => over(part.reason)) : parts;
   const cores = formatThreadLoadCores(entry.cpuCores);
   const memory = formatThreadLoadMemory(entry.memoryBytes);
   const cost = formatThreadLoadUsd(entry.usdPerHour);
@@ -188,6 +186,19 @@ function ThreadLoadBreakdown(props: {
   ];
   return (
     <div className="flex flex-col gap-2.5 py-1" data-testid="sidebar-thread-load-breakdown">
+      {/* The row shows only what is over a floor; the card shows all three. */}
+      <p className="font-medium tabular-nums">
+        {usageParts(gt, entry).map((part, index) => (
+          <span key={part.reason}>
+            {index > 0 ? <span className="text-muted-foreground"> · </span> : null}
+            <span
+              className={entry.reasons.includes(part.reason) ? "text-warning-foreground" : undefined}
+            >
+              {part.text}
+            </span>
+          </span>
+        ))}
+      </p>
       {entry.leftRunning ? (
         <p className="text-warning-foreground">
           <T>No agent is working, but processes it started are still running.</T>

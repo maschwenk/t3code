@@ -939,7 +939,8 @@ describe("sidebar thread load", () => {
       </SidebarProvider>,
     );
     const badge = screen.getByTestId(`sidebar-thread-load-${heavy.id}`);
-    await expect.element(badge).toHaveTextContent("2.5 cores · 9.2 GB · $31/h");
+    // Only the parts over a floor show on the row; the rest is in the breakdown.
+    await expect.element(badge).toHaveTextContent("2.5 cores · $31/h");
     await expect.element(screen.getByText("Thread 2").first()).toBeVisible();
     expect(screen.container.querySelectorAll("[data-testid^=sidebar-thread-load-]")).toHaveLength(
       1,

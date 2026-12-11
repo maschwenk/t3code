@@ -18,8 +18,10 @@ export function sidebarRowItemFlexClassName(token: SidebarRowToken, titleStretch
         ? "min-w-12 basis-0 grow-[100]"
         : "min-w-12 max-w-max basis-0 grow-[100]";
     case "projectName":
-    case "load":
       return SHARED_TEXT_CLASS_NAME;
+    // Only the parts over a floor show, so it is short: neighbours give way first.
+    case "load":
+      return "min-w-0 max-w-max shrink-[0.1]";
     case "branch":
     case "environment":
       return token.form === "compact" ? "shrink-0" : SHARED_TEXT_CLASS_NAME;

@@ -1409,15 +1409,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         className={loadClassName}
       />
     );
-  const compactLoadBadge =
-    threadLoad === null ? null : (
-      <SidebarThreadLoadBadge
-        environmentId={thread.environmentId}
-        entry={threadLoad}
-        compact
-        className={loadClassName}
-      />
-    );
 
   const environmentIcon = (
     <EnvironmentMachineIcon
@@ -1802,7 +1793,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {multiline ? titleLineItems : null}
             {pinIndicator}
             {hostPressureIcon}
-            {multiline || !shows("load") ? null : compactLoadBadge}
+            {multiline || !shows("load") ? null : loadBadge}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
             {isRegeneratingTitle ? (
