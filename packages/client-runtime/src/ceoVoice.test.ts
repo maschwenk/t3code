@@ -238,6 +238,30 @@ describe("createCeoVoiceSession: what comes down", () => {
     ]);
   });
 
+  it("starts a new bubble for a reconnected stream's first turn, which the server numbers 0 again", () => {
+    const h = harness();
+    h.state("live");
+    const assistant = (text: string) =>
+      ({ type: "transcript", turn: 0, speaker: "assistant", via: "voice", text }) as const;
+    h.connections[0]!.emit(assistant("Fix the login loop. "));
+    h.connections[0]!.emit({
+      type: "transcript",
+      turn: 1,
+      speaker: "user",
+      via: "voice",
+      text: "Skip it.",
+    });
+    h.connections[0]!.end({ kind: "failed", reason: "lost", message: "dropped" });
+    h.clock.advance(1_000);
+    h.state("live");
+    h.connections[1]!.emit(assistant("Next: the flaky checkout test."));
+    expect(h.session.getView().bubbles).toEqual([
+      { turn: 0, speaker: "assistant", via: "voice", text: "Fix the login loop. " },
+      { turn: 1, speaker: "user", via: "voice", text: "Skip it." },
+      { turn: 2, speaker: "assistant", via: "voice", text: "Next: the flaky checkout test." },
+    ]);
+  });
+
   it("keeps the last 12 bubbles", () => {
     let bubbles = appendCeoVoiceTranscript([], {
       turn: 0,
@@ -331,6 +355,30 @@ describe("createCeoVoiceSession: playback reports", () => {
     expect(h.session.getView().playing).toBe(false);
     h.clock.advance(20_000);
     expect(h.sentEvents().filter((event) => event.type === "playback")).toHaveLength(3);
+  });
+
+  it("stops reporting playback the moment the user talks over the voice, then reports the next answer", async () => {
+    const h = harness();
+    h.state("live");
+    h.connections[0]!.emit({ type: "audio", pcm: "long answer" });
+    h.session.playbackChanged(true);
+    // The drop lands just before a heartbeat, inside the 250 ms a drained queue waits.
+    h.clock.advance(4_900);
+    h.connections[0]!.emit({ type: "audio.drop" });
+    h.session.playbackChanged(false);
+    expect(h.session.getView().playing).toBe(false);
+    h.clock.advance(10_000);
+    await h.answerAll();
+    expect(h.sentEvents().filter((event) => event.type === "playback")).toEqual([
+      { type: "playback", playing: true },
+    ]);
+    h.connections[0]!.emit({ type: "audio", pcm: "next answer" });
+    h.session.playbackChanged(true);
+    await h.answerAll();
+    expect(h.sentEvents().filter((event) => event.type === "playback")).toEqual([
+      { type: "playback", playing: true },
+      { type: "playback", playing: true },
+    ]);
   });
 });
 
@@ -449,6 +497,20 @@ describe("createCeoVoiceSession: asleep, muted and interrupted", () => {
     expect(types(h.sentEvents())).toEqual(["unmute", "audio", "mute"]);
   });
 
+  it("drops the mic audio held while asleep when the user mutes, so none of it goes up later", async () => {
+    const h = harness();
+    h.state("asleep");
+    for (let chunk = 0; chunk < 10; chunk++) h.mic(false, `before-mute-${chunk}`);
+    h.session.mute();
+    h.session.unmute();
+    h.mic(true, "loud-0");
+    h.mic(true, "loud-1");
+    await h.answerAll();
+    await h.answerAll();
+    const audio = h.sentEvents().flatMap((event) => (event.type === "audio" ? [event.pcm] : []));
+    expect(audio).toEqual(["loud-0", "loud-1"]);
+  });
+
   it("sends no mic audio while the platform is interrupted", () => {
     const h = harness();
     h.state("live");
@@ -509,6 +571,25 @@ describe("createCeoVoiceSession: ending", () => {
       seq: 0,
       events: [{ type: "typed", text: "Settle it" }],
     });
+  });
+
+  it("stops a dropped stream's audio and playback reports, so none reach the next stream", async () => {
+    const h = harness();
+    h.state("live");
+    h.connections[0]!.emit({ type: "audio", pcm: "old answer" });
+    h.session.playbackChanged(true);
+    await h.answerAll();
+    h.connections[0]!.end({ kind: "failed", reason: "lost", message: "dropped" });
+    expect(h.audio.clears).toBe(1);
+    expect(h.session.getView().playing).toBe(false);
+    h.clock.advance(1_000);
+    h.state("connecting");
+    h.clock.advance(20_000);
+    await h.answerAll();
+    const toNewStream = h.sends
+      .filter((send) => send.input.voiceSessionId === "voice-2")
+      .flatMap((send) => send.input.events);
+    expect(toNewStream.filter((event) => event.type === "playback")).toEqual([]);
   });
 
   it("gives up after four failed reconnects", () => {
