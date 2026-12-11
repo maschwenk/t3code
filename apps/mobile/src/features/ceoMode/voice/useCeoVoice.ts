@@ -10,47 +10,75 @@ import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react
 import { connectionAtomRuntime } from "../../../connection/runtime";
 import {
   acquireAudioSession,
-  activateAudioSession,
+  endVoiceCall,
   isAudioSessionOwner,
-  releaseAudioSession,
+  runVoiceCallTask,
 } from "../../../lib/audioSession";
 import { uuidv4 } from "../../../lib/uuid";
 import { ceoVoiceAudio, type CeoVoiceRoute } from "../../../native/ceoVoiceAudio";
 import { appAtomRegistry } from "../../../state/atom-registry";
+import { type CeoHeadsetCommand, ceoHeadsetAction } from "./ceoVoiceRules";
 
 /** Why voice could not run on this phone, apart from the server's own answer. */
 export type CeoVoiceProblem =
   /** A dictation holds the audio, or took it. */
   | { readonly kind: "busy" }
   | { readonly kind: "permission" }
-  | { readonly kind: "audio"; readonly message: string };
+  | { readonly kind: "audio"; readonly message: string }
+  /** The voice stream ended for good: the machine stayed out of reach, or the session is over. */
+  | { readonly kind: "ended"; readonly message: string | null };
 
 export interface CeoVoice {
   readonly session: CeoVoiceSession | null;
   readonly view: CeoVoiceView | null;
   readonly route: CeoVoiceRoute | null;
-  /** False when the phone's echo cancellation could not start: speech can sound like the user. */
+  /** False when the microphone is open without echo cancellation: speech can sound like the user. */
   readonly echoCancellation: boolean;
-  /** Stops the call until `retry`. */
+  /** A call or another app took the audio and hasn't given it back; `resume` takes it back. */
+  readonly paused: boolean;
+  /** Stops the call until `retry`, or until the user switches between read-aloud and talk. */
   readonly problem: CeoVoiceProblem | null;
   readonly retry: () => void;
+  readonly resume: () => void;
+}
+
+/** The running call's way back into the audio-session queue, and its way to stop for good. */
+interface CallControls {
+  readonly run: <T>(task: () => Promise<T>) => Promise<T | null>;
+  readonly fail: (problem: CeoVoiceProblem) => void;
+  /** Whether the native microphone is open, or queued to open, as last asked. */
+  readonly micOpen: () => boolean;
+  readonly setMicOpen: (open: boolean) => void;
 }
 
 interface CallState {
   readonly session: CeoVoiceSession | null;
+  readonly controls: CallControls | null;
   readonly route: CeoVoiceRoute | null;
   readonly echoCancellation: boolean;
+  readonly paused: boolean;
 }
 
-const IDLE: CallState = { session: null, route: null, echoCancellation: true };
+const IDLE: CallState = {
+  session: null,
+  controls: null,
+  route: null,
+  echoCancellation: true,
+  paused: false,
+};
 
 const noSubscribe = () => () => {};
 const noView = () => null;
 
+const audioProblem = (error: unknown): CeoVoiceProblem => ({
+  kind: "audio",
+  message: error instanceof Error ? error.message : String(error),
+});
+
 /**
- * CEO mode's voice on one machine while `active`, muted (read-aloud) while `muted`. It holds the
- * app's audio session as a voice call and keeps running with the screen locked. Closing the
- * screen or leaving voice closes the stream, which ends the voice session and its billing.
+ * CEO mode's voice on one machine while `active`; read-aloud, which never opens the microphone,
+ * while `muted`. It survives a locked screen and a dropped connection. Every native start, switch
+ * and stop runs in the app's audio-session queue, so no exit or dictation leaves the mic open.
  */
 export function useCeoVoice(options: {
   readonly environmentId: EnvironmentId;
@@ -60,56 +88,99 @@ export function useCeoVoice(options: {
   readonly soundsMuted: boolean;
   /** What the lock screen shows. */
   readonly title: string;
+  /** A headset press or the lock screen asked to mute (true) or unmute the microphone. */
+  readonly onMuteChange: (muted: boolean) => void;
 }): CeoVoice {
-  const { environmentId, active, muted, soundsMuted, title } = options;
+  const { environmentId, active, muted, soundsMuted, title, onMuteChange } = options;
   const [call, setCall] = useState<CallState>(IDLE);
-  const [problem, setProblem] = useState<CeoVoiceProblem | null>(null);
-  // Leaving voice forgets the problem, so coming back tries again.
-  if (!active && problem !== null) setProblem(null);
+  const [failed, setFailed] = useState<{
+    readonly problem: CeoVoiceProblem;
+    readonly muted: boolean;
+  } | null>(null);
+  // Leaving voice, or switching between read-aloud and talk, tries again.
+  if (failed !== null && (!active || failed.muted !== muted)) setFailed(null);
+  const problem = failed?.problem ?? null;
   const running = active && problem === null;
-  // Later changes go through mute and unmute, without restarting the call.
-  const mutedAtStart = useEffectEvent(() => muted);
+  const mutedNow = useEffectEvent(() => muted);
   // Read when the cue turns on, so muting mid-call needs no restart.
   const cueAllowed = useEffectEvent(() => !soundsMuted);
+  const remoteCommand = useEffectEvent((command: CeoHeadsetCommand, session: CeoVoiceSession) => {
+    const action = ceoHeadsetAction(command, {
+      asleep: session.getView().phase === "asleep",
+      muted,
+    });
+    if (action === "wake") session.wake();
+    else if (action === "mute") onMuteChange(true);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts and stops the native voice call and its stream with the screen
   useEffect(() => {
     const audio = ceoVoiceAudio;
     if (!running || audio === null) return;
-    const startMuted = mutedAtStart();
     let disposed = false;
     let session: CeoVoiceSession | null = null;
+    let interrupted = false;
     const listeners: Array<{ remove(): void }> = [];
     let token: ReturnType<typeof acquireAudioSession> | null = null;
     const stopEverything = () => {
       session?.close();
       for (const listener of listeners) listener.remove();
       listeners.length = 0;
-      const held = token;
-      void audio
-        .stop()
-        .catch(() => {})
-        .finally(() => {
-          if (held !== null) void releaseAudioSession(held).catch(() => {});
-        });
+      if (token !== null) {
+        void endVoiceCall(token, (deactivate) => audio.stop({ deactivate })).catch(() => {});
+      }
     };
     const fail = (next: CeoVoiceProblem) => {
       if (disposed) return;
       disposed = true;
       stopEverything();
-      setProblem(next);
+      setFailed({ problem: next, muted: mutedNow() });
     };
     token = acquireAudioSession("voice", () => fail({ kind: "busy" }));
     const owned = token;
+    let micOpen = false;
+    const controls: CallControls = {
+      run: (task) => runVoiceCallTask(owned, task),
+      fail,
+      micOpen: () => micOpen,
+      setMicOpen: (open) => {
+        micOpen = open;
+      },
+    };
+    // Listening before the start, so nothing the engine says while starting is missed.
+    listeners.push(
+      audio.addListener("onMic", (chunk) => session?.micAudio(chunk)),
+      audio.addListener("onPlayback", ({ playing }) => session?.playbackChanged(playing)),
+      audio.addListener("onRemoteCommand", ({ command }) => {
+        if (session !== null) remoteCommand(command, session);
+      }),
+      audio.addListener("onInterruption", ({ interrupted: next }) => {
+        if (disposed) return;
+        interrupted = next;
+        session?.audioInterrupted(next);
+        setCall((current) => ({ ...current, paused: next }));
+      }),
+      audio.addListener("onRoute", (route) => {
+        if (!disposed) setCall((current) => ({ ...current, route }));
+      }),
+      audio.addListener("onError", ({ message }) => fail({ kind: "audio", message })),
+    );
     const start = async () => {
       // Settles first, so no state changes inside the effect itself.
       await Promise.resolve();
+      if (disposed) return;
       if (!isAudioSessionOwner(owned)) return fail({ kind: "busy" });
-      if (!(await audio.requestPermission())) return fail({ kind: "permission" });
+      const talk = !mutedNow();
+      // Read-aloud never asks for the microphone.
+      if (talk && !(await audio.requestPermission())) return fail({ kind: "permission" });
       if (disposed) return;
-      if (!(await activateAudioSession(owned))) return fail({ kind: "busy" });
-      const started = await audio.start({ capture: !startMuted, title });
+      const started = await runVoiceCallTask(owned, () => audio.start({ capture: talk, title }));
+      // Leaving while it started queued the stop behind the start, so the engine stops.
       if (disposed) return;
+      if (started === null) return fail({ kind: "busy" });
+      micOpen = talk;
+      // Muted meanwhile: the session starts in read-aloud, and the effect below closes the mic.
+      const talking = talk && !mutedNow();
       const created = createCeoVoiceSession({
         transport: createCeoVoiceTransport({
           runtime: connectionAtomRuntime,
@@ -121,31 +192,28 @@ export function useCeoVoice(options: {
           clear: () => audio.clear(),
           setWorkingCue: (on) => audio.setWorkingCue(on && cueAllowed()),
         },
-        mode: startMuted ? "read" : "talk",
+        mode: talking ? "talk" : "read",
         source: "mobile",
         makeSessionId: () => `voice-${uuidv4()}`,
       });
       session = created;
-      listeners.push(
-        audio.addListener("onMic", (chunk) => created.micAudio(chunk)),
-        audio.addListener("onPlayback", ({ playing }) => created.playbackChanged(playing)),
-        // A headset press or the lock screen's play button wakes a sleeping voice.
-        audio.addListener("onRemoteCommand", () => created.wake()),
-        audio.addListener("onInterruption", ({ interrupted }) =>
-          created.audioInterrupted(interrupted),
-        ),
-        audio.addListener("onRoute", (route) => setCall((current) => ({ ...current, route }))),
-        audio.addListener("onError", ({ message }) => fail({ kind: "audio", message })),
-      );
+      if (interrupted) created.audioInterrupted(true);
+      created.subscribe(() => {
+        const view = created.getView();
+        // Over for good without a fall back to text: the phone's audio stops too, and Try again shows.
+        if (view.phase === "ended" && !view.textFallback) {
+          fail({ kind: "ended", message: view.failure?.message ?? null });
+        }
+      });
       setCall({
         session: created,
+        controls,
         route: started.route,
-        echoCancellation: started.voiceProcessing,
+        echoCancellation: started.voiceProcessing || !talk,
+        paused: interrupted,
       });
     };
-    start().catch((error: unknown) =>
-      fail({ kind: "audio", message: error instanceof Error ? error.message : String(error) }),
-    );
+    start().catch((error: unknown) => fail(audioProblem(error)));
     return () => {
       if (!disposed) {
         disposed = true;
@@ -155,14 +223,47 @@ export function useCeoVoice(options: {
     };
   }, [running, environmentId, title]);
 
-  const session = call.session;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server and the microphone when read-aloud turns into talk and back
+  const { session, controls } = call;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens or closes the phone's microphone, and tells the server, when read-aloud turns into talk and back
   useEffect(() => {
-    if (session === null) return;
-    if (muted) session.mute();
-    else session.unmute();
-    ceoVoiceAudio?.setCapture(!muted);
-  }, [session, muted]);
+    const audio = ceoVoiceAudio;
+    if (session === null || controls === null || audio === null) return;
+    let cancelled = false;
+    const failUnlessCancelled = (error: unknown) => {
+      if (!cancelled) controls.fail(audioProblem(error));
+    };
+    if (muted) {
+      // The server ignores the microphone at once; closing it switches the audio session.
+      session.mute();
+      if (controls.micOpen()) {
+        controls.setMicOpen(false);
+        controls
+          .run(() => audio.setCapture(false))
+          .then(() => {
+            if (!cancelled) setCall((current) => ({ ...current, echoCancellation: true }));
+          }, failUnlessCancelled);
+      }
+    } else if (controls.micOpen()) {
+      session.unmute();
+    } else {
+      const unmute = async () => {
+        if (!(await audio.requestPermission())) {
+          if (!cancelled) controls.fail({ kind: "permission" });
+          return;
+        }
+        if (cancelled) return;
+        controls.setMicOpen(true);
+        const voiceProcessing = await controls.run(() => audio.setCapture(true));
+        if (cancelled || voiceProcessing === null) return;
+        session.unmute();
+        setCall((current) => ({ ...current, echoCancellation: voiceProcessing }));
+      };
+      unmute().catch(failUnlessCancelled);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [session, controls, muted]);
 
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.getView ?? noView);
   return {
@@ -170,7 +271,15 @@ export function useCeoVoice(options: {
     view,
     route: call.route,
     echoCancellation: call.echoCancellation,
+    paused: call.paused,
     problem,
-    retry: () => setProblem(null),
+    retry: () => setFailed(null),
+    resume: () => {
+      const audio = ceoVoiceAudio;
+      if (controls === null || audio === null) return;
+      controls
+        .run(() => audio.resume())
+        .catch((error: unknown) => controls.fail(audioProblem(error)));
+    },
   };
 }

@@ -32,17 +32,26 @@ interface CeoVoiceAudioEvents {
 
 export interface CeoVoiceAudioModule {
   requestPermission(): Promise<boolean>;
-  /** Takes the audio session for voice chat; `voiceProcessing` is false when echo cancellation failed. */
+  /**
+   * Takes the audio session: voice chat with the microphone while `capture`, else plain playback
+   * that never opens it. `voiceProcessing` is false when echo cancellation is not running.
+   */
   start(options: {
     readonly capture: boolean;
     readonly title: string;
   }): Promise<{ readonly voiceProcessing: boolean; readonly route: CeoVoiceRoute }>;
-  /** Stops and gives the audio session back. */
-  stop(): Promise<void>;
+  /** Stops; `deactivate` gives the audio session back (false once something else took it). */
+  stop(options: { readonly deactivate: boolean }): Promise<void>;
   enqueue(pcm: string): void;
   clear(): void;
   setWorkingCue(on: boolean): void;
-  setCapture(on: boolean): void;
+  /**
+   * Opens (talk) or closes (read-aloud) the microphone, switching the audio session; resolves
+   * with whether echo cancellation runs.
+   */
+  setCapture(on: boolean): Promise<boolean>;
+  /** Takes the audio back after a call or another app paused voice. */
+  resume(): Promise<void>;
   addListener<K extends keyof CeoVoiceAudioEvents>(
     event: K,
     listener: (event: CeoVoiceAudioEvents[K]) => void,
@@ -51,7 +60,9 @@ export interface CeoVoiceAudioModule {
 
 const native = requireOptionalNativeModule<Partial<CeoVoiceAudioModule>>("T3CeoVoice");
 const isComplete = (module: Partial<CeoVoiceAudioModule> | null): module is CeoVoiceAudioModule =>
-  typeof module?.start === "function" && typeof module.enqueue === "function";
+  typeof module?.start === "function" &&
+  typeof module.enqueue === "function" &&
+  typeof module.resume === "function";
 
 /** Null on Android and on app builds from before CEO mode voice. */
 export const ceoVoiceAudio = isComplete(native) ? native : null;

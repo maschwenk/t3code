@@ -64,4 +64,42 @@ check(heard(0.88, 0.92), "a chunk across the next blip heard it")
 check(heard(9.02, 9.06), "blips keep coming every 0.9 s")
 check(!heard(9.25, 9.29), "and stay quiet between")
 
+// The cue stopping keeps the last blip's echo marked, and nothing after it.
+func heardStopped(_ start: Double, _ end: Double, stop: Double) -> Bool {
+  WorkingCue.heard(chunkStart: 100 + start, end: 100 + end, cueStart: 100, cueStop: 100 + stop)
+}
+check(heardStopped(1.82, 1.86, stop: 1.81), "a blip cut short by the stop still echoes into the next chunk")
+check(heardStopped(1.98, 2.02, stop: 1.85), "its echo tail is still marked after the stop")
+check(!heardStopped(2.10, 2.14, stop: 1.85), "after the tail the mic is the user again")
+check(!heardStopped(2.68, 2.72, stop: 1.85), "a blip that never played is not marked")
+
+// Each chunk cut from one hardware buffer gets its own time, not the buffer's end.
+var timed = PcmChunker()
+let cut = chunk(&timed, [Int16](repeating: 0, count: 2_500))
+let ends = timed.chunkEnds(count: cut.count, bufferEnd: 10, sampleRate: 24_000)
+check(cut.count == 2 && timed.pendingCount == 580, "2,500 samples make two chunks and leave 580")
+check(abs(ends[1] - (10 - 580.0 / 24_000)) < 1e-9, "the last chunk ends where the leftover starts")
+check(abs(ends[1] - ends[0] - 0.04) < 1e-9, "the chunk before it ends 40 ms earlier")
+
+// Route changes in a burst make one rebuild, after the last of them; none is dropped.
+var schedule = RebuildSchedule()
+schedule.changed(at: 0)
+schedule.changed(at: 0.12)
+check(!schedule.fire(at: 0.25), "the first change's timer finds a later change and waits")
+check(schedule.fire(at: 0.37), "the rebuild runs once the burst settles")
+check(!schedule.fire(at: 0.40), "and only once")
+schedule.changed(at: 5)
+schedule.cancel()
+check(!schedule.fire(at: 5.25), "stopping the voice cancels a pending rebuild")
+check(ConfigurationChange.decide(engineRunning: false, formatsChanged: false) == .restart, "a stopped engine at the same formats starts again")
+check(ConfigurationChange.decide(engineRunning: false, formatsChanged: true) == .rebuild, "a stopped engine at new formats is rebuilt")
+check(ConfigurationChange.decide(engineRunning: true, formatsChanged: true) == .rebuild, "a new hardware format is rebuilt")
+check(ConfigurationChange.decide(engineRunning: true, formatsChanged: false) == .keep, "an engine that came through running is kept")
+
+// Rebuilds are capped per minute, and a healthy minute restores them.
+var budget = RebuildBudget()
+check((0..<RebuildBudget.limit).allSatisfy { budget.spend(at: Double($0)) }, "a burst of route changes rebuilds each time")
+check(!budget.spend(at: 10), "a route that never settles runs out of rebuilds")
+check(budget.spend(at: 65), "after a quiet minute rebuilds are available again")
+
 print("ceo-voice tests passed")

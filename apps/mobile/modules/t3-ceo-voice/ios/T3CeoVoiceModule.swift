@@ -1,10 +1,15 @@
 import ExpoModulesCore
 
 struct CeoVoiceStartOptions: Record {
-  /// False in read-aloud: no microphone audio goes out until capture is turned on.
+  /// False in read-aloud: the microphone stays closed until capture is turned on.
   @Field var capture: Bool = true
   /// What the lock screen shows while voice runs.
   @Field var title: String = "CEO mode"
+}
+
+struct CeoVoiceStopOptions: Record {
+  /// False when another part of the app (a dictation) already took the audio session.
+  @Field var deactivate: Bool = true
 }
 
 /// CEO mode voice's audio on iOS: the voice-processing microphone and player, headset presses,
@@ -17,7 +22,7 @@ public final class T3CeoVoiceModule: Module, CeoVoiceEngineDelegate {
 
     // A reloaded JS runtime creates a new module before the old one is released, so the newest wins.
     OnCreate { [weak self] in
-      CeoVoiceEngine.shared.delegate = self
+      if let self { CeoVoiceEngine.shared.attach(self) }
     }
 
     AsyncFunction("requestPermission") { () async -> Bool in
@@ -28,8 +33,16 @@ public final class T3CeoVoiceModule: Module, CeoVoiceEngineDelegate {
       try CeoVoiceEngine.shared.start(capture: options.capture, title: options.title)
     }
 
-    AsyncFunction("stop") {
-      CeoVoiceEngine.shared.stop()
+    AsyncFunction("stop") { (options: CeoVoiceStopOptions) in
+      CeoVoiceEngine.shared.stop(deactivate: options.deactivate)
+    }
+
+    AsyncFunction("setCapture") { (on: Bool) throws -> Bool in
+      try CeoVoiceEngine.shared.setCapture(on)
+    }
+
+    AsyncFunction("resume") { () throws in
+      try CeoVoiceEngine.shared.resume()
     }
 
     Function("enqueue") { (pcm: String) in
@@ -44,12 +57,9 @@ public final class T3CeoVoiceModule: Module, CeoVoiceEngineDelegate {
       CeoVoiceEngine.shared.setCue(on)
     }
 
-    Function("setCapture") { (on: Bool) in
-      CeoVoiceEngine.shared.setCapture(on)
-    }
-
-    OnDestroy {
-      CeoVoiceEngine.shared.stop()
+    // Stops the voice only if no newer module took the engine over.
+    OnDestroy { [weak self] in
+      CeoVoiceEngine.shared.detach(self)
     }
   }
 

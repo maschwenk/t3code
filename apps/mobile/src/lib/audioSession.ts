@@ -136,6 +136,41 @@ export function activateAudioSession(
   });
 }
 
+/**
+ * Runs a native change to CEO mode's voice call (starting it, opening or closing the microphone,
+ * resuming) in the session queue, in order with every other session change, while `token` still
+ * holds the session. Null once it lost it.
+ */
+export function runVoiceCallTask<T>(
+  token: AudioSessionToken,
+  task: () => Promise<T>,
+): Promise<T | null> {
+  return enqueue(async () => (isAudioSessionOwner(token) ? task() : null));
+}
+
+/**
+ * Ends CEO mode's voice call in the session queue, after any start still running, and hands the
+ * session back. The native stop deactivates the session only while nothing else took it: a
+ * dictation that ended the call has activated its own by then.
+ */
+export function endVoiceCall(
+  token: AudioSessionToken,
+  stop: (deactivate: boolean) => Promise<void>,
+): Promise<void> {
+  token.released = true;
+  return enqueue(async () => {
+    try {
+      await stop(owner === null || owner === token);
+    } finally {
+      if (owner === token) {
+        token.onRelease?.();
+        AudioModule.setAudioSessionOwner?.(false);
+        owner = null;
+      }
+    }
+  });
+}
+
 export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
   token.released = true;
   return enqueue(async () => {
