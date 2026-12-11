@@ -28,7 +28,8 @@ export function CeoModeHeader(props: {
 }) {
   const gt = useGT();
   return (
-    <View className="gap-3 px-3 pb-2">
+    // Above the card, so the fleet strip's flying card and record pill can draw over its top edge.
+    <View className="z-10 gap-3 px-3 pb-2">
       <View className="flex-row items-center gap-2">
         <IconButton
           accessibilityLabel={gt`Leave CEO mode`}

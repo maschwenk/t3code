@@ -15,8 +15,8 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { useGT, useMessages } from "gt-react-native";
-import { useEffect, useReducer, useState } from "react";
-import { View } from "react-native";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { View, type ViewInstance } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -56,6 +56,24 @@ import { CeoSwipeCard } from "./CeoSwipeCard";
 import { showCeoWrapUp } from "./ceoWrapUp";
 
 const isCeoModeError = Schema.is(CeoModeError);
+
+/**
+ * Flies an answered card into the header's fleet strip when the answer gives its thread work. A
+ * stand-in until the strip lands; then it is `launchCardIntoFleet` from
+ * `./motivators/ceoFleetLaunch`, which takes the same argument.
+ */
+function launchCardIntoFleet(_launch: {
+  readonly threadId: CeoCard["threadId"];
+  readonly title: string;
+  readonly from: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+}) {
+  // Nothing to fly into until the fleet strip is in the header.
+}
 
 type CeoModeRouteScreenProps = StaticScreenProps<{ readonly environmentId: string }>;
 
@@ -97,6 +115,8 @@ function CeoModeScreen(props: {
   const [reply, setReply] = useState<{ readonly cardKey: string; readonly text: string } | null>(
     null,
   );
+  // Where the top card sits, measured when an answer flies it into the header's fleet strip.
+  const cardSlot = useRef<ViewInstance>(null);
 
   const line = view.data?.line ?? null;
   if (line !== null && line.asOf !== session.lineAsOf) dispatch({ type: "line", asOf: line.asOf });
@@ -137,6 +157,15 @@ function CeoModeScreen(props: {
     const cardKey = ceoCardKey(card);
     const clientActionId = uuidv4();
     const changesLine = action.kind !== "open";
+    if (ceoTallyKind(action, card) === "sent") {
+      cardSlot.current?.measureInWindow((x, y, width, height) =>
+        launchCardIntoFleet({
+          threadId: card.threadId,
+          title: card.title,
+          from: { x, y, width, height },
+        }),
+      );
+    }
     if (changesLine) dispatch({ type: "acting", cardKey });
     const result = await act({
       environmentId: props.environmentId,
@@ -238,26 +267,28 @@ function CeoModeScreen(props: {
         onLeave={leave}
       />
       <View className="flex-1 px-3">
-        {switchedOff ? (
-          <CeoModeOff onLeave={leave} />
-        ) : line === null ? (
-          <CeoLineLoading error={view.error} />
-        ) : current === null || allows === null ? (
-          <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
-        ) : (
-          <CeoSwipeCard
-            key={currentKey}
-            settleLabel={settleLabel}
-            canSettle={allows.settle}
-            canSnooze={allows.snooze}
-            onSwipe={(direction) => onSwipe(current, direction)}
-          >
-            <CeoCardContent
-              card={current}
-              onChoice={(choice) => void runAction(current, choice.action, "tap")}
-            />
-          </CeoSwipeCard>
-        )}
+        <View ref={cardSlot} collapsable={false} className="flex-1">
+          {switchedOff ? (
+            <CeoModeOff onLeave={leave} />
+          ) : line === null ? (
+            <CeoLineLoading error={view.error} />
+          ) : current === null || allows === null ? (
+            <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
+          ) : (
+            <CeoSwipeCard
+              key={currentKey}
+              settleLabel={settleLabel}
+              canSettle={allows.settle}
+              canSnooze={allows.snooze}
+              onSwipe={(direction) => onSwipe(current, direction)}
+            >
+              <CeoCardContent
+                card={current}
+                onChoice={(choice) => void runAction(current, choice.action, "tap")}
+              />
+            </CeoSwipeCard>
+          )}
+        </View>
       </View>
       <KeyboardStickyView offset={{ closed: 0, opened: insets.bottom }}>
         <CeoStatusStrip
