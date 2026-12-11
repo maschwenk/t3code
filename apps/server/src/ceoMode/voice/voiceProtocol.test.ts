@@ -2,6 +2,7 @@ import { CEO_VOICE_BYTES_PER_MS, CEO_VOICE_MAX_AUDIO_BYTES } from "@t3tools/cont
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  answerFinished,
   decodeClientPcm,
   liveSessionsUrl,
   nextOutputState,
@@ -207,6 +208,19 @@ describe("assistant audio relay", () => {
       ]).relayed,
       [false, true],
     );
+  });
+
+  it("counts a result as said only once its audio played and paused, though its words come first", () => {
+    // The result went in at 3 s; its first word's transcript arrived before any of its audio.
+    const before = relay(OUTPUT_IDLE, [[1_000, SPEECH]]).state;
+    assert.isFalse(answerFinished(before, { since: 3_000, said: true }, 9_000, 1_000));
+    const spoken = relay(before, [
+      [3_700, SPEECH],
+      [3_710, SPEECH],
+    ]).state;
+    assert.isFalse(answerFinished(spoken, { since: 3_000, said: true }, 4_500, 1_000));
+    assert.isTrue(answerFinished(spoken, { since: 3_000, said: true }, 4_900, 1_000));
+    assert.isFalse(answerFinished(spoken, { since: 3_000, said: false }, 9_000, 1_000));
   });
 
   it("counts the voice as talking while the client says it is still playing", () => {
