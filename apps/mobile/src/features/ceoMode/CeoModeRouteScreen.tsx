@@ -139,6 +139,8 @@ function CeoModeScreen(props: {
     const next = ceoChimeStep(chimes, line);
     if (next !== chimes) setChimes(next);
   }
+  // CEO mode's sound mute comes with the motivators (PR 181), which define this from the saved choice.
+  const soundsMuted = false;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the chime, a native sound, each time a new card lands on the empty line
   useEffect(() => {
     if (chimes.count > 0) playCeoChime();
@@ -166,6 +168,7 @@ function CeoModeScreen(props: {
     environmentId: props.environmentId,
     active: mode !== "text",
     muted: mode === "readAloud",
+    soundsMuted,
     title: gt`CEO mode`,
   });
   const voiceView = voice.view;
