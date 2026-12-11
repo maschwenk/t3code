@@ -39,6 +39,112 @@ it("stops a microphone granted after voice turned off, and makes no audio graph 
   await tone.close();
 });
 
+it("asks for no microphone when voice turns off while the mics are still being listed", async () => {
+  const listed = deferred<Array<MediaDeviceInfo>>();
+  using enumerate = vi
+    .spyOn(navigator.mediaDevices, "enumerateDevices")
+    .mockReturnValue(listed.promise);
+  using getUserMedia = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockRejectedValue(new DOMException("Not now.", "NotAllowedError"));
+  const controller = new AbortController();
+  const opening = openCeoVoiceMic({ onChunk: vi.fn(), onLost: vi.fn(), signal: controller.signal });
+  await vi.waitFor(() => expect(enumerate).toHaveBeenCalled());
+  controller.abort();
+  listed.resolve([]);
+  await expect(opening).resolves.toEqual({ kind: "aborted" });
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+it("lets go of the microphone and says it failed when its audio processing cannot start", async () => {
+  const tone = toneStream();
+  using _getUserMedia = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockResolvedValue(tone.stream);
+  using _loadWorklet = vi.spyOn(AudioWorklet.prototype, "addModule").mockResolvedValue(undefined);
+  vi.stubGlobal("AudioWorkletNode", function missingProcessor(): never {
+    throw new DOMException("The processor is missing.", "InvalidStateError");
+  });
+  try {
+    const onLost = vi.fn();
+    const opened = await openCeoVoiceMic({
+      onChunk: vi.fn(),
+      onLost,
+      signal: new AbortController().signal,
+    });
+    expect(opened).toEqual({ kind: "failed", problem: "failed" });
+    expect(tone.stream.getAudioTracks().map((track) => track.readyState)).toEqual(["ended"]);
+    expect(onLost).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    await tone.close();
+  }
+});
+
+it("reports a mic unplugged while it starts once, as no microphone", async () => {
+  const tone = toneStream();
+  const worklet = deferred<void>();
+  using loadWorklet = vi
+    .spyOn(AudioWorklet.prototype, "addModule")
+    .mockReturnValue(worklet.promise);
+  using _getUserMedia = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockResolvedValueOnce(tone.stream)
+    .mockRejectedValue(new DOMException("No microphone is left.", "NotFoundError"));
+  using closeContext = vi.spyOn(AudioContext.prototype, "close");
+  const onLost = vi.fn();
+  const opening = openCeoVoiceMic({
+    onChunk: vi.fn(),
+    onLost,
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() => expect(loadWorklet).toHaveBeenCalledOnce());
+  // Unplugged while the audio processing loads, and no other mic is there to take over.
+  const [track] = tone.stream.getAudioTracks();
+  track!.stop();
+  track!.dispatchEvent(new Event("ended"));
+  await vi.waitFor(() => expect(closeContext).toHaveBeenCalled());
+  worklet.resolve();
+  await expect(opening).resolves.toEqual({ kind: "failed", problem: "no_device" });
+  expect(onLost).not.toHaveBeenCalled();
+  await tone.close();
+});
+
+it("restarts the audio when it moves to another mic while the system held audio back", async () => {
+  const first = toneStream();
+  const replacement = toneStream();
+  using _getUserMedia = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockResolvedValueOnce(first.stream)
+    .mockResolvedValueOnce(replacement.stream);
+  const contexts: Array<AudioContext> = [];
+  const createSource = AudioContext.prototype.createMediaStreamSource;
+  using _captureContext = vi
+    .spyOn(AudioContext.prototype, "createMediaStreamSource")
+    .mockImplementation(function (this: AudioContext, stream: MediaStream) {
+      contexts.push(this);
+      return createSource.call(this, stream);
+    });
+  const controller = new AbortController();
+  const opened = await openCeoVoiceMic({
+    onChunk: vi.fn(),
+    onLost: vi.fn(),
+    signal: controller.signal,
+  });
+  expect(opened.kind).toBe("opened");
+  // A headset leaving suspends the audio, then the mic moves to the built-in one.
+  await contexts[0]!.suspend();
+  using resume = vi.spyOn(AudioContext.prototype, "resume");
+  const [track] = first.stream.getAudioTracks();
+  track!.stop();
+  track!.dispatchEvent(new Event("ended"));
+  await vi.waitFor(() => expect(contexts).toHaveLength(2));
+  expect(resume).toHaveBeenCalled();
+  controller.abort();
+  await first.close();
+  await replacement.close();
+});
+
 it("stops the microphone and closes its audio graph when aborted while it starts", async () => {
   const tone = toneStream();
   using getUserMedia = vi

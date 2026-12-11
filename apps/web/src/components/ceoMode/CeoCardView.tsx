@@ -110,6 +110,11 @@ export interface CeoCardViewProps {
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
   /** Called from each key press and click, so a later chime may play. */
   readonly onGesture: () => void;
+  /**
+   * The user acted on the card, or pressed a plain key on it: wakes a sleeping voice. Not called
+   * when leaving for the thread, for the mic key, or for keys meant for a control off the card.
+   */
+  readonly onEngage?: (() => void) | undefined;
   /** Plays when a card arrives after the line was empty. */
   readonly chime: () => void;
   /** Space: the mic switch while voice is on. Unset, the key keeps its usual meaning. */
@@ -131,6 +136,8 @@ const ARROW_KEYS_OWNED_SELECTOR =
   '[role="group"]:not([data-ceo-card-actions]), [role="toolbar"], [role="radiogroup"], [role="tablist"], [role="slider"]';
 // Letters there move between threads, not cards.
 const SIDEBAR_SELECTOR = '[data-slot="sidebar"]';
+const CARD_VIEW_SELECTOR = "[data-ceo-card-view]";
+const PRESSABLE_SELECTOR = 'button, a[href], [role="button"]';
 const SHORTCUT_CONTEXT = { context: { ceoModeOpen: true } };
 /** A plain key wakes a sleeping voice; a lone modifier or a Cmd, Ctrl or Alt shortcut (switching apps) does not. */
 function isWakeKey(event: KeyboardEvent): boolean {
@@ -203,6 +210,7 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const run = async (target: CeoCard, action: CeoCardAction, via: CeoActVia) => {
     props.onGesture();
+    props.onEngage?.();
     if (inFlight.current || undoingNow.current.size > 0 || !canAct) return;
     inFlight.current = true;
     setBusyKey(ceoCardKey(target));
@@ -241,6 +249,7 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const startReply = (target: CeoCard) => {
     props.onGesture();
+    props.onEngage?.();
     if (!canAct) return;
     setNotice(null);
     const key = ceoCardKey(target);
@@ -263,6 +272,7 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const undo = async (pending: CeoPendingAction) => {
     props.onGesture();
+    props.onEngage?.();
     if (!canAct || undoingNow.current.has(pending.actionId)) return;
     undoingNow.current.add(pending.actionId);
     setUndoing((previous) => new Set(previous).add(pending.actionId));
@@ -315,13 +325,27 @@ export function CeoCardView(props: CeoCardViewProps) {
     if (stillTyping && event.key.length === 1) typedAt.current = now;
     const command = resolveShortcutCommand(event, keybindings, SHORTCUT_CONTEXT);
     const ceoKey = command?.startsWith("ceo.") === true;
+    // On the card or the page itself, not a control elsewhere such as the mode switch or the
+    // thread pane, whose keys are its own.
+    const onCard =
+      target === null || target === document.body || target.closest(CARD_VIEW_SELECTOR) !== null;
     if (!stillTyping && (ceoKey || isWakeKey(event))) props.onGesture();
+    // CEO mode's own keys wake the voice through what they do; Enter on a button does by pressing it.
+    if (
+      !stillTyping &&
+      !ceoKey &&
+      onCard &&
+      isWakeKey(event) &&
+      !(event.key === "Enter" && target?.closest(PRESSABLE_SELECTOR))
+    ) {
+      props.onEngage?.();
+    }
     if (command === null || !ceoKey || stillTyping) return;
     if (command === "ceo.skip" && target?.closest(ARROW_KEYS_OWNED_SELECTOR)) return;
-    // While voice is on, Space is the mic wherever focus is, short of a text field: a focused
-    // button would otherwise take it and act on the card.
+    // While voice is on, Space is the mic on the card, even on its buttons, which would otherwise
+    // take it and act on the card. On a control elsewhere, Space presses that control.
     if (command === "ceo.mic") {
-      if (props.onMicToggle === undefined) return;
+      if (props.onMicToggle === undefined || !onCard) return;
       event.preventDefault();
       if (!event.repeat) props.onMicToggle();
       return;
