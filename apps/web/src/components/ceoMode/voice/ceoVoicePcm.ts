@@ -35,6 +35,13 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** How long base64 PCM16 at 24 kHz plays, from its length alone. */
+export function ceoPcm16DurationMs(pcm: string): number {
+  const padding = pcm.endsWith("==") ? 2 : pcm.endsWith("=") ? 1 : 0;
+  const bytes = Math.floor((pcm.length * 3) / 4) - padding;
+  return (Math.floor(bytes / 2) / CEO_VOICE_RATE) * 1_000;
+}
+
 /** Base64 PCM16 to samples in -1..1; a trailing odd byte is dropped. */
 export function base64Pcm16ToFloat32(pcm: string): Float32Array<ArrayBuffer> {
   const binary = atob(pcm);

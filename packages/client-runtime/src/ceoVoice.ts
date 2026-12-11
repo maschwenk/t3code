@@ -69,6 +69,7 @@ export interface CeoVoiceTimers {
 }
 
 export interface CeoVoiceBubble {
+  /** In order across the session: a reconnected stream's turns come after the old stream's. */
   readonly turn: number;
   readonly speaker: "user" | "assistant";
   readonly via: "voice" | "typed";
@@ -297,6 +298,9 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
   let closeStream: (() => void) | null = null;
   let reconnects = 0;
   let cancelReconnect: (() => void) | null = null;
+  // Each stream numbers its transcript turns from 0; a later stream's go after the earlier ones.
+  let turnBase = 0;
+  let turnsSeen = 0;
 
   const flush = () => {
     if (!ready || dead || closed) return;
@@ -347,6 +351,15 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       enqueueControl({ type: "playback", playing: true });
       heartbeat();
     });
+  };
+  /** Playback was dropped, not drained: no report may say it still plays. */
+  const stopPlaybackReports = () => {
+    cancelHeartbeat?.();
+    cancelHeartbeat = null;
+    cancelDrained?.();
+    cancelDrained = null;
+    reportedPlaying = false;
+    setView({ playing: false });
   };
 
   // The working cue: from the end of a request until the first word of the answer.
@@ -419,12 +432,15 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
         return;
       case "audio.drop":
         options.audio.clear();
+        stopPlaybackReports();
         stopWaiting();
         return;
-      case "transcript":
+      case "transcript": {
+        const turn = turnBase + event.turn;
+        turnsSeen = Math.max(turnsSeen, turn + 1);
         setView({
           bubbles: appendCeoVoiceTranscript(view.bubbles, {
-            turn: event.turn,
+            turn,
             speaker: event.speaker,
             via: event.via,
             text: event.text,
@@ -436,6 +452,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
           checkCue();
         }
         return;
+      }
       case "card":
         setView({
           card:
@@ -476,6 +493,9 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     ready = false;
     dead = true;
     queue = queue.filter((entry) => entry.event.type === "typed");
+    // What this stream queued must not play over the next one, nor be reported to it.
+    options.audio.clear();
+    stopPlaybackReports();
     if (end.kind === "closed") {
       // The server ends the stream itself after `capped`, or when the session is over.
       setView({ phase: view.phase === "capped" ? "capped" : "ended", reconnecting: false });
@@ -515,6 +535,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     ready = false;
     dead = false;
     inFlight = 0;
+    turnBase = turnsSeen;
     closeStream = options.transport.connect(
       { voiceSessionId: sessionId, mode: micRequested ? "talk" : "read", source: options.source },
       {
@@ -600,6 +621,9 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       if (closed || !micRequested) return;
       micRequested = false;
       speech = QUIET;
+      // Held for a wake, it was said before the mute.
+      heldWhileAsleep = [];
+      sendingWhileAsleep = false;
       enqueueControl({ type: "mute" });
       setView({ micOn: false, userSpeaking: false });
       stopWaiting();

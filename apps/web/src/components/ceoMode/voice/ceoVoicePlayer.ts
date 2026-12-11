@@ -12,10 +12,13 @@ const CUE_LENGTH_S = 0.35;
 const CUE_SCHEDULE_AHEAD_S = 2.5;
 
 export interface CeoVoicePlayer {
-  /** Queues base64 PCM16 at 24 kHz right after what is already queued, without a gap. */
-  readonly play: (pcm: string) => void;
-  /** Stops what is playing now and drops everything queued. */
-  readonly clear: () => void;
+  /**
+   * Queues base64 PCM16 at 24 kHz right after what is already queued, without a gap. False when
+   * the speakers are suspended, so the audio was dropped.
+   */
+  readonly play: (pcm: string) => boolean;
+  /** Stops what is playing now and drops everything queued; returns the ms that never played. */
+  readonly clear: () => number;
   /** A soft non-verbal pulse while Claude works and nothing is playing. Never words. */
   readonly setWorkingCue: (on: boolean) => void;
   /** Browsers start audio only after a key press or click; call this from one. */
@@ -24,17 +27,23 @@ export interface CeoVoicePlayer {
 }
 
 /**
- * Plays CEO mode's voice in the browser: chunks are scheduled back to back on the audio clock, so
- * they play gaplessly however they arrive, and `clear` silences them at once (barge-in).
- * `onPlayingChange(true)` fires when audio starts after silence, `false` when the queue runs dry.
+ * Plays CEO mode's voice in the browser: chunks play back to back on the audio clock however they
+ * arrive, and `clear` silences them at once (barge-in). A suspended output (no gesture yet, the
+ * display slept) would never finish what it holds, so it holds nothing and never counts as playing.
  */
 export function createCeoVoicePlayer(options: {
   readonly context: BaseAudioContext;
+  /** True when audio starts after silence; false when the queue runs dry or is dropped. */
   readonly onPlayingChange: (playing: boolean) => void;
+  /** What the player dropped by itself because the output suspended. */
+  readonly onDropped?: (unplayedMs: number) => void;
   /** Read each time the working sound would start. */
   readonly cueMuted: () => boolean;
 }): CeoVoicePlayer {
   const { context } = options;
+  // An offline context renders on demand: its "suspended" means not rendered yet, not silent.
+  const realtime = typeof AudioContext !== "undefined" && context instanceof AudioContext;
+  const audible = () => !realtime || context.state === "running";
   const output = context.createGain();
   output.connect(context.destination);
   const sources = new Set<AudioBufferSourceNode>();
@@ -84,11 +93,31 @@ export function createCeoVoicePlayer(options: {
     cue = null;
   };
 
+  const clear = () => {
+    const unplayedMs =
+      sources.size === 0 ? 0 : Math.max(0, nextStart - context.currentTime) * 1_000;
+    const stopping = [...sources];
+    sources.clear();
+    nextStart = 0;
+    for (const source of stopping) source.stop();
+    setPlaying(false);
+    return unplayedMs;
+  };
+
+  const onStateChange = () => {
+    if (closed || audible()) return;
+    stopCue();
+    const unplayedMs = clear();
+    if (unplayedMs > 0) options.onDropped?.(unplayedMs);
+  };
+  if (realtime) context.addEventListener("statechange", onStateChange);
+
   return {
     play: (pcm) => {
-      if (closed) return;
+      if (closed) return false;
       const samples = base64Pcm16ToFloat32(pcm);
-      if (samples.length === 0) return;
+      if (samples.length === 0) return true;
+      if (!audible()) return false;
       // Speech replaces the working sound at once.
       stopCue();
       const buffer = context.createBuffer(1, samples.length, CEO_VOICE_RATE);
@@ -109,16 +138,11 @@ export function createCeoVoicePlayer(options: {
       );
       source.start(start);
       setPlaying(true);
+      return true;
     },
-    clear: () => {
-      const stopping = [...sources];
-      sources.clear();
-      nextStart = 0;
-      for (const source of stopping) source.stop();
-      setPlaying(false);
-    },
+    clear,
     setWorkingCue: (on) => {
-      if (!on || closed || playing || options.cueMuted()) {
+      if (!on || closed || playing || !audible() || options.cueMuted()) {
         stopCue();
         return;
       }
@@ -128,18 +152,16 @@ export function createCeoVoicePlayer(options: {
       cue.timer = setInterval(scheduleCueTones, 1_000);
     },
     unlock: () => {
-      if (context instanceof AudioContext && context.state === "suspended") {
+      if (realtime && context.state !== "running" && context.state !== "closed") {
         void context.resume().catch(() => {});
       }
     },
     close: () => {
       if (closed) return;
       closed = true;
+      if (realtime) context.removeEventListener("statechange", onStateChange);
       stopCue();
-      const stopping = [...sources];
-      sources.clear();
-      for (const source of stopping) source.stop();
-      setPlaying(false);
+      clear();
       output.disconnect();
     },
   };

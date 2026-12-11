@@ -21,7 +21,7 @@ import {
   SendIcon,
   Undo2Icon,
 } from "lucide-react";
-import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type Ref, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
@@ -46,9 +46,9 @@ import {
   type CeoCardAllows,
   type CeoPick,
   type CeoSessionTally,
-  EMPTY_CEO_SESSION_TALLY,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
+import { createCeoSessionTally, type CeoSessionTallyStore } from "./ceoSessionTally";
 
 export type CeoActVia = "tap" | "key" | "typed";
 
@@ -119,6 +119,8 @@ export interface CeoCardViewProps {
    * what really happened, with its undo while the window is open.
    */
   readonly voiceActions?: ReadonlyArray<CeoVoiceAction> | undefined;
+  /** Cards answered this session, shared with the voice so its actions count too. */
+  readonly tally?: CeoSessionTallyStore | undefined;
 }
 
 // Keys meant for a dialog, menu or popup stay there.
@@ -127,12 +129,14 @@ const KEYS_OWNED_SELECTOR =
 // Arrow keys move between the items of these. The card's own actions group has no arrow keys.
 const ARROW_KEYS_OWNED_SELECTOR =
   '[role="group"]:not([data-ceo-card-actions]), [role="toolbar"], [role="radiogroup"], [role="tablist"], [role="slider"]';
-// Space presses or toggles these.
-const SPACE_OWNED_SELECTOR =
-  'button, a[href], summary, [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], [role="option"], [role="menuitem"]';
 // Letters there move between threads, not cards.
 const SIDEBAR_SELECTOR = '[data-slot="sidebar"]';
 const SHORTCUT_CONTEXT = { context: { ceoModeOpen: true } };
+/** A plain key wakes a sleeping voice; a lone modifier or a Cmd, Ctrl or Alt shortcut (switching apps) does not. */
+function isWakeKey(event: KeyboardEvent): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  return event.key.length === 1 || event.key === "Enter" || event.key.startsWith("Arrow");
+}
 /**
  * Keys this soon after a character typed into a text field are still typing, even once the field
  * is gone: a card leaving mid-reply takes its reply box, and the rest of the sentence must not
@@ -178,7 +182,9 @@ export function CeoCardView(props: CeoCardViewProps) {
   } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [undoing, setUndoing] = useState<ReadonlySet<string>>(() => new Set());
-  const [tally, setTally] = useState<CeoSessionTally>(EMPTY_CEO_SESSION_TALLY);
+  const [ownTally] = useState(createCeoSessionTally);
+  const tallyStore = props.tally ?? ownTally;
+  const tally = useSyncExternalStore(tallyStore.subscribe, tallyStore.getSnapshot);
   // Two presses can land before a render.
   const inFlight = useRef(false);
   const undoingNow = useRef(new Set<string>());
@@ -186,8 +192,6 @@ export function CeoCardView(props: CeoCardViewProps) {
   const undoneHere = useRef(new Map<string, string>());
   const typedAt = useRef(Number.NEGATIVE_INFINITY);
   const cardElement = useRef<HTMLElement>(null);
-  // What each of this window's actions in its undo window would add to the tally.
-  const tallyByAction = useRef(new Map<string, keyof CeoSessionTally>());
   const gt = useGT();
   const busy = busyKey !== null && busyKey === currentKey;
   // While an undo is out, the card on screen may be about to change: nothing acts until it lands.
@@ -225,10 +229,7 @@ export function CeoCardView(props: CeoCardViewProps) {
       });
     }
     const counts = ceoTallyKey(target, action);
-    if (result.outcome === "pending" && counts !== null) {
-      tallyByAction.current.set(result.actionId, counts);
-      setTally((previous) => ({ ...previous, [counts]: previous[counts] + 1 }));
-    }
+    if (result.outcome === "pending" && counts !== null) tallyStore.count(result.actionId, counts);
   };
 
   const open = (target: CeoCard, via: CeoActVia) => {
@@ -285,11 +286,7 @@ export function CeoCardView(props: CeoCardViewProps) {
       );
       return;
     }
-    const counted = tallyByAction.current.get(pending.actionId);
-    tallyByAction.current.delete(pending.actionId);
-    if (counted !== undefined) {
-      setTally((previous) => ({ ...previous, [counted]: Math.max(0, previous[counted] - 1) }));
-    }
+    tallyStore.undone(pending.actionId);
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -317,11 +314,14 @@ export function CeoCardView(props: CeoCardViewProps) {
     const stillTyping = now - typedAt.current < CEO_TYPING_PAUSE_MS;
     if (stillTyping && event.key.length === 1) typedAt.current = now;
     const command = resolveShortcutCommand(event, keybindings, SHORTCUT_CONTEXT);
-    if (command === null || !command.startsWith("ceo.") || stillTyping) return;
-    props.onGesture();
+    const ceoKey = command?.startsWith("ceo.") === true;
+    if (!stillTyping && (ceoKey || isWakeKey(event))) props.onGesture();
+    if (command === null || !ceoKey || stillTyping) return;
     if (command === "ceo.skip" && target?.closest(ARROW_KEYS_OWNED_SELECTOR)) return;
+    // While voice is on, Space is the mic wherever focus is, short of a text field: a focused
+    // button would otherwise take it and act on the card.
     if (command === "ceo.mic") {
-      if (props.onMicToggle === undefined || target?.closest(SPACE_OWNED_SELECTOR)) return;
+      if (props.onMicToggle === undefined) return;
       event.preventDefault();
       if (!event.repeat) props.onMicToggle();
       return;
@@ -397,6 +397,8 @@ export function CeoCardView(props: CeoCardViewProps) {
           <CeoEmptyLine working={line.working} tally={tally} />
         ) : (
           <CeoCardPanel
+            // A new card gets new buttons, so focus left on the last card's never acts on this one.
+            key={currentKey}
             ref={cardElement}
             card={card}
             nextTitle={line.cards.find((other) => other !== card)?.title ?? null}
