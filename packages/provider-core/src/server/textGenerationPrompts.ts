@@ -823,7 +823,7 @@ export function buildNextStepsPrompt(input: NextStepsPromptInput) {
     "- Users mostly answer with an instruction. Offer a status check or a request to show something (progress, a diff, a log) only when the reply leaves the user unable to decide without it.",
     "- Offer 2 to 4 buttons. Leave out any the user is unlikely to tap; fewer is better than filler.",
     "- Never offer thanks or praise, a message in the agent's voice, or settling, archiving, or snoozing the thread: the app has its own buttons for those.",
-    ...(profile === "" ? [] : ["", "How this user answers:", limitSection(profile, 4_000)]),
+    ...(profile === "" ? [] : ["", "How this user answers:", limitSection(profile, 8_000)]),
     ...(examples.length === 0
       ? []
       : [
