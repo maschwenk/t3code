@@ -1,4 +1,11 @@
 {
+  "6bd765154b2ec517": ["New record: ", ["count"], " threads working at once"],
+  "ad52ab194b9a3dd3": ["New record: ", ["hours"], " working hours in a day"],
+  "d487dd1bd46c111f": ["New best combo: ", ["count"], " answers in a row"],
+  "0f31682a17c49180": [["used"], "% used"],
+  "de441bdbd02652f1": ["On pace for ", ["projected"], "%, runs out before the reset"],
+  "450eb8b556757a1d": ["On pace for ", ["projected"], "%, ", ["unused"], "% left unused"],
+  "569024f077ac0034": ["On pace for ", ["projected"], "%"],
   "58340a699c9ec941": "Nebenchat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread auf ", ["machine"]],
@@ -12533,6 +12540,54 @@
   "ae256243ff39801c": "Ein Workflow verbindet Agenten, Code, Zeitpläne und Fragen an dich zu einer Ausführung, die Neustarts übersteht. Schreib einen auf deinem Computer, unter Workflows, dann Definitionen.",
   "4a5656545d7afcc7": "Alle Arten",
   "4ac409f8bf70ce6e": "Sonstige",
+  "140590becbf5d6da": [["name"], " ", ["window"], ": ", ["pace"]],
+  "02af22526cedffd1": "tokens/min",
+  "15545829563e66cd": "warming up",
+  "29ba2aa8d94c9caf": [["title"], ", starting"],
+  "b36a55814040c4f7": "working",
+  "999cb4c6ee9f4d68": "Working threads",
+  "3c07c4f6f5629371": [
+    "record ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7253c6e6b8b65f6f": "Today and best days",
+  "66759dcc1078e816": "Turn CEO mode sounds on",
+  "b2ce6cd9e21ff35b": "Mute CEO mode sounds",
+  "ab92d0d0077196c0": [["count"], " answers in a row"],
+  "76482480611ff80d": "Most working at once",
+  "9d6fd9556ce6e5a9": "Working hours",
+  "534bdd2787eaa4ce": "Best combo",
+  "8fb02b4bae250fd1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " today"
+  ],
+  "c06d5c51c4885f2b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "db046871e24073f1": "Today",
+  "16b54747bdf083a6": "Best day",
+  "c57d3045765eefce": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cards answered today"
+  ],
   "1cddd78588e82fc5": "Chats",
   "e680f3baa388d993": "Issues durchsuchen",
   "f86e230035fbc5eb": "Issues filtern",

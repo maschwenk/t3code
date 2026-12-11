@@ -119,7 +119,14 @@
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
-      "entry": ["src/epubPreviewMain.tsx!", "scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
+      // CEO mode's card views mount the motivators; they land in separate pull requests.
+      "entry": [
+        "src/epubPreviewMain.tsx!",
+        "scripts/warm-dep-cache.ts",
+        "test/fixtures/**/*.mjs",
+        "src/components/ceoMode/motivators/CeoMotivators.tsx!",
+        "src/components/ceoMode/motivators/ceoFleetLaunch.ts!",
+      ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
@@ -138,6 +145,9 @@
         "scripts/generate-device-stream.mts",
         "src/features/devices/device-stream.browser.ts!",
         "src/features/browser/preview-stream.browser.ts!",
+        // CEO mode's card screen mounts the motivators; it lands in a separate pull request.
+        "src/features/ceoMode/motivators/CeoMotivators.tsx!",
+        "src/features/ceoMode/motivators/ceoFleetLaunch.ts!",
       ],
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [

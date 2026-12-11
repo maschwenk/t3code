@@ -21,6 +21,28 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/**
+ * Plays a short interface sound, mixed with other apps' audio and silenced by the ring switch.
+ * Skipped while this app records, speaks or plays: a mode change would stop the recorder, and a
+ * chime over speech or a voice call is noise.
+ */
+export function playInterfaceSound(player: {
+  play(): void;
+  seekTo(seconds: number): Promise<void>;
+}) {
+  return enqueue(async () => {
+    if (owner && !owner.released) return;
+    await setAudioModeAsync({
+      allowsRecording: false,
+      interruptionMode: "mixWithOthers",
+      playsInSilentMode: false,
+      shouldPlayInBackground: false,
+    });
+    await player.seekTo(0);
+    player.play();
+  });
+}
+
 export function pauseAudioPlayer(player: { pause(deactivateSession?: boolean): void }): void {
   // Expo Audio otherwise deactivates iOS's shared session 100 ms after pause,
   // even when a video or recorder has already taken ownership.
