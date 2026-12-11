@@ -408,7 +408,7 @@ function CeoModeScreen(props: {
           className="px-4 pb-1 text-center text-foreground-muted"
           accessibilityLiveRegion="polite"
         >
-          {gt`Voice stopped: ${{ note: voiceStopped }}`}
+          {voiceStopped}
         </AppText>
       )}
       {line === null || !stripShown ? null : (
