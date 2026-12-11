@@ -41,6 +41,7 @@ import { readClaudeUserSettings } from "../provider/Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { installReadOnlyGh, READ_ONLY_GH } from "./readOnlyGh.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 /** `--tools` takes bare names; patterns go in the allow list. */
@@ -59,7 +60,10 @@ const CLAUDE_INVESTIGATION_DENIED = ["Bash(git * --output*)", "Bash(git * -o *)"
 
 /** The name a brief agent's T3 MCP server goes by, so its tools are `mcp__t3-code__<tool>`. */
 const CLAUDE_BRIEF_MCP_SERVER = "t3-code";
-/** Everything a brief agent may call: five T3 reads and `gh` commands that only read. */
+/**
+ * Everything a brief agent may call: five T3 reads and read commands of `./gh`, which also checks
+ * them itself. The GitHub CLI under any other name is refused.
+ */
 const CLAUDE_BRIEF_ALLOWED: ReadonlyArray<string> = [
   ...[
     "t3_thread_read",
@@ -68,35 +72,36 @@ const CLAUDE_BRIEF_ALLOWED: ReadonlyArray<string> = [
     "t3_thread_search",
     "list_scheduled_tasks",
   ].map((tool) => `mcp__${CLAUDE_BRIEF_MCP_SERVER}__${tool}`),
-  "Bash(gh pr view *)",
-  "Bash(gh pr checks *)",
-  "Bash(gh pr list *)",
-  "Bash(gh repo view *)",
-  "Bash(gh run view *)",
-  "Bash(gh run list *)",
-  "Bash(gh api *)",
+  ...["pr view", "pr checks", "pr list", "repo view", "run view", "run list", "api"].map(
+    (command) => `Bash(${READ_ONLY_GH} ${command} *)`,
+  ),
 ];
 /**
  * Denies override allows. `gh api` sends a POST once given a field or input and any method when
  * asked, quoting or escaping can hide such a flag from a pattern, `--web` opens a browser and
- * `--watch` never returns, and a redirect or substitution would let an allowed command write.
+ * `--watch` never returns, `GH_HOST` and `GH_REPO` pick the server, and a redirect or substitution
+ * would let an allowed command write.
  */
 const CLAUDE_BRIEF_DENIED: ReadonlyArray<string> = [
-  "Bash(gh api* -X*)",
-  "Bash(gh api* --method*)",
-  "Bash(gh api* -f*)",
-  "Bash(gh api* -F*)",
-  "Bash(gh api* --field*)",
-  "Bash(gh api* --raw-field*)",
-  "Bash(gh api* --input*)",
-  "Bash(gh api* -H*)",
-  "Bash(gh api* --header*)",
-  "Bash(gh api graphql*)",
-  "Bash(gh api*'-*)",
-  'Bash(gh api*"-*)',
-  "Bash(gh*--web*)",
-  "Bash(gh* -w*)",
-  "Bash(gh*--watch*)",
+  ...[
+    "api* -X*",
+    "api* --method*",
+    "api* -f*",
+    "api* -F*",
+    "api* --field*",
+    "api* --raw-field*",
+    "api* --input*",
+    "api* -H*",
+    "api* --header*",
+    "api graphql*",
+    "api*'-*",
+    'api*"-*',
+    "*--web*",
+    "* -w*",
+    "*--watch*",
+  ].map((pattern) => `Bash(${READ_ONLY_GH} ${pattern})`),
+  "Bash(*GH_HOST*)",
+  "Bash(*GH_REPO*)",
   "Bash(*>*)",
   "Bash(*$(*)",
   "Bash(*`*)",
@@ -396,6 +401,13 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           "Failed to write Claude CLI settings",
         )
       : settingsJson;
+    const githubHosts = readThreads
+      ? yield* installReadOnlyGh({ directory: workingDirectory, env: claudeEnvironment }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+        )
+      : [];
     const readOnlyAgentTools = readThreads
       ? [
           "--tools",
@@ -590,6 +602,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         durationMs: stats?.duration_ms,
         usage: stats?.usage,
         costUsd: stats?.total_cost_usd,
+        githubHosts,
         // A refused shell command is named, so a read the allow list blocks can be told apart.
         refused: stats?.permission_denials?.map(({ tool_name, tool_input }) =>
           tool_input?.command === undefined

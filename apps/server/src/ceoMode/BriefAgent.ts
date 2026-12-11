@@ -1,5 +1,4 @@
 import {
-  CEO_BRIEF_MAX_OPTIONS,
   type CeoBriefCardJson,
   CeoBriefContent,
   type ModelSelection,
@@ -50,6 +49,7 @@ export function briefTimeLimit(modelSelection: ModelSelection): Duration.Duratio
 // The provider stops the agent a little after CEO mode gives up on it, so a run out of time is
 // always told apart from a failure.
 const PROVIDER_STOP_GRACE = Duration.seconds(30);
+const SESSION_TTL = Duration.minutes(15);
 
 /** Opens the agent's way into this server's thread tools. */
 export class BriefThreadTools extends Context.Service<
@@ -79,6 +79,8 @@ export const layerThreadTools = Layer.effect(
             access: "read-only",
             peerLink: false,
             client: { deviceType: "bot" },
+            // Outlasts the longest write; a server that dies mid-write leaves no lasting session.
+            ttl: SESSION_TTL,
           }),
           (issued) => auth.revokeSession(issued.sessionId).pipe(Effect.ignore({ log: true })),
         ).pipe(Effect.mapError((cause) => new BriefWriteError({ threadId, cause })));
@@ -90,14 +92,23 @@ export const layerThreadTools = Layer.effect(
 
 const decodeContent = Schema.decodeUnknownEffect(CeoBriefContent);
 
-/** The agent's card within the card's limits (4 options, labels cut at a word), decoded. */
+/** The agent's card with labels cut at a word and `null` fields at their defaults, decoded. */
 function decodeCard(card: CeoBriefCardJson) {
-  const options = card.options
-    .slice(0, CEO_BRIEF_MAX_OPTIONS)
-    .map((option) => ({ ...option, label: clipOptionLabel(option.label) }));
+  const { looseEnds, factsDigest, unverified, ...rest } = card;
+  const options = rest.options.map((option) => ({
+    ...option,
+    label: clipOptionLabel(option.label),
+  }));
   const recommended =
-    card.recommended !== null && card.recommended < options.length ? card.recommended : null;
-  return decodeContent({ ...card, options, recommended });
+    rest.recommended !== null && rest.recommended < options.length ? rest.recommended : null;
+  return decodeContent({
+    ...rest,
+    options,
+    recommended,
+    ...(looseEnds == null ? {} : { looseEnds }),
+    ...(factsDigest == null ? {} : { factsDigest }),
+    ...(unverified == null ? {} : { unverified }),
+  });
 }
 
 const SETTLED_BY: Record<string, string> = {

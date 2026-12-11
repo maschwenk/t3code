@@ -5,6 +5,7 @@ import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -91,7 +92,7 @@ const refusalCode = (result: ToolResult | undefined) => {
 };
 
 it.effect(
-  "the brief writer's session can search threads but is refused sending, settling and snoozing",
+  "the brief writer's session can search threads, is refused sending, settling and snoozing, and ends by itself after 15 minutes",
   () =>
     Effect.gen(function* () {
       yield* HttpRouter.serve(layerThreadTools, {
@@ -171,6 +172,19 @@ it.effect(
       );
       // The write is over, so its session no longer works.
       expect((yield* initialize(authorization)).status).toBe(401);
+
+      // A server that stops mid-write never revokes the session, so it must end by itself.
+      const unrevoked = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* tools.open(threadId);
+          yield* TestClock.adjust("14 minutes");
+          const before = (yield* initialize(session.authorization)).status;
+          yield* TestClock.adjust("2 minutes");
+          const after = (yield* initialize(session.authorization)).status;
+          return { before, after };
+        }),
+      );
+      expect(unrevoked).toEqual({ before: 200, after: 401 });
     }).pipe(
       Effect.provide(
         BriefAgent.layerThreadTools.pipe(

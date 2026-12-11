@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -142,7 +143,24 @@ interface Harness {
   }>;
   readonly sessions: Ref.Ref<{ readonly opened: number; readonly closed: number }>;
   readonly summaries: Ref.Ref<number>;
+  /** The `./gh` the agent was given. */
+  readonly readOnlyGh: string;
 }
+
+// The GitHub CLI the agent's `./gh` wraps: signed in to github.com and one enterprise host.
+const FAKE_GH = `
+const args = process.argv.slice(2);
+if (args[0] === "auth" && args[1] === "status") {
+  process.stdout.write(JSON.stringify({
+    hosts: {
+      "github.com": [{ state: "success" }],
+      "ghes.example.com": [{ state: "success" }],
+    },
+  }));
+} else {
+  process.stdout.write("ran\\n");
+}
+`;
 
 /** The agent writer over the real Claude runner, whose `claude` is a fake CLI on PATH. */
 function withAgentWriter<A, E, R>(
@@ -164,6 +182,12 @@ function withAgentWriter<A, E, R>(
       name: "claude",
       platform: yield* HostProcess.Platform,
       source: agent.source ?? fixture,
+    });
+    writeFakeCli({
+      directory: binDir,
+      name: "gh",
+      platform: yield* HostProcess.Platform,
+      source: FAKE_GH,
     });
     const argsLog = path.join(dir, "launch.json");
     const hostEnv = yield* HostProcess.Environment;
@@ -243,11 +267,23 @@ function withAgentWriter<A, E, R>(
       ),
       Effect.orDie,
     );
-    return yield* run({ writer, launch, sessions, summaries });
+    const readOnlyGh = path.join(
+      (yield* ServerConfig.ServerConfig).providerStatusCacheDir,
+      "claude-brief",
+      "gh",
+    );
+    return yield* run({ writer, launch, sessions, summaries, readOnlyGh });
   }).pipe(Effect.scoped);
 }
 
 const flagValue = (argv: ReadonlyArray<string>, flag: string) => argv[argv.indexOf(flag) + 1];
+
+/** Runs the agent's `./gh` the way its Bash tool would. */
+const runGh = (file: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    return { exitCode: yield* spawner.exitCode(ChildProcess.make(file, args)) };
+  }).pipe(Effect.scoped, Effect.orDie);
 
 it.layer(layerTest)("BriefAgent", (it) => {
   it.effect(
@@ -260,7 +296,7 @@ it.layer(layerTest)("BriefAgent", (it) => {
           // The user's notes and the thread reach the agent's prompt.
           stdinMustContain: "Repositories under example-old moved to example-new.",
         },
-        ({ writer, launch, sessions }) =>
+        ({ writer, launch, sessions, readOnlyGh }) =>
           Effect.gen(function* () {
             const written = yield* writer.write(request);
             expect(written.writerKind).toBe("agent");
@@ -280,31 +316,42 @@ it.layer(layerTest)("BriefAgent", (it) => {
             expect(flagValue(argv, "--tools")).toBe("Bash");
             expect(flagValue(argv, "--setting-sources")).toBe("");
             expect(argv).toContain("--strict-mcp-config");
-            // Exactly five thread reads and read-only gh commands; nothing that sends, settles,
-            // snoozes, pushes, merges or comments.
+            // Exactly five thread reads and the read commands of ./gh; no other way to the GitHub
+            // CLI, and nothing that sends, settles, snoozes, pushes, merges or comments.
             expect(flagValue(argv, "--allowedTools")?.split(",")).toEqual([
               "mcp__t3-code__t3_thread_read",
               "mcp__t3-code__t3_thread_list",
               "mcp__t3-code__list_thread_pull_requests",
               "mcp__t3-code__t3_thread_search",
               "mcp__t3-code__list_scheduled_tasks",
-              "Bash(gh pr view *)",
-              "Bash(gh pr checks *)",
-              "Bash(gh pr list *)",
-              "Bash(gh repo view *)",
-              "Bash(gh run view *)",
-              "Bash(gh run list *)",
-              "Bash(gh api *)",
+              "Bash(./gh pr view *)",
+              "Bash(./gh pr checks *)",
+              "Bash(./gh pr list *)",
+              "Bash(./gh repo view *)",
+              "Bash(./gh run view *)",
+              "Bash(./gh run list *)",
+              "Bash(./gh api *)",
             ]);
             expect(flagValue(argv, "--disallowedTools")?.split(",")).toEqual(
               expect.arrayContaining([
-                "Bash(gh api* -X*)",
-                "Bash(gh api* --method*)",
-                "Bash(gh api* -f*)",
-                "Bash(gh api* --input*)",
+                "Bash(./gh api* -X*)",
+                "Bash(./gh api* --method*)",
+                "Bash(./gh api* -f*)",
+                "Bash(./gh api* --input*)",
+                "Bash(*GH_HOST*)",
                 "Bash(*>*)",
               ]),
             );
+            // The ./gh it got runs reads on the hosts gh is signed in to and refuses any other.
+            if (!(yield* HostProcess.isWindows)) {
+              expect(
+                (yield* runGh(readOnlyGh, ["api", "--hostname", "ghes.example.com", "user"]))
+                  .exitCode,
+              ).toBe(0);
+              expect(
+                (yield* runGh(readOnlyGh, ["api", "--hostname", "evil.example", "user"])).exitCode,
+              ).not.toBe(0);
+            }
             // The only MCP server is T3's, through the read-only session.
             expect(mcpConfig).toEqual({
               mcpServers: {
@@ -316,6 +363,32 @@ it.layer(layerTest)("BriefAgent", (it) => {
               },
             });
             expect(yield* Ref.get(sessions)).toEqual({ opened: 1, closed: 1 });
+          }),
+      ),
+  );
+
+  it.effect(
+    "takes null as the default where the JSON schema given to the agent lets it write null",
+    () =>
+      withAgentWriter(
+        {
+          output: resultMessage({
+            ...agentCard,
+            looseEnds: null,
+            factsDigest: null,
+            unverified: null,
+          }),
+        },
+        ({ writer }) =>
+          Effect.gen(function* () {
+            const written = yield* writer.write(request);
+            expect(written.writerKind).toBe("agent");
+            expect(written.fallback).toBeUndefined();
+            expect(written.content).toMatchObject({
+              looseEnds: [],
+              factsDigest: "",
+              unverified: [],
+            });
           }),
       ),
   );
