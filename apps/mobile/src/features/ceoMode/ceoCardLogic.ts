@@ -108,6 +108,8 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
 }
 
 export interface CeoCardText {
+  /** The thread's title, unless the headline is the title (a quick brief with no run summary). */
+  readonly title: string | null;
   readonly headline: string | null;
   /** What the thread needs from the user; null when the brief says nothing. */
   readonly needs: string | null;
@@ -117,14 +119,18 @@ export interface CeoCardText {
 
 export function ceoCardText(card: CeoCard): CeoCardText {
   const asked = card.question?.text ?? null;
-  if (card.brief.status !== "ready") return { headline: asked, needs: null, question: null };
+  if (card.brief.status !== "ready") {
+    return { title: card.title, headline: asked, needs: null, question: null };
+  }
   const brief = card.brief.brief;
+  const headline = brief.headline.trim();
   const needs = brief.needs.trim();
   const question = brief.pendingQuestion ?? asked;
   return {
+    title: headline === card.title.trim() ? null : card.title,
     headline: brief.headline,
     needs: needs === "" || needs.toLowerCase() === "nothing" ? null : needs,
-    question: question === null || question.trim() === brief.headline.trim() ? null : question,
+    question: question === null || question.trim() === headline ? null : question,
   };
 }
 

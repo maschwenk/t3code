@@ -49,7 +49,11 @@ export function CeoModeButton(props: {
       }
       className="mx-4 mb-3 flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-4 py-3 active:opacity-70"
     >
-      <View className="size-10 items-center justify-center rounded-xl bg-secondary">
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="size-10 items-center justify-center rounded-xl bg-secondary"
+      >
         <SymbolView name="square.on.square" size={20} tintColorClassName="accent-icon" />
       </View>
       <View className="min-w-0 flex-1">
@@ -77,7 +81,9 @@ export function CeoModeButton(props: {
           </AppText>
         </View>
       )}
-      <SymbolView name="chevron.right" size={14} tintColorClassName="accent-chevron" />
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <SymbolView name="chevron.right" size={14} tintColorClassName="accent-chevron" />
+      </View>
     </Pressable>
   );
 }

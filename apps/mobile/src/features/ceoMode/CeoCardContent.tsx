@@ -59,13 +59,15 @@ export function CeoCardContent(props: {
           {relativeTime(card.since, nowMs)}
         </AppText>
       </View>
-      <AppText
-        textRole="footnote"
-        className="font-t3-semibold text-foreground-secondary"
-        numberOfLines={2}
-      >
-        {card.title}
-      </AppText>
+      {text.title === null ? null : (
+        <AppText
+          textRole="footnote"
+          className="font-t3-semibold text-foreground-secondary"
+          numberOfLines={2}
+        >
+          {text.title}
+        </AppText>
+      )}
       {text.headline === null ? null : (
         <AppText textRole="title" className="font-t3-bold" numberOfLines={7}>
           {text.headline}
@@ -142,7 +144,13 @@ function ChoiceButton(props: { readonly choice: CeoCardChoice; readonly onPress:
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityHint={choice.recommended ? gt`The brief suggests this answer.` : undefined}
+      accessibilityLabel={
+        choice.recommended
+          ? gt({ context: "an answer button the brief recommends" })`${{
+              label: choice.label,
+            }}, recommended`
+          : choice.label
+      }
       onPress={props.onPress}
       className={cn(
         "min-h-12 flex-row items-center gap-2 rounded-2xl px-4 py-3 active:opacity-70",

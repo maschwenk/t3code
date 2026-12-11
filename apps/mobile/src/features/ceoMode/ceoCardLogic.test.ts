@@ -380,7 +380,20 @@ describe("what a card shows", () => {
       }),
     );
 
-    expect(text).toEqual({ headline: asked, needs: null, question: null });
+    expect(text).toEqual({ title: "Thread w", headline: asked, needs: null, question: null });
+  });
+
+  it("shows the title once when a quick brief had no run summary to use as its headline", () => {
+    const quick = brief("q", {
+      headline: "Thread q",
+      writer: { kind: "summary", modelSelection: null, durationMs: 900 },
+    });
+
+    expect(ceoCardText(card("q", { brief: { status: "ready", brief: quick } }))).toMatchObject({
+      title: null,
+      headline: "Thread q",
+    });
+    expect(ceoCardText(card("r")).title).toBe("Thread r");
   });
 });
 

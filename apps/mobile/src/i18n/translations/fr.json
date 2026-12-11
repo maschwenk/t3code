@@ -7045,7 +7045,7 @@
   "a40edea1fb9faf4f": "Writing the brief. Settle, snooze, skip, open and reply work now.",
   "565d3f5c96e3325e": "The brief could not be written. The fixed actions still work.",
   "db4796f940d70fa0": "Quick brief from the run summary; nothing was checked.",
-  "fad35ca88e0e1f5b": "The brief suggests this answer.",
+  "96cc3fecf1a13b2e": [["label"], ", recommended"],
   "4dd1ec85cea55dcc": "Answer stalled threads one card at a time",
   "2bbb655d1ae90549": ["All ", ["count"], " working"],
   "77932f5f15a7532e": [["toGo"], " to go · ", ["working"], " working"],
