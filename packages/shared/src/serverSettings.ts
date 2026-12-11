@@ -183,6 +183,9 @@ const CEO_BRIEF_MODEL = "claude-opus-5-5";
 const CEO_BRIEF_OPTIONS: ReadonlyArray<ProviderOptionSelection> = [
   { id: "effort", value: "xhigh" },
 ];
+const CEO_VOICE_MODEL = "claude-sonnet-5-5";
+// Each spoken request should be answered in about a second and a half.
+const CEO_VOICE_OPTIONS: ReadonlyArray<ProviderOptionSelection> = [{ id: "effort", value: "low" }];
 
 /**
  * `model` (with `options`) on the Claude instance thread titles use, else on the first enabled
@@ -219,6 +222,23 @@ export function defaultNextStepPillsModelSelection(settings: ServerSettings): Mo
 /** The CEO mode brief model until one is picked: Claude Opus at extra-high effort, on the instance `claudeModelSelection` picks. */
 export function defaultCeoBriefModelSelection(settings: ServerSettings): ModelSelection {
   return claudeModelSelection(settings, CEO_BRIEF_MODEL, CEO_BRIEF_OPTIONS);
+}
+
+/**
+ * The model CEO mode's voice asks when no Anthropic text generator is set up: Claude Sonnet at low
+ * effort, on the instance `claudeModelSelection` picks, else on the built-in Claude instance. The
+ * voice's prompt and tools are written for Claude, so it never follows another provider's title model.
+ */
+export function defaultCeoVoiceModelSelection(settings: ServerSettings): ModelSelection {
+  const selection = claudeModelSelection(settings, CEO_VOICE_MODEL, CEO_VOICE_OPTIONS);
+  // `claudeModelSelection` hands back the title model itself when there is no Claude instance.
+  return selection === settings.textGenerationModelSelection
+    ? createModelSelection(
+        defaultInstanceIdForDriver(CLAUDE_DRIVER),
+        CEO_VOICE_MODEL,
+        CEO_VOICE_OPTIONS,
+      )
+    : selection;
 }
 
 export interface PersistedServerObservabilitySettings {

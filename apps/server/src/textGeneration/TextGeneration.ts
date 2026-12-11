@@ -53,7 +53,8 @@ type TextGenerationOp =
   | "reviewWatch"
   | "checkSettlementReply"
   | "suggestNextPrompt"
-  | "summarizeNextStepProfile";
+  | "summarizeNextStepProfile"
+  | "ceoVoiceTurn";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -270,6 +271,12 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
+    ceoVoiceTurn: Effect.fn("TextGeneration.ceoVoiceTurn")(function (input) {
+      // CEO mode's voice resolves the model itself, on the user's Claude instance.
+      return generate("ceoVoiceTurn", input.modelSelection, null, (service, modelSelection) =>
+        service.ceoVoiceTurn({ ...input, modelSelection }),
+      );
+    }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
       return generate(
         "generateThreadTitle",
