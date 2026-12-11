@@ -1,4 +1,4 @@
-import type { CeoCard, CeoLineReason } from "@t3tools/contracts";
+import { type CeoCard, type CeoLineReason, CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 
@@ -89,7 +89,12 @@ export function CeoCardContent(props: {
         </View>
       )}
       {notice === null ? null : <BriefNotice notice={notice} />}
-      {card.question?.answeredBy === "thread" ? (
+      {card.questionUnread ? (
+        <AppText textRole="footnote" className="text-foreground-muted">
+          {/* Untranslated on purpose: the server's refusal, word for word. */}
+          {CEO_QUESTION_UNREAD_REASON}
+        </AppText>
+      ) : card.question?.answeredBy === "thread" ? (
         <AppText textRole="footnote" className="text-foreground-muted">
           {card.question.kind === "approval"
             ? gt`Approvals are answered in the thread. Open it to approve or deny.`

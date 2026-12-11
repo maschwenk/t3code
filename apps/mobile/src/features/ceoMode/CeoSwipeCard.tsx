@@ -18,6 +18,7 @@ import { cn } from "../../lib/cn";
 import {
   CEO_SWIPE_SIDEWAYS_SHARE,
   CEO_SWIPE_VERTICAL_SHARE,
+  ceoSwipeBlocked,
   ceoSwipeDirection,
   ceoSwipeHintProgress,
   type CeoSwipeDirection,
@@ -85,7 +86,8 @@ export function CeoSwipeCard(props: {
             },
             { width: width.value, height: height.value },
           );
-      const blocked = (direction === "right" && !canSettle) || (direction === "up" && !canSnooze);
+      const blocked =
+        direction !== null && ceoSwipeBlocked(direction, { settle: canSettle, snooze: canSnooze });
       if (direction === null || blocked) {
         if (blocked) runOnJS(blockedFeedback)();
         x.set(withSpring(0, BACK_SPRING));
