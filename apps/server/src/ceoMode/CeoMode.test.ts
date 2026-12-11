@@ -13,6 +13,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -43,6 +44,8 @@ class World extends Context.Service<
     readonly shells: Map<ThreadId, OrchestrationV2ThreadShell>;
     readonly sent: Array<Sent>;
     readonly briefRequests: Array<BriefWriter.BriefRequest>;
+    /** Each brief request as its write starts, for a test to wait on. */
+    readonly requests: Queue.Queue<BriefWriter.BriefRequest>;
     readonly changes: Queue.Queue<CeoThreadSource.CeoThreadChange>;
     /** Replaces a thread's shell and tells CEO mode, as the orchestrator's events do. */
     readonly update: (shell: OrchestrationV2ThreadShell) => Effect.Effect<void>;
@@ -57,6 +60,7 @@ const layerWorld = (
   Layer.effectContext(
     Effect.gen(function* () {
       const changes = yield* Queue.unbounded<CeoThreadSource.CeoThreadChange>();
+      const requests = yield* Queue.unbounded<BriefWriter.BriefRequest>();
       const shells = new Map(initial.map((shell) => [shell.id, shell] as const));
       const runs = new Map<ThreadId, Array<CeoThreadSource.CeoRunSummary>>();
       const recordRun = (shell: OrchestrationV2ThreadShell) => {
@@ -87,7 +91,7 @@ const layerWorld = (
           Effect.andThen(Queue.offer(changes, { kind: "thread", threadId: shell.id })),
           Effect.asVoid,
         );
-      const world = World.of({ shells, sent: [], briefRequests: [], changes, update });
+      const world = World.of({ shells, sent: [], briefRequests: [], requests, changes, update });
 
       // What the orchestrator does with each command CEO mode sends.
       const apply = (command: OrchestrationV2Command): Effect.Effect<void> => {
@@ -164,33 +168,38 @@ function briefFor(request: BriefWriter.BriefRequest): CeoBriefContent {
   };
 }
 
-const layerWriter = Layer.effect(
-  BriefWriter.BriefWriter,
-  Effect.gen(function* () {
-    const world = yield* World;
-    return BriefWriter.BriefWriter.of({
-      write: (request) =>
-        Effect.sync(() => {
-          world.briefRequests.push(request);
-          return {
-            content: briefFor(request),
-            writerKind: "test",
-            modelSelection: request.modelSelection,
-          };
-        }),
-    });
-  }),
-);
+/** A writer that answers at once, or, given a gate, only once the gate opens. */
+const layerWriter = (gate: Deferred.Deferred<void> | undefined) =>
+  Layer.effect(
+    BriefWriter.BriefWriter,
+    Effect.gen(function* () {
+      const world = yield* World;
+      return BriefWriter.BriefWriter.of({
+        write: (request) =>
+          Effect.sync(() => world.briefRequests.push(request)).pipe(
+            Effect.andThen(Queue.offer(world.requests, request)),
+            Effect.andThen(gate === undefined ? Effect.void : Deferred.await(gate)),
+            Effect.as({
+              content: briefFor(request),
+              writerKind: "test",
+              modelSelection: request.modelSelection,
+            }),
+          ),
+      });
+    }),
+  );
 
 function layerCeoMode(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   options: {
     readonly replies?: ReadonlyMap<string, string>;
     readonly enabled?: boolean;
+    readonly readAheadDepth?: number;
+    readonly gate?: Deferred.Deferred<void>;
   } = {},
 ) {
   return CeoMode.layer.pipe(
-    Layer.provide(layerWriter),
+    Layer.provide(layerWriter(options.gate)),
     Layer.provideMerge(
       Layer.mergeAll(
         CeoStore.layer,
@@ -201,7 +210,7 @@ function layerCeoMode(
     Layer.provide(
       ServerSettings.layerTest({
         ceoModeEnabled: options.enabled ?? true,
-        ceoReadAheadDepth: 2,
+        ceoReadAheadDepth: options.readAheadDepth ?? 2,
       }),
     ),
     Layer.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
@@ -286,16 +295,16 @@ const finished = (id: string, hours: number) =>
 
 describe("CeoMode", () => {
   it.effect(
-    "writes briefs for the cards within the read-ahead depth, and writes one again only when its thread gets a new run",
+    "writes briefs for the front of the line before anyone opens CEO mode, and writes one again only when its thread gets a new run",
     () =>
       withCeoMode(
         [finished("a", 1), finished("b", 2), finished("c", 3)],
         Effect.gen(function* () {
           const ceo = yield* CeoMode.CeoMode;
           const world = yield* World;
-          yield* deliverChanges;
-          // Closed, CEO mode writes nothing.
-          assert.strictEqual(world.briefRequests.length, 0);
+          // No client is open yet; the two cards within the read-ahead depth get written anyway.
+          const written = [yield* Queue.take(world.requests), yield* Queue.take(world.requests)];
+          assert.deepStrictEqual(written.map((request) => request.thread.id).sort(), ["a", "b"]);
 
           yield* open(ceo);
           const line = yield* lineWhere(ceo, briefsReady(2));
@@ -332,6 +341,38 @@ describe("CeoMode", () => {
           assert.isTrue(Option.isSome(cached));
         }),
       ),
+  );
+
+  it.effect("writes three briefs at a time and keeps the rest of the cards queued", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* withCeoMode(
+        ["a", "b", "c", "d", "e"].map((id, index) => finished(id, index + 1)),
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          for (let started = 0; started < 3; started++) yield* Queue.take(world.requests);
+          yield* open(ceo);
+          const waiting = yield* lineWhere(
+            ceo,
+            (line) => line.cards.filter((card) => card.brief.status === "writing").length === 3,
+          );
+          assert.deepStrictEqual(waiting.cards.map((card) => card.brief.status).sort(), [
+            "queued",
+            "queued",
+            "writing",
+            "writing",
+            "writing",
+          ]);
+          assert.strictEqual(world.briefRequests.length, 3);
+
+          yield* Deferred.succeed(gate, undefined);
+          yield* lineWhere(ceo, briefsReady(5));
+          assert.strictEqual(world.briefRequests.length, 5);
+        }),
+        { gate, readAheadDepth: 5 },
+      );
+    }),
   );
 
   it.effect(

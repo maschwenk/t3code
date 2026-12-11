@@ -17,6 +17,7 @@ import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
+  defaultCeoBriefModelSelection,
   defaultNextStepPillsModelSelection,
   fallbackTextGenerationModelSelection,
   modelPreferencesMigrationPatch,
@@ -705,5 +706,31 @@ describe("defaultNextStepPillsModelSelection", () => {
         },
       }),
     ).toEqual(createModelSelection(claude, "claude-sonnet-5-5"));
+  });
+});
+
+describe("defaultCeoBriefModelSelection", () => {
+  it("writes briefs with Claude Opus at extra-high effort through the title model's Claude instance", () => {
+    const pool = ProviderInstanceId.make("claudeAgent_pool");
+    expect(
+      defaultCeoBriefModelSelection({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [pool]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true, config: {} },
+        },
+        textGenerationModelSelection: createModelSelection(pool, "claude-haiku-5-5"),
+      }),
+    ).toEqual(createModelSelection(pool, "claude-opus-5-5", [{ id: "effort", value: "xhigh" }]));
+  });
+
+  it("falls back to the title model, without Claude's effort, when no Claude instance is on", () => {
+    const titles = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna");
+    expect(
+      defaultCeoBriefModelSelection({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {},
+        textGenerationModelSelection: titles,
+      }),
+    ).toEqual(titles);
   });
 });

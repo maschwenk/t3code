@@ -160,7 +160,7 @@ export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoA
       const question = card.question;
       const choice = question?.choices[action.index];
       if (question === null || question.questionId === null || choice === undefined) {
-        return refused("The card has no such choice to answer with.");
+        return refused("That choice is not on this card.");
       }
       return {
         kind: "commit",

@@ -72,7 +72,7 @@ const PILL_WAIT = "30 seconds";
 const SETTLED_NEEDS: Record<SettledTooEarlySignal, string> = {
   open_pull_request: "An agent settled it with a pull request still open. Leave it settled?",
   asks: "An agent settled it right after asking you something. Leave it settled?",
-  promises: "An agent settled it with a follow-up still promised. Leave it settled?",
+  promises: "An agent settled it after promising a follow-up. Leave it settled?",
 };
 
 /**
@@ -151,9 +151,7 @@ export const layerSummary = Layer.effect(
             wakeReason: null,
             looseEnds: [],
             factsDigest: "",
-            unverified: [
-              "Written from the run's summary and next-step pills; nothing was checked.",
-            ],
+            unverified: ["Written from the run summary and next-step pills. Nothing was checked."],
           },
           writerKind: "summary",
           modelSelection: null,

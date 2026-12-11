@@ -19,6 +19,7 @@ import {
   ProjectSettingsOverrides,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderOptionSelection,
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
@@ -178,25 +179,33 @@ export function resolveSpeechPostProcessingModelSelection(
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const NEXT_STEP_PILLS_MODEL = "claude-sonnet-5-5";
 const CEO_BRIEF_MODEL = "claude-opus-5-5";
+// At max effort a brief took a median 335 s in testing; extra high is meant to take about half.
+const CEO_BRIEF_OPTIONS: ReadonlyArray<ProviderOptionSelection> = [
+  { id: "effort", value: "xhigh" },
+];
 
 /**
- * `model` on the Claude instance thread titles use, else on the first enabled Claude instance,
- * else the thread title model itself.
+ * `model` (with `options`) on the Claude instance thread titles use, else on the first enabled
+ * Claude instance, else the thread title model itself.
  */
-function claudeModelSelection(settings: ServerSettings, model: string): ModelSelection {
+function claudeModelSelection(
+  settings: ServerSettings,
+  model: string,
+  options?: ReadonlyArray<ProviderOptionSelection>,
+): ModelSelection {
   const shared = settings.textGenerationModelSelection;
   const sharedDriver = Object.hasOwn(settings.providerInstances, shared.instanceId)
     ? settings.providerInstances[shared.instanceId]?.driver
     : shared.instanceId;
   if (sharedDriver === CLAUDE_DRIVER) {
-    return createModelSelection(shared.instanceId, model);
+    return createModelSelection(shared.instanceId, model, options);
   }
   const claude = Object.entries(settings.providerInstances).find(
     ([, instance]) => instance.driver === CLAUDE_DRIVER && resolveProviderInstanceEnabled(instance),
   );
   return claude === undefined
     ? shared
-    : createModelSelection(ProviderInstanceId.make(claude[0]), model);
+    : createModelSelection(ProviderInstanceId.make(claude[0]), model, options);
 }
 
 /**
@@ -207,9 +216,9 @@ export function defaultNextStepPillsModelSelection(settings: ServerSettings): Mo
   return claudeModelSelection(settings, NEXT_STEP_PILLS_MODEL);
 }
 
-/** The CEO mode brief model until one is picked: Claude Opus, placed as `claudeModelSelection` places it. */
+/** The CEO mode brief model until one is picked: Claude Opus at extra-high effort, on the instance `claudeModelSelection` picks. */
 export function defaultCeoBriefModelSelection(settings: ServerSettings): ModelSelection {
-  return claudeModelSelection(settings, CEO_BRIEF_MODEL);
+  return claudeModelSelection(settings, CEO_BRIEF_MODEL, CEO_BRIEF_OPTIONS);
 }
 
 export interface PersistedServerObservabilitySettings {

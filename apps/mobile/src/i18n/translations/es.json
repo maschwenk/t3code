@@ -10257,7 +10257,7 @@
   "d6554c7c53fd916f": "Next-step pills",
   "d5ab99175dea3e64": "After a turn ends, a small model offers your likely next messages as buttons above the message box. Tap to send; long-press to edit first.",
   "843db77785cda4c1": "CEO mode",
-  "d0c2b19067a633b8": "Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. Set the brief model and voice in Labs on the web or desktop app.",
+  "568af4910870da7e": "Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background. Set the brief model and voice in Labs on the web or desktop app.",
   "053874d81eaeaa89": "Límites de uso",
   "0b9bf3c26e587da8": "Reanudar tras los límites de uso",
   "537b13fd9a0e132a": "Reanuda automáticamente los hilos cuando se restablecen sus límites de uso. Puedes cancelar la reanudación automática en cada hilo.",

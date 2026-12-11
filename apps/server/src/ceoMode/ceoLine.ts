@@ -63,7 +63,7 @@ export function isUserThread(shell: OrchestrationV2ThreadShell): boolean {
   );
 }
 
-/** The latest run the user would count: a quiet check-in stands in for the run before it. */
+/** The latest run, or the run shown in its place when the latest is a quiet check-in. */
 function shownRun(shell: OrchestrationV2ThreadShell): {
   readonly runId: RunId | null;
   readonly completedAtMs: number | null;

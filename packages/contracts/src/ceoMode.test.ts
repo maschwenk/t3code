@@ -4,7 +4,9 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { CeoBriefContent } from "./ceoMode.ts";
+import sampleCards from "./ceoMode.sampleCards.json" with { type: "json" };
 
+const decodeContent = Schema.decodeUnknownEffect(CeoBriefContent);
 const CardJson = Schema.fromJsonString(CeoBriefContent);
 const decodeCard = Schema.decodeUnknownEffect(CardJson);
 const encodeCard = Schema.encodeEffect(CardJson);
@@ -58,6 +60,18 @@ it.effect("reads a writer's card JSON as is and writes `then` back out under the
     const encoded = yield* encodeCard(content);
     assert.include(encoded, `"then":"keep"`);
     assert.notInclude(encoded, `"after"`);
+  }),
+);
+
+// The 28 cards the card test's writer produced, with their text swapped for filler of the same length.
+it.effect("reads every sample card from the card test, each option's `then` included", () =>
+  Effect.gen(function* () {
+    const decoded = yield* Effect.forEach(sampleCards, (card) => decodeContent(card));
+    assert.strictEqual(decoded.length, 28);
+    assert.deepStrictEqual(
+      decoded.flatMap((card) => card.options.map((option) => option.after)),
+      sampleCards.flatMap((card) => card.options.map((option) => option.then)),
+    );
   }),
 );
 

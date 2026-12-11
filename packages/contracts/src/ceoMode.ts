@@ -112,7 +112,7 @@ export const CeoBriefContent = Schema.Struct({
 });
 export type CeoBriefContent = typeof CeoBriefContent.Type;
 
-/** A written brief, with when, for which thread state and by what it was written. */
+/** A brief, with the thread state it was written for, when, and by which writer. */
 export const CeoBrief = Schema.Struct({
   ...CeoBriefContent.fields,
   threadId: ThreadId,
@@ -145,7 +145,7 @@ export const CeoPendingQuestion = Schema.Struct({
 });
 export type CeoPendingQuestion = typeof CeoPendingQuestion.Type;
 
-/** Read-ahead state of a card's brief. Cards past the read-ahead depth stay `queued`. */
+/** A card's brief. `queued` until its write starts: past the read-ahead depth, or waiting for a writer. */
 export const CeoBriefState = Schema.Union([
   Schema.Struct({ status: Schema.Literal("queued") }),
   Schema.Struct({ status: Schema.Literal("writing"), startedAt: IsoDateTime }),
@@ -164,7 +164,7 @@ export const CeoCard = Schema.Struct({
   since: IsoDateTime,
   /** The run the card is about. Actions are refused once a newer run starts. */
   runId: Schema.NullOr(RunId),
-  /** The thread state the card shows; actions name it so a changed thread refuses them. */
+  /** The thread state the card shows. Actions pass it back, so one on a changed thread is refused. */
   briefKey: TrimmedNonEmptyString,
   /** Skipped this session: it waits at the back of the line until the thread changes. */
   skipped: Schema.Boolean,

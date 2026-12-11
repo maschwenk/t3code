@@ -55,7 +55,7 @@ export type NextStepOutcome =
   /** CEO mode only: the user opened the thread from its card. */
   | { readonly kind: "opened" };
 
-/** A CEO mode card and what the user did with it, logged beside pill offers so both teach. */
+/** A CEO mode card and what the user did with it, logged beside pill offers as examples. */
 export interface CardOutcomeRecord {
   /** One per action: a card can be skipped many times before it is answered. */
   readonly actionId: string;

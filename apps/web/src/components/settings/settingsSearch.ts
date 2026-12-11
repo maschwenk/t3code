@@ -665,7 +665,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     targetId: "ceo-mode",
     scope: "environment",
-    searchTerms: [msg("cards ahead briefs written in advance depth prefetch")],
+    searchTerms: [msg("cards ahead briefs written in advance background depth prefetch")],
   },
   {
     id: "ceo-voice-endpoint",
@@ -686,6 +686,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "ceo-mode",
     scope: "environment",
     searchTerms: [msg("CEO mode voice talk speak realtime secret token credential")],
+  },
+  {
+    id: "ceo-voice-name",
+    title: msg("Realtime voice"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("CEO mode voice speaker sound name cedar")],
   },
   {
     id: "ceo-voice-daily-cap",

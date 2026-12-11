@@ -15,7 +15,7 @@ const decodeBrief = Schema.decodeUnknownOption(BriefJson);
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/** What one moment adds to a day's numbers. Peaks and streaks keep the larger value. */
+/** What to add to a day's numbers. Peaks and streaks keep the larger value. */
 export interface CeoDayDelta {
   readonly workingMs?: number;
   readonly peakWorking?: number;
@@ -186,7 +186,7 @@ const make = Effect.gen(function* () {
         SELECT day, peak_working, working_ms, cards_answered, best_streak
         FROM ceo_fleet_days WHERE day = ${today}
       `;
-      // The earliest day holds a tied record: matching it is not beating it.
+      // A tie keeps the earlier day's record.
       const peak = firstDay(
         yield* sql<DayRow>`
           SELECT day, peak_working, working_ms, cards_answered, best_streak FROM ceo_fleet_days

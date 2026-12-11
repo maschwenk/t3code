@@ -12,7 +12,7 @@ export const TOKEN_WINDOW_MINUTES = 15;
 /** An answer within this long of the one before keeps the streak going. */
 const STREAK_GAP_MS = 60_000;
 const MINUTE_MS = 60_000;
-/** Below this share of the window gone, a projection says more about noise than pace. */
+/** Pace is projected only once this percent of the limit window has passed. */
 const MIN_ELAPSED_PERCENT_TO_PROJECT = 5;
 
 const ENDED_TURN_STATUSES: ReadonlySet<OrchestrationV2ProviderTurn["status"]> = new Set([
@@ -90,7 +90,7 @@ export function planBurns(input: {
   readonly limitSources: ReadonlyArray<UsageLimitSourceSnapshot>;
   readonly nowMs: number;
 }): ReadonlyArray<CeoPlanBurn> {
-  // Pools are keyed by environment; this server is the only one, so any id serves.
+  // Pools are keyed by environment. This server is the only one, so any id works.
   const presentations = new Map([
     [
       EnvironmentId.make("local"),

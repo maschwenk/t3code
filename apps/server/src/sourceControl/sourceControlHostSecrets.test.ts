@@ -163,6 +163,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
         ceoVoice: {
           endpointUrl: "https://voice.example.test",
           apiKey: source("realtime-voice#key"),
+          voice: "cedar",
           dailyCapUsd: 20,
         },
       }),

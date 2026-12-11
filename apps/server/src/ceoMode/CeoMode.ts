@@ -83,6 +83,8 @@ const SNOOZE_TOMORROW: ReadonlyArray<SnoozePresetSetting> = [
   { kind: "at", day: "tomorrow", time: "08:00" },
 ];
 const CHANGE_BATCH = "250 millis";
+/** Briefs written at once. A strong model takes minutes per card, and the rest wait their turn. */
+const BRIEF_WRITES_AT_ONCE = 3;
 
 // A writer hands back decoded content (`after`, defaults filled), so the decoded side is what gets checked.
 const validateContent = Schema.decodeUnknownEffect(Schema.toType(CeoBriefContent));
@@ -184,6 +186,7 @@ const make = Effect.gen(function* () {
   const worker = yield* FiberHandle.make();
   const lock = yield* Semaphore.make(1);
   const fillPermits = yield* Semaphore.make(4);
+  const writePermits = yield* Semaphore.make(BRIEF_WRITES_AT_ONCE);
 
   const settings = serverSettings.getSettings.pipe(Effect.option);
 
@@ -326,6 +329,11 @@ const make = Effect.gen(function* () {
     function* (entry: LineCard) {
       const threadId = entry.shell.id;
       const startedAtMs = yield* Clock.currentTimeMillis;
+      briefs.set(threadId, {
+        briefKey: entry.briefKey,
+        state: { status: "writing", startedAt: iso(startedAtMs) },
+      });
+      yield* rebuild();
       const request = entry.shell.pendingRuntimeRequest;
       if (request !== null && !questions.has(request.id)) yield* loadQuestion(threadId, request.id);
       const written = yield* Effect.gen(function* () {
@@ -374,23 +382,28 @@ const make = Effect.gen(function* () {
       yield* rebuild();
     },
     (effect, entry) =>
-      effect.pipe(
-        Effect.onInterrupt(() =>
-          Effect.sync(() => {
-            const slot = briefs.get(entry.shell.id);
-            if (slot?.briefKey === entry.briefKey && slot.state.status === "writing") {
-              briefs.delete(entry.shell.id);
-            }
-          }),
+      writePermits
+        .withPermits(1)(effect)
+        .pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              const slot = briefs.get(entry.shell.id);
+              if (
+                slot?.briefKey === entry.briefKey &&
+                (slot.state.status === "queued" || slot.state.status === "writing")
+              ) {
+                briefs.delete(entry.shell.id);
+              }
+            }),
+          ),
         ),
-      ),
   );
 
-  /** Starts briefs for the cards within the read-ahead depth that have none for their state. */
-  const readAhead = Effect.fn("CeoMode.readAhead")(function* (
-    line: ReadonlyArray<LineCard>,
-    nowMs: number,
-  ) {
+  /**
+   * Queues briefs for the first cards of the line, up to the read-ahead depth, that have none for
+   * their state. It runs whenever CEO mode is on, so briefs are ready before anyone opens it.
+   */
+  const readAhead = Effect.fn("CeoMode.readAhead")(function* (line: ReadonlyArray<LineCard>) {
     const depth = Option.match(yield* settings, {
       onNone: () => 0,
       onSome: (value) => value.ceoReadAheadDepth,
@@ -406,10 +419,7 @@ const make = Effect.gen(function* () {
         });
         continue;
       }
-      briefs.set(threadId, {
-        briefKey: entry.briefKey,
-        state: { status: "writing", startedAt: iso(nowMs) },
-      });
+      briefs.set(threadId, { briefKey: entry.briefKey, state: { status: "queued" } });
       // Replaces a write still running for the thread's older state.
       yield* FiberMap.run(writes, threadId, writeBrief(entry));
     }
@@ -480,7 +490,7 @@ const make = Effect.gen(function* () {
         skipped.delete(threadId);
       }
     }
-    if (subscribers > 0) yield* readAhead(line, nowMs);
+    yield* readAhead(line);
     yield* startFills(nowMs);
     const cards = line.map(toCard);
     const inLine = new Set(cards.map((card) => card.threadId));
@@ -676,7 +686,6 @@ const make = Effect.gen(function* () {
             }
           }
         }).pipe(Effect.andThen(rebuild())),
-        // Briefs already being written finish: one costs minutes of a strong model's work.
         () =>
           Effect.sync(() => {
             subscribers -= 1;
@@ -790,7 +799,12 @@ const make = Effect.gen(function* () {
           yield* Effect.logWarning("CEO mode action failed", { actionId, cause: result.cause });
           note(nowMs, card, "failed", `${card.title}: ${plan.summary} failed.`);
         } else if (result.value.sent === 0 && result.value.of > 0) {
-          note(nowMs, card, "stale", `${card.title}: nothing was sent, the thread moved on.`);
+          note(
+            nowMs,
+            card,
+            "stale",
+            `${card.title}: nothing was sent because the thread moved on.`,
+          );
         } else {
           actedAt.set(card.threadId, nowMs);
           const shellWhenSent = shells.get(card.threadId);

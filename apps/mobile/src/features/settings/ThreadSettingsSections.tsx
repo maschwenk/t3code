@@ -82,7 +82,7 @@ export function SettingsLabsRouteScreen() {
           capability="ceoMode"
           setting="ceoModeEnabled"
           fork
-          description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. Set the brief model and voice in Labs on the web or desktop app.`}
+          description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background. Set the brief model and voice in Labs on the web or desktop app.`}
         />
         <AgentFeedbackSection />
       </ScrollView>

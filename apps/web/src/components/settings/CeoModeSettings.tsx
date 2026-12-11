@@ -1,4 +1,8 @@
-import { DEFAULT_CEO_READ_AHEAD_DEPTH, DEFAULT_CEO_VOICE_DAILY_CAP_USD } from "@t3tools/contracts";
+import {
+  DEFAULT_CEO_READ_AHEAD_DEPTH,
+  DEFAULT_CEO_VOICE,
+  DEFAULT_CEO_VOICE_DAILY_CAP_USD,
+} from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { defaultCeoBriefModelSelection } from "@t3tools/shared/serverSettings";
 import { T, useGT } from "gt-react";
@@ -56,7 +60,7 @@ export function CeoModeRow() {
       serverScoped
       {...searchableSetting("ceo-mode")}
       settingKeys={["ceoModeEnabled"]}
-      description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. Briefs are written only while CEO mode is open.`}
+      description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CEO mode closed.`}
       control={
         <ScopedSwitch
           settingKeys={["ceoModeEnabled"]}
@@ -72,6 +76,7 @@ export function CeoModeRow() {
           <CeoReadAheadRow />
           <CeoVoiceEndpointRow />
           <CeoVoiceApiKeyRow />
+          <CeoVoiceNameRow />
           <CeoVoiceDailyCapRow />
         </div>
       ) : null}
@@ -125,7 +130,7 @@ function CeoBriefModelRow() {
       serverScoped
       settingKeys={["ceoBriefModelSelection"]}
       {...searchableSetting("ceo-brief-model")}
-      description={gt`The model that reads a stalled thread and writes its card. A strong model gives better briefs; each brief is written once per thread state.`}
+      description={gt`The model and effort that read a stalled thread and write its card. Higher effort writes better briefs but takes longer. Each brief is kept until its thread changes.`}
       control={
         connectedEnvironments.length === 0 ? (
           <span className="text-sm text-muted-foreground">
@@ -181,7 +186,7 @@ function CeoReadAheadRow() {
       serverScoped
       {...searchableSetting("ceo-read-ahead")}
       settingKeys={["ceoReadAheadDepth"]}
-      description={gt`How many cards ahead of the one you are on get their briefs written, so the next card is ready when you get to it.`}
+      description={gt`How many cards at the front of the line keep a written brief, so they are ready when you open CEO mode.`}
       resetAction={
         mixed || depth !== DEFAULT_CEO_READ_AHEAD_DEPTH ? (
           <SettingResetButton
@@ -292,6 +297,45 @@ function CeoVoiceApiKeyRow() {
   );
 }
 
+function CeoVoiceNameRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  const voice = settings.ceoVoice.voice;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("ceo-voice-name")}
+      settingKeys={["ceoVoice"]}
+      description={gt`The voice CEO mode speaks in, as the realtime voice endpoint names it.`}
+      resetAction={
+        voice !== DEFAULT_CEO_VOICE ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset voice to default`}
+            onClick={() => updateSettings({ ceoVoice: { voice: DEFAULT_CEO_VOICE } })}
+          />
+        ) : null
+      }
+      control={
+        <DraftInput
+          size="sm"
+          className="w-full min-w-0 @min-[32rem]/settings-row:w-56"
+          aria-label={gt`Realtime voice`}
+          placeholder={DEFAULT_CEO_VOICE}
+          spellCheck={false}
+          autoComplete="off"
+          value={voice}
+          onCommit={(next) => {
+            const name = next.trim() || DEFAULT_CEO_VOICE;
+            if (name !== voice) updateSettings({ ceoVoice: { voice: name } });
+          }}
+        />
+      }
+    />
+  );
+}
+
 function CeoVoiceDailyCapRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
@@ -303,7 +347,7 @@ function CeoVoiceDailyCapRow() {
       serverScoped
       {...searchableSetting("ceo-voice-daily-cap")}
       settingKeys={["ceoVoice"]}
-      description={gt`Dollars voice may spend in a day. Past it, CEO mode answers in text for the rest of the day.`}
+      description={gt`Daily dollar limit for voice. Once it is reached, CEO mode answers in text for the rest of the day.`}
       resetAction={
         cap !== DEFAULT_CEO_VOICE_DAILY_CAP_USD ? (
           <SettingResetButton
