@@ -90,6 +90,8 @@ const DROP_MAX_MS = 3_000;
 const CLIENT_PLAYING_MS = 15_000;
 /** The longest the voice is held back while Claude works; Claude itself times out at 20 s. */
 const HOLD_MAX_MS = 25_000;
+/** Quiet that ends a cut: pauses inside one answer were 200 to 600 ms in testing. */
+export const CUT_QUIET_MS = 700;
 
 export interface OutputState {
   /** When the client's queue of relayed assistant audio runs out, by the server's count. */
@@ -105,6 +107,11 @@ export interface OutputState {
   readonly clientPlayingUntil: number;
   /** Set from a hand-off until Claude's result: the voice's own words meanwhile are dropped. */
   readonly heldSince: number | null;
+  /**
+   * Set when the voice's answer is cut: all of it is dropped, pauses too, until `outputCutOver`
+   * finds the voice quiet `CUT_QUIET_MS` with the user not talking.
+   */
+  readonly cut: boolean;
 }
 
 export const OUTPUT_IDLE: OutputState = {
@@ -113,6 +120,7 @@ export const OUTPUT_IDLE: OutputState = {
   droppingSince: null,
   clientPlayingUntil: 0,
   heldSince: null,
+  cut: false,
 };
 
 /** Until when the voice is talking, by the server's count or the client's own report. */
@@ -131,9 +139,13 @@ export function nextOutputState(
   nowMs: number,
   userSpeaking = false,
 ): { readonly state: OutputState; readonly relay: boolean } {
+  if (state.cut) return { state, relay: false };
   if (state.heldSince !== null) {
-    if (nowMs - state.heldSince < HOLD_MAX_MS) return { state, relay: false };
-    return nextOutputState(outputRelease(state, nowMs), chunk, nowMs, userSpeaking);
+    // Held too long, it is cut: a pause in what the voice says is not its end.
+    return {
+      state: nowMs - state.heldSince < HOLD_MAX_MS ? state : outputCut(state),
+      relay: false,
+    };
   }
   const speech = chunk.level >= OUTPUT_SILENCE_LEVEL;
   if (
@@ -163,18 +175,50 @@ export function nextOutputState(
 export const outputBargeIn = (state: OutputState, nowMs: number): OutputState => ({
   playbackEnd: nowMs,
   speechEnd: nowMs,
-  droppingSince: nowMs,
+  // A cut already drops everything until the voice is quiet; a drop on top would outlast it.
+  droppingSince: state.cut ? null : nowMs,
   clientPlayingUntil: nowMs,
   heldSince: state.heldSince,
+  cut: state.cut,
 });
+
+/**
+ * The voice's answer must not be heard, however it goes on: all it says is dropped, pauses too,
+ * until it falls quiet. For what the voice says over or after a result, or held too long.
+ */
+export const outputCut = (state: OutputState): OutputState => ({
+  ...state,
+  heldSince: null,
+  droppingSince: null,
+  cut: true,
+});
+
+/**
+ * A cut ends once the voice has been quiet `CUT_QUIET_MS` by its audio and its transcript, which
+ * comes first, with the user not talking: then what it says next is its next answer.
+ */
+export const outputCutOver = (
+  state: OutputState,
+  voiceQuietMs: number,
+  userSpeaking: boolean,
+): OutputState =>
+  state.cut && voiceQuietMs >= CUT_QUIET_MS && !userSpeaking ? { ...state, cut: false } : state;
 
 /** A request went to Claude: the voice's own words are held back until its result. */
 export const outputHold = (state: OutputState, nowMs: number): OutputState =>
-  state.heldSince === null ? { ...state, heldSince: nowMs } : state;
+  state.heldSince === null ? { ...state, heldSince: nowMs, cut: false } : state;
 
 /** Claude's result went to the voice: the rest of any guess it is saying is dropped until it pauses. */
 export const outputRelease = (state: OutputState, nowMs: number): OutputState =>
   state.heldSince === null ? state : { ...state, heldSince: null, droppingSince: nowMs };
+
+/** Claude's result went to the voice and its words decide what is relayed: nothing is held. */
+export const outputOpen = (state: OutputState): OutputState => ({
+  ...state,
+  heldSince: null,
+  droppingSince: null,
+  cut: false,
+});
 
 /**
  * Whether the voice finished a result sent at `since`: its words were heard, its audio went out,
@@ -189,7 +233,7 @@ export const answerFinished = (
 
 /** Whether the voice's words are being dropped, so their transcript is not shown either. */
 export const outputDropping = (state: OutputState) =>
-  state.heldSince !== null || state.droppingSince !== null;
+  state.heldSince !== null || state.droppingSince !== null || state.cut;
 
 /** A client's report of its own playback, which lags the server's count on a slow device. */
 export function outputPlayback(state: OutputState, playing: boolean, nowMs: number): OutputState {
@@ -243,6 +287,9 @@ export const LiveServerEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literals(["session.input_transcript.delta", "session.output_transcript.delta"]),
     delta: Schema.String,
+    /** Where the fragment starts and ends on the session's timeline, in ms. */
+    start_ms: Schema.optional(Schema.Number),
+    end_ms: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     type: Schema.Literal("session.delegation.created"),

@@ -167,9 +167,16 @@ export function cardReadContent(
 export const STOP_READING_INSTRUCTION =
   "The user typed a request, so stop reading the current card now, mid-sentence, and do not finish it. Read later cards and results as usual.";
 
+/**
+ * Sent at a session's first hand-off while results are checked word for word; it stays for the
+ * session. After guessing a result, the voice skipped the result's read 4 times in 5 live.
+ */
+export const HANDED_OFF_INSTRUCTION =
+  "Whenever you hand the user's request on, stop talking at once, mid-sentence if need be, and say nothing about it until its result arrives; then read the result.";
+
 /** Claude's result, sent the same way when the voice does not start saying it on its own. */
 export function resultReadContent(result: string): string {
-  return `The result of the user's last request. Read it to the user now, word for word, exactly as written, adding and dropping nothing: ${result}`;
+  return `The result of the user's last request. Read it to the user now, word for word, exactly as written, adding and dropping nothing, even if you already said something like it: ${result}`;
 }
 
 const FILLER_WORDS = new Set(

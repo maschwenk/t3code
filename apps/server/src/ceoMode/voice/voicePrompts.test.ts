@@ -150,10 +150,10 @@ describe("making sure Claude's result is said", () => {
     assert.isFalse(startedSaying("Sending that.", " And the"));
   });
 
-  it("asks for the result word for word, unchanged", () => {
+  it("asks for the result word for word, unchanged, even after the voice's own guess", () => {
     assert.isTrue(
       resultReadContent("Merging the fix.").endsWith(
-        "word for word, exactly as written, adding and dropping nothing: Merging the fix.",
+        "word for word, exactly as written, adding and dropping nothing, even if you already said something like it: Merging the fix.",
       ),
     );
   });
