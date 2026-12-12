@@ -69,7 +69,7 @@ const spokenNumber = (n: number) => NUMBER_WORDS[n - 1] ?? String(n);
 const UNREADABLE = "Something went wrong reading that request; nothing changed.";
 const BAD_TIME = "I couldn't use that snooze time, so nothing changed.";
 /** What the voice says for any action but skip on a card whose question CEO mode can't read. */
-export const QUESTION_UNREAD = `Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`;
+const QUESTION_UNREAD = `Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`;
 
 /** Has a clock time and says which zone it is in, so it names one instant. */
 const ZONED_TIME = /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
