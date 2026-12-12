@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { NOW_MS } from "../testkit.ts";
 import { parseSnoozeTime, planVoiceAction, type VoiceToolCall } from "./voiceActions.ts";
-import { DATABASE_QUESTION, voiceCard } from "./voiceTestCards.ts";
+import { DATABASE_QUESTION, SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
 
 const BAD_TIME = "I couldn't use that snooze time, so nothing changed.";
 
@@ -101,6 +101,25 @@ describe("planVoiceAction", () => {
       readback: "Merging it, then snoozing until 8 AM.",
     });
     assert.deepStrictEqual(twoCalls.problems, []);
+  });
+
+  it("confirms a pick that acts in the user's name by saying what it does, after any snooze", () => {
+    const slack = voiceCard({ brief: { status: "ready", brief: voiceBrief(SLACK_OPTIONS) } });
+    const posts = 'Posts "Release 1.4 is out" to #eng in Slack as you.';
+    const pick = (...calls: ReadonlyArray<VoiceToolCall>) =>
+      planVoiceAction(calls, slack, NOW_MS).act?.readback;
+    assert.strictEqual(
+      pick(call("option", { number: 2, readback: "Posting the update" })),
+      `Posting the update. ${posts}`,
+    );
+    assert.strictEqual(
+      pick(
+        call("option", { number: 2, readback: "Posting the update." }),
+        call("snooze", { readback: "Snoozing until 8 AM." }),
+      ),
+      `Posting the update, then snoozing until 8 AM. ${posts}`,
+    );
+    assert.strictEqual(pick(call("option", { number: 1, readback: "Merging it." })), "Merging it.");
   });
 
   it("refuses a snooze time with no zone or in the past, and then sends nothing either", () => {

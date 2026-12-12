@@ -8,6 +8,8 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { sentence } from "./voicePrompts.ts";
+
 /** A tool call from Claude's reply, its input still unchecked. */
 export interface VoiceToolCall {
   readonly id: string;
@@ -205,6 +207,13 @@ function withSnooze(action: CeoCardAction, snoozeAfter: CeoSnoozeAfter): CeoCard
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
+/** A picked option that acts in the user's name says so on confirming, inside the undo window. */
+function withOutsideEffect(act: VoiceAct, card: CeoCard): VoiceAct {
+  if (act.action.kind !== "option" || card.brief.status !== "ready") return act;
+  const effect = sentence(card.brief.brief.options[act.action.index]?.outsideEffect ?? "");
+  return effect === "" ? act : { ...act, readback: `${sentence(act.readback)} ${effect}` };
+}
+
 /**
  * What Claude's tool calls do on the current card. The first action tool is the action; a snooze
  * right after an option or reply rides along with it, and any other action is reported as not
@@ -247,5 +256,5 @@ export function planVoiceAction(
     }
     problems.push(`I only did the first thing; ${call.name} was not done.`);
   }
-  return { act, readMore: null, problems };
+  return { act: withOutsideEffect(act, card), readMore: null, problems };
 }

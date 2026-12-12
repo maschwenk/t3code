@@ -42,7 +42,7 @@ export const VOICE_BACKEND_TOOLS = [
   {
     name: "option",
     description:
-      "Pick one of the current card's numbered options. Its message is sent to the thread's agent.",
+      "Pick one of the current card's numbered options. Its message is sent to the thread's agent. When the option does something outside the thread, the voice says so after your readback; leave it out of the readback.",
     input_schema: {
       type: "object",
       properties: {
@@ -137,7 +137,10 @@ const REASONS: Record<CeoCard["reason"], string> = {
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** The card as Claude sees it: everything the user heard, plus the messages each option sends. */
+/**
+ * The card as Claude sees it: everything the user heard, plus the messages each option sends and
+ * what it does outside the thread.
+ */
 function backendCardText(card: CeoCard): string {
   const lines = [`Thread: ${card.title}`, `Why it is here: ${REASONS[card.reason]}`];
   const brief = card.brief.status === "ready" ? card.brief.brief : null;
@@ -179,7 +182,9 @@ function backendCardText(card: CeoCard): string {
           : option.after === "snooze"
             ? `, then snoozes the thread${option.snoozeUntil === null ? "" : ` until ${option.snoozeUntil}`}`
             : ", then settles the thread";
-      return `${index + 1}. ${flat(option.label)} (${sends}${after})`;
+      const effect = option.outsideEffect?.trim();
+      const outside = effect ? `; outside the thread, in the user's name: ${flat(effect)}` : "";
+      return `${index + 1}. ${flat(option.label)} (${sends}${after}${outside})`;
     });
     lines.push(`Options:\n${options.join("\n")}`);
     if (brief.recommended !== null) lines.push(`Recommended: option ${brief.recommended + 1}`);

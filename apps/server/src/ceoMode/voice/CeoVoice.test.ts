@@ -32,7 +32,7 @@ import * as CeoVoiceStore from "./CeoVoiceStore.ts";
 import { type LiveEnd, type LiveOpenInput, LiveVoiceTransport } from "./LiveVoiceLink.ts";
 import type { VoiceToolCall } from "./voiceActions.ts";
 import { type LiveServerEvent, pcmDurationMs } from "./voiceProtocol.ts";
-import { voiceCard } from "./voiceTestCards.ts";
+import { SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
 
 /** One session the fake endpoint opened: what it was sent, and how often it was closed. */
 interface FakeLive {
@@ -545,6 +545,44 @@ describe("CEO mode voice session", () => {
         );
         assert.deepStrictEqual(world.acts, []);
       }).pipe(Effect.provide(layerVoice(world, 20, unread)));
+    },
+  );
+
+  it.effect(
+    "says what an option does outside the thread when reading the card and when confirming the pick, and tells Claude",
+    () => {
+      const world = makeWorld();
+      const slack = voiceCard({ brief: { status: "ready", brief: voiceBrief(SLACK_OPTIONS) } });
+      const posts = 'Posts "Release 1.4 is out" to #eng in Slack as you.';
+      return Effect.gen(function* () {
+        world.replies.push({
+          calls: [toolCall("option", { number: 2, readback: "Posting the update." })],
+        });
+        yield* client("voice-m");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card to be read", () => cardRead(live));
+        assert.include(
+          String(sentOf(live, "card")[0]?.content),
+          `Option two: Post the update. ${posts}`,
+        );
+
+        yield* live.push({ type: "session.input_transcript.delta", delta: "Post the update." });
+        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+        yield* until("the result to go in", () => sentOf(live, "commentary").length > 0);
+
+        assert.include(
+          String(sentOf(live, "commentary")[0]?.content),
+          `Posting the update. ${posts}`,
+        );
+        assert.include(
+          String(world.prompts[0]?.[0]?.content),
+          `2. Post the update (sends "Post the release note in #eng.", then settles the thread; outside the thread, in the user's name: ${posts})`,
+        );
+        assert.deepStrictEqual(
+          world.acts.map((act) => act.action),
+          [{ kind: "option", index: 1 }],
+        );
+      }).pipe(Effect.provide(layerVoice(world, 20, slack)));
     },
   );
 });
