@@ -446,7 +446,7 @@ describe("CeoCardView with voice on", () => {
     const micToggles = vi.fn<() => void>();
     await using screen = await render(<Harness server={server} onMicToggle={micToggles} />);
 
-    await screen.getByRole("button", { name: /Ship it/ }).click();
+    await screen.getByRole("button", { name: /^Ship it/ }).click();
     await expect.element(shownCardTitle()).toHaveTextContent("Fix the flaky checkout test");
     await userEvent.keyboard(" ");
     expect(micToggles).toHaveBeenCalledOnce();
