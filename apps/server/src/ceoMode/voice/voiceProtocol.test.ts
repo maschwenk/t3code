@@ -9,6 +9,8 @@ import {
   nextSpeechState,
   OUTPUT_IDLE,
   outputBargeIn,
+  outputCut,
+  outputCutOver,
   outputDropping,
   outputHold,
   outputPlayback,
@@ -196,18 +198,40 @@ describe("assistant audio relay", () => {
     assert.strictEqual(outputBargeIn(held, 2_200).heldSince, 2_000);
   });
 
-  it("changes nothing on a result with no hold, and lets go of a hold Claude never answers", () => {
+  it("changes nothing on a result with no hold, and cuts a hold Claude never answers until the voice is quiet", () => {
     const talking = relay(OUTPUT_IDLE, [[1_000, SPEECH]]).state;
     assert.strictEqual(outputRelease(talking, 1_050), talking);
     const stuck = outputHold(OUTPUT_IDLE, 1_000);
     assert.deepStrictEqual(relay(stuck, [[20_000, SPEECH]]).relayed, [false]);
-    assert.deepStrictEqual(
-      relay(stuck, [
-        [26_000, SILENCE],
-        [26_100, SPEECH],
-      ]).relayed,
-      [false, true],
-    );
+    // A pause in what the voice says then is not its end.
+    const expired = relay(stuck, [
+      [26_000, SPEECH],
+      [26_100, SILENCE],
+      [26_200, SPEECH],
+    ]);
+    assert.deepStrictEqual(expired.relayed, [false, false, false]);
+    const over = outputCutOver(expired.state, 700, false);
+    assert.isFalse(outputDropping(over));
+    assert.isTrue(nextOutputState(over, SPEECH, 27_000).relay);
+  });
+
+  it("drops all of a cut answer, pauses too, until the voice is quiet long enough with the user not talking", () => {
+    // A barge-in over what the voice says after a result: cut, not dropped until its next pause.
+    const cut = outputCut(outputBargeIn(OUTPUT_IDLE, 5_000));
+    assert.isNull(cut.droppingSince);
+    const going = relay(cut, [
+      [5_100, SPEECH],
+      [5_200, SILENCE],
+      [5_300, SILENCE],
+      [5_400, SPEECH],
+    ]);
+    assert.deepStrictEqual(going.relayed, [false, false, false, false]);
+    assert.isTrue(outputCutOver(going.state, 600, false).cut);
+    assert.isTrue(outputCutOver(going.state, 5_000, true).cut);
+    const over = outputCutOver(going.state, 700, false);
+    // The next answer plays from its first chunk: nothing else of the barge-in is left.
+    assert.isFalse(outputDropping(over));
+    assert.isTrue(nextOutputState(over, SPEECH, 6_500).relay);
   });
 
   it("counts a result as said only once its audio played and paused, though its words come first", () => {
