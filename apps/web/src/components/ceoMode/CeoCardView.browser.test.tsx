@@ -52,6 +52,7 @@ function readyBrief(
         messageToThread: `${label}, please.`,
         after: "keep",
         snoozeUntil: null,
+        outsideEffect: null,
       })),
       recommended: 0,
       spokenText: headline,

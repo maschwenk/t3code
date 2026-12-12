@@ -43,7 +43,13 @@ const at = (secondsAfterT0: number) => new Date(T0 + secondsAfterT0 * 1000).toIS
 const CARD = { width: 360, height: 560 };
 
 function option(label: string, message: string | null, after: CeoBriefOption["after"]) {
-  return { label, messageToThread: message, after, snoozeUntil: null } satisfies CeoBriefOption;
+  return {
+    label,
+    messageToThread: message,
+    after,
+    snoozeUntil: null,
+    outsideEffect: null,
+  } satisfies CeoBriefOption;
 }
 
 function brief(threadId: string, overrides: Partial<CeoBrief> = {}): CeoBrief {

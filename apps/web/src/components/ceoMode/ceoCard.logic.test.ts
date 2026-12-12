@@ -56,24 +56,28 @@ const sends: CeoBriefOption = {
   messageToThread: "Go ahead.",
   after: "keep",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 const waitsForMonday: CeoBriefOption = {
   label: "Wait for Monday",
   messageToThread: null,
   after: "snooze",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 const callsItDone: CeoBriefOption = {
   label: "Call it done",
   messageToThread: null,
   after: "settle",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 const looksLater: CeoBriefOption = {
   label: "Look at it later",
   messageToThread: null,
   after: "keep",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 
 const writtenBrief = briefWith([sends, waitsForMonday], 1);
