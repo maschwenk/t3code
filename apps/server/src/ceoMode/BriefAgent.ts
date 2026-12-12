@@ -1,7 +1,10 @@
 import {
   type CeoBriefCardJson,
   CeoBriefContent,
+  type CeoBriefOption,
+  type CeoBriefVerdict,
   type ModelSelection,
+  type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -97,12 +100,26 @@ export const layerThreadTools = Layer.effect(
 
 const decodeContent = Schema.decodeUnknownEffect(CeoBriefContent);
 
-/** The agent's card with labels cut at a word and `null` fields at their defaults, decoded. */
+const hasText = (text: string | null | undefined): text is string => (text?.trim() ?? "") !== "";
+
+// The writer may leave the field out, and null would say the option does nothing outside the thread.
+const OUTSIDE_EFFECT_NOT_STATED =
+  "Not stated: the brief writer didn't say what this does outside the thread.";
+
+/**
+ * The agent's card with labels cut at a word and `null` fields at their defaults, decoded. An
+ * option that messages the agent but leaves out what it does outside the thread says so.
+ */
 function decodeCard(card: CeoBriefCardJson) {
   const { looseEnds, factsDigest, unverified, ...rest } = card;
-  const options = rest.options.map((option) => ({
+  const options = rest.options.map(({ outsideEffect, ...option }) => ({
     ...option,
     label: clipOptionLabel(option.label),
+    outsideEffect: hasText(outsideEffect)
+      ? outsideEffect
+      : outsideEffect !== null && hasText(option.messageToThread)
+        ? OUTSIDE_EFFECT_NOT_STATED
+        : null,
   }));
   const recommended =
     rest.recommended !== null && rest.recommended < options.length ? rest.recommended : null;
@@ -114,6 +131,54 @@ function decodeCard(card: CeoBriefCardJson) {
     ...(factsDigest == null ? {} : { factsDigest }),
     ...(unverified == null ? {} : { unverified }),
   });
+}
+
+const sendsMessage = (option: CeoBriefOption) => hasText(option.messageToThread);
+
+/** The verdict that picking this option carries out. */
+function verdictOf(option: CeoBriefOption, settled: boolean): CeoBriefVerdict {
+  if (option.after === "settle") return "settle";
+  if (option.after === "snooze") return "snooze";
+  if (sendsMessage(option)) return settled ? "unsettle" : "decide";
+  // It changes nothing: a settled thread stays settled, an active one active.
+  return settled ? "settle" : "leave_active";
+}
+
+/** Whether a verdict allows a pick that carries out `picked`; `decide` allows any call. */
+function allows(verdict: CeoBriefVerdict, picked: CeoBriefVerdict): boolean {
+  if (verdict === "decide") return true;
+  if (verdict === "unsettle" || verdict === "leave_active") return picked !== "settle";
+  return picked === verdict;
+}
+
+const pickOf = (content: CeoBriefContent) =>
+  content.recommended === null ? undefined : content.options[content.recommended];
+
+/** The card without options that message the agent, for a thread that can't start a run. */
+function withoutMessages(content: CeoBriefContent): CeoBriefContent {
+  const options = content.options.filter((option) => !sendsMessage(option));
+  if (options.length === content.options.length) return content;
+  const pick = pickOf(content);
+  const recommended = pick === undefined ? -1 : options.indexOf(pick);
+  return { ...content, options, recommended: recommended === -1 ? null : recommended };
+}
+
+/**
+ * The card with a verdict that agrees with its recommended option. On a disagreement the option's
+ * stands, with low confidence: it is what one tap does, and the agent weighed it against the rest.
+ */
+function withPickedVerdict(content: CeoBriefContent, settled: boolean): CeoBriefContent {
+  const pick = pickOf(content);
+  if (pick === undefined) return content;
+  const picked = verdictOf(pick, settled);
+  if (allows(content.verdict, picked)) return content;
+  return {
+    ...content,
+    verdict: picked,
+    confidence: "low",
+    snoozeUntil:
+      picked === "snooze" ? (content.snoozeUntil ?? pick.snoozeUntil) : content.snoozeUntil,
+  };
 }
 
 const SETTLED_BY: Record<string, string> = {
@@ -174,10 +239,30 @@ export const layerAgent = Layer.effect(
       return text.slice(0, BRIEF_NOTES_MAX_CHARS);
     });
 
+    /**
+     * Why a message can't start a run in the thread, if it can't: its last run failed and the folder
+     * it runs in is gone, so a message to its agent fails the same way.
+     */
+    const runBlocker = Effect.fn("BriefWriter.agent.runBlocker")(function* (
+      thread: OrchestrationV2ThreadShell,
+    ) {
+      const folder = thread.worktreePath;
+      if (thread.status !== "failed" || folder === null) return null;
+      // As a run's own start does: a folder that can't be looked at for another reason may work.
+      const present = yield* fileSystem.stat(folder).pipe(
+        Effect.map((info) => info.type === "Directory"),
+        Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+      );
+      return present
+        ? null
+        : `its last run failed and its working folder ${folder} is gone, so a message to its agent fails the same way until someone restores the folder`;
+    });
+
     const attempt = Effect.fn("BriefWriter.agent.attempt")(function* (
       request: BriefRequest,
       writeCeoBrief: WriteCeoBrief,
       limit: Duration.Duration,
+      cantRun: string | null,
     ) {
       const threadId = request.thread.id;
       const settledAt =
@@ -197,6 +282,7 @@ export const layerAgent = Layer.effect(
                 by: settledBy(request.thread.settlementSource),
                 signal: request.settledSignal,
               },
+        cantRun,
         now: `${localTime.format(DateTime.toEpochMillis(yield* DateTime.now))} (${timeZone})`,
         notes: yield* readNotes(),
       });
@@ -212,9 +298,24 @@ export const layerAgent = Layer.effect(
         ),
         Effect.scoped,
       );
-      const content = yield* decodeCard(card).pipe(
+      const decoded = yield* decodeCard(card).pipe(
         Effect.mapError((cause) => new BriefWriteError({ threadId, cause })),
       );
+      const runnable = cantRun === null ? decoded : withoutMessages(decoded);
+      if (runnable !== decoded) {
+        yield* Effect.logWarning("CEO mode brief messaged a thread that can't start a run", {
+          threadId,
+          dropped: decoded.options.length - runnable.options.length,
+        });
+      }
+      const content = withPickedVerdict(runnable, request.thread.settledOverride === "settled");
+      if (content !== runnable) {
+        yield* Effect.logWarning("CEO mode brief's verdict disagreed with its pick", {
+          threadId,
+          verdict: runnable.verdict,
+          picked: content.verdict,
+        });
+      }
       return {
         content,
         writerKind: "agent",
@@ -224,6 +325,13 @@ export const layerAgent = Layer.effect(
 
     const write: BriefWriter["Service"]["write"] = Effect.fn("BriefWriter.agent")(
       function* (request) {
+        const cantRun = yield* runBlocker(request.thread);
+        // The quick summary's options are next-step messages too.
+        const standIn = summary(request).pipe(
+          Effect.map((stand) =>
+            cantRun === null ? stand : { ...stand, content: withoutMessages(stand.content) },
+          ),
+        );
         const instance = yield* instances.getInstance(request.modelSelection.instanceId);
         const writeCeoBrief =
           instance?.enabled === true ? instance.textGeneration.writeCeoBrief : undefined;
@@ -232,11 +340,11 @@ export const layerAgent = Layer.effect(
             threadId: request.thread.id,
             instanceId: request.modelSelection.instanceId,
           });
-          const stand = yield* summary(request);
+          const stand = yield* standIn;
           return { ...stand, fallback: { reason: "failed" }, lasting: true } satisfies WrittenBrief;
         }
         const limit = briefTimeLimit(request.modelSelection);
-        const outcome = yield* attempt(request, writeCeoBrief, limit).pipe(
+        const outcome = yield* attempt(request, writeCeoBrief, limit, cantRun).pipe(
           Effect.timeoutOption(limit),
           Effect.map(
             Option.match({
@@ -256,7 +364,7 @@ export const layerAgent = Layer.effect(
           reason: outcome._tag,
           ...(outcome._tag === "failed" ? { cause: Cause.pretty(outcome.cause) } : {}),
         });
-        const stand = yield* summary(request);
+        const stand = yield* standIn;
         return { ...stand, fallback: { reason: outcome._tag } } satisfies WrittenBrief;
       },
     );
