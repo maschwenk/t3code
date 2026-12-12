@@ -20,15 +20,24 @@ const FOCUSED_DOCUMENT = `(() => {
   }
 })()`;
 
-/** The cross-site frame element holding the document's focus, past same-site frames; null if none does. */
-const FOCUSED_CROSS_SITE_FRAME = `(() => {
-  let doc = document;
+const ACTIVE_ELEMENT = `function () {
+  let root = this.document ?? this;
   for (;;) {
-    const active = doc.activeElement;
-    if (active?.tagName !== "IFRAME" && active?.tagName !== "FRAME") return null;
-    if (!active.contentDocument) return active;
-    doc = active.contentDocument;
+    const active = root.activeElement;
+    const frame = active?.tagName === "IFRAME" || active?.tagName === "FRAME";
+    const next = frame ? active.contentDocument : active?.shadowRoot;
+    if (!next) return active;
+    root = next;
   }
+}`;
+
+/** Returns the focused cross-site frame, or null when focus may be inside a closed shadow root. */
+const FOCUSED_CROSS_SITE_FRAME = `(() => {
+  const active = (${ACTIVE_ELEMENT}).call(globalThis);
+  const tag = active?.tagName;
+  if (tag === "IFRAME" || tag === "FRAME") return active;
+  // Text inputs cannot host an author shadow root, so ordinary typing needs no extra lookups.
+  return tag === "INPUT" || tag === "TEXTAREA" ? false : null;
 })()`;
 
 /** Electron runs editing commands only for CDP keys; exclude clipboard commands to preserve the user's clipboard. */
@@ -227,17 +236,17 @@ export const routeKeysToFrame =
 const SHADOW_FOCUS_WORLD = "t3-preview-input";
 let shadowFocusLookups = 0;
 
-// Called on a window or a shadow root, so one lookup also works inside closed roots.
-const ACTIVE_ELEMENT = "function () { return (this.document ?? this).activeElement; }";
-
 /**
  * The id of the frame holding focus inside one of the page's shadow roots, closed ones too, which
  * page script cannot see into: 1Password keeps its inline menu's frame in one. Runs in an
  * isolated world so page script can't steer agent keys into another frame.
  */
-const focusedFrameInShadowRoot = async (debuggee: Electron.Debugger): Promise<string | null> => {
+const focusedFrameInShadowRoot = async (
+  debuggee: Electron.Debugger,
+  sessionId: string | undefined,
+): Promise<string | null> => {
   const send = (method: string, params: Record<string, unknown>) =>
-    debuggee.sendCommand(method, params);
+    debuggee.sendCommand(method, params, sessionId);
   const { frameTree } = (await send("Page.getFrameTree", {})) as {
     readonly frameTree: { readonly frame: { readonly id: string } };
   };
@@ -299,13 +308,10 @@ const locateFocusedFrame = async (
         "Runtime.evaluate",
         { expression: FOCUSED_CROSS_SITE_FRAME },
         sessionId,
-      )) as { readonly result: { readonly objectId?: string } };
+      )) as { readonly result: { readonly objectId?: string; readonly value?: unknown } };
       if (result.objectId === undefined) {
-        // Page script sees a frame focused inside the page's closed shadow root as its host element.
-        const shadowFrame =
-          sessionId === undefined
-            ? await focusedFrameInShadowRoot(debuggee).catch(() => null)
-            : null;
+        if (result.value === false) return sessionId ?? null;
+        const shadowFrame = await focusedFrameInShadowRoot(debuggee, sessionId).catch(() => null);
         const shadowSession = shadowFrame === null ? undefined : frameSessions.get(shadowFrame);
         if (shadowSession === undefined) return sessionId ?? null;
         sessionId = shadowSession;
