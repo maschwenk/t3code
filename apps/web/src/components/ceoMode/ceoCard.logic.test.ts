@@ -287,6 +287,13 @@ describe("ceoSharedOutsideEffect", () => {
     expect(
       ceoSharedOutsideEffect([pick(0, unchecked), pick(1, "Posts in #ops as you.")]),
     ).toBeNull();
+    expect(
+      ceoSharedOutsideEffect([
+        pick(0, unchecked),
+        pick(1, unchecked),
+        pick(2, "Posts in #ops as you."),
+      ]),
+    ).toBeNull();
     expect(ceoSharedOutsideEffect([pick(0, unchecked), pick(1, null)])).toBeNull();
     expect(ceoSharedOutsideEffect([pick(0, null), pick(1, null)])).toBeNull();
     expect(ceoSharedOutsideEffect([pick(0, unchecked)])).toBeNull();

@@ -411,6 +411,40 @@ const visitRef = (threadId: string): ScopedThreadRef => ({
   threadId: ThreadId.make(threadId),
 });
 
+const LAST_VISIT = "2026-12-11T14:00:00.000Z";
+const FINISHED = "2026-12-11T14:30:00.000Z";
+
+/**
+ * Threads whose runs finished after their last visit, so the sidebar marks them finished until a
+ * visit, and a server that moves a thread's watermark to the visit, as its shell then shows.
+ * Returns each thread's last visit, in order.
+ */
+function finishedThreads(ids: ReadonlyArray<string>): () => ReadonlyArray<string | undefined> {
+  for (const id of ids) {
+    appAtomRegistry.set(shellAtom(shellKey(visitRef(id))), {
+      environmentId: VISITS_ENVIRONMENT,
+      id: ThreadId.make(id),
+      updatedAt: FINISHED,
+      lastVisitedAt: LAST_VISIT,
+      latestRun: { completedAt: FINISHED },
+    });
+  }
+  mocks.visitRun.mockReset();
+  mocks.visitRun.mockImplementation((_registry, call) =>
+    Effect.sync(() => {
+      const atom = shellAtom(
+        shellKey({ environmentId: call.environmentId, threadId: call.input.threadId }),
+      );
+      const shell = appAtomRegistry.get(atom);
+      if (shell !== null) {
+        appAtomRegistry.set(atom, { ...shell, lastVisitedAt: call.input.visitedAt });
+      }
+    }),
+  );
+  return () =>
+    ids.map((id) => appAtomRegistry.get(shellAtom(shellKey(visitRef(id))))?.lastVisitedAt);
+}
+
 /** CEO mode's page as far as visits go: the thread beside the card, and answers recorded. */
 function VisitingPage(props: { readonly server: FakeCeoServer }) {
   const recordVisit = useRecordThreadVisit();
@@ -1220,8 +1254,6 @@ describe("CeoCardView", () => {
   });
 
   it("leaves a thread unvisited while its card is skipped past, and visits it once the card stays in front or is answered", async () => {
-    const lastVisit = "2026-12-11T14:00:00.000Z";
-    const finished = "2026-12-11T14:30:00.000Z";
     const titles = [
       "Tidy the changelog",
       "Bump the test runner",
@@ -1230,31 +1262,7 @@ describe("CeoCardView", () => {
       "Trim the bundle",
     ];
     const ids = titles.map((_, index) => `thread-visit-${index + 1}`);
-    // Each run finished after its last visit, so the sidebar marks it finished until a visit.
-    for (const id of ids) {
-      appAtomRegistry.set(shellAtom(shellKey(visitRef(id))), {
-        environmentId: VISITS_ENVIRONMENT,
-        id: ThreadId.make(id),
-        updatedAt: finished,
-        lastVisitedAt: lastVisit,
-        latestRun: { completedAt: finished },
-      });
-    }
-    const lastVisitedAt = () =>
-      ids.map((id) => appAtomRegistry.get(shellAtom(shellKey(visitRef(id))))?.lastVisitedAt);
-    mocks.visitRun.mockReset();
-    // The server moves the thread's watermark to the visit, as its shell then shows.
-    mocks.visitRun.mockImplementation((_registry, call) =>
-      Effect.sync(() => {
-        const atom = shellAtom(
-          shellKey({ environmentId: call.environmentId, threadId: call.input.threadId }),
-        );
-        const shell = appAtomRegistry.get(atom);
-        if (shell !== null) {
-          appAtomRegistry.set(atom, { ...shell, lastVisitedAt: call.input.visitedAt });
-        }
-      }),
-    );
+    const lastVisitedAt = finishedThreads(ids);
     let focused = true;
     using _focus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
     using _visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -1282,7 +1290,7 @@ describe("CeoCardView", () => {
       await act(() => vi.advanceTimersByTime(600));
     }
     await expect.element(shownCardTitle()).toHaveTextContent("Tidy the changelog");
-    expect(lastVisitedAt()).toEqual(ids.map(() => lastVisit));
+    expect(lastVisitedAt()).toEqual(ids.map(() => LAST_VISIT));
     expect(mocks.visitRun).not.toHaveBeenCalled();
 
     // Time with the window in the back does not count toward staying on a card.
@@ -1295,14 +1303,42 @@ describe("CeoCardView", () => {
     await act(() => vi.advanceTimersByTime(CEO_VISIT_DWELL_MS));
     await expect
       .poll(lastVisitedAt)
-      .toEqual([finished, lastVisit, lastVisit, lastVisit, lastVisit]);
+      .toEqual([FINISHED, LAST_VISIT, LAST_VISIT, LAST_VISIT, LAST_VISIT]);
 
     // An answer counts at once.
     await userEvent.keyboard("{ArrowRight}");
     await expect.element(shownCardTitle()).toHaveTextContent("Bump the test runner");
     await userEvent.keyboard("1");
     await expect.element(shownCardTitle()).toHaveTextContent("Fix the date picker");
-    await expect.poll(lastVisitedAt).toEqual([finished, finished, lastVisit, lastVisit, lastVisit]);
+    await expect
+      .poll(lastVisitedAt)
+      .toEqual([FINISHED, FINISHED, LAST_VISIT, LAST_VISIT, LAST_VISIT]);
+  });
+
+  it("visits a thread answered from its card even when the window has gone to the back", async () => {
+    const lastVisitedAt = finishedThreads(["thread-away-answered", "thread-away-next"]);
+    // The answer lands after the user switched to another app: visible, but not in front.
+    using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    using _visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const server = new FakeCeoServer(
+      line([
+        card("thread-away-answered", "Rename the billing tables", {
+          brief: readyBrief("thread-away-answered", "The rename is ready.", ["Ship it"]),
+        }),
+        card("thread-away-next", "Archive the old dashboards"),
+      ]),
+    );
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <VisitingPage server={server} />
+      </AppAtomRegistryProvider>,
+    );
+    await act(() => window.dispatchEvent(new Event("blur")));
+
+    await userEvent.keyboard("1");
+    await expect.element(shownCardTitle()).toHaveTextContent("Archive the old dashboards");
+    // Only the thread dealt with: the one now on screen waits for the window to come back.
+    await expect.poll(lastVisitedAt).toEqual([FINISHED, LAST_VISIT]);
   });
 });
 
