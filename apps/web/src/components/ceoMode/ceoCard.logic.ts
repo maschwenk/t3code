@@ -101,6 +101,8 @@ export interface CeoPick {
   readonly recommended: boolean;
   /** What picking it sends the thread's agent as the user's message; null when it sends none. */
   readonly message: string | null;
+  /** What picking it makes the agent do outside the thread in the user's name; null for nothing. */
+  readonly outsideEffect: string | null;
 }
 
 const sendsMessage = (option: CeoBriefOption) => (option.messageToThread?.trim() ?? "") !== "";
@@ -121,6 +123,7 @@ export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
         label: choice.label,
         recommended: false,
         message: null,
+        outsideEffect: null,
       }));
     }
   }
@@ -144,6 +147,7 @@ export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
         label: option.label,
         recommended: recommended === index,
         message,
+        outsideEffect: (option.outsideEffect?.trim() ?? "") === "" ? null : option.outsideEffect,
       },
     ];
   });

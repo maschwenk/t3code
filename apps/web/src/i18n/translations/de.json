@@ -9328,6 +9328,13 @@
   "42bb0b6edbdaca04": "Approve or decline it in the thread.",
   "fe1b835373279a05": "Answer it in the thread.",
   "74e6e02f784faf53": "It can be settled once its question has an answer.",
+  "ed67535e47a195ec": [
+    "Outside this thread: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "8a29faafd61683ed": "Send",
   "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
   "5e3f9ee19609aeaf": [

@@ -18,6 +18,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
+  GlobeIcon,
   MessageSquareReplyIcon,
   PenLineIcon,
   SendIcon,
@@ -459,6 +460,7 @@ function CeoCardPanel({
 }) {
   const { card, keybindings, disabled, allows } = props;
   const gt = useGT();
+  const pickIds = useId();
   // Keyed by card too, so the next card's messages start on one line.
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
   const toggleMessage = (key: string) =>
@@ -565,51 +567,70 @@ function CeoCardPanel({
             const hint = index < 4 ? keyHint(keybindings, command) : null;
             const expandKey = `${ceoCardKey(card)}:${pick.action.kind}:${pick.action.index}`;
             const expanded = expandedMessages.has(expandKey);
+            const effectId = `${pickIds}-${pick.action.kind}-${pick.action.index}-effect`;
             return (
               <li
                 key={`${pick.action.kind}:${pick.action.index}`}
-                className="flex min-w-0 items-start gap-1"
+                className="flex min-w-0 flex-col gap-1"
               >
-                <Button
-                  size="multiline"
-                  variant={pick.recommended ? "default" : "outline"}
-                  className="min-w-0 flex-1 justify-start"
-                  disabled={disabled}
-                  aria-keyshortcuts={hint?.aria}
-                  onClick={() => props.onPick(pick)}
-                >
-                  {hint === null ? null : (
-                    <Kbd aria-hidden variant="outline">
-                      {hint.text}
-                    </Kbd>
-                  )}
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-                    <span>{pick.label}</span>
-                    {pick.message === null ? null : (
-                      <span
-                        className={cn(
-                          "text-xs font-normal opacity-80",
-                          expanded ? "whitespace-pre-wrap" : "truncate",
-                        )}
-                        data-ceo-option-message
-                      >
-                        {pick.message}
-                      </span>
-                    )}
-                  </span>
-                </Button>
-                {pick.message === null ? null : (
+                <div className="flex min-w-0 items-start gap-1">
                   <Button
-                    size="icon-sm"
-                    variant="ghost-muted"
-                    aria-expanded={expanded}
-                    aria-label={gt`Message for ${{ label: pick.label }}`}
-                    onClick={() => toggleMessage(expandKey)}
+                    size="multiline"
+                    variant={pick.recommended ? "default" : "outline"}
+                    className="min-w-0 flex-1 justify-start"
+                    disabled={disabled}
+                    aria-keyshortcuts={hint?.aria}
+                    aria-describedby={pick.outsideEffect === null ? undefined : effectId}
+                    onClick={() => props.onPick(pick)}
                   >
-                    <ChevronDownIcon
-                      className={cn("transition-transform", expanded && "rotate-180")}
-                    />
+                    {hint === null ? null : (
+                      <Kbd aria-hidden variant="outline">
+                        {hint.text}
+                      </Kbd>
+                    )}
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                      <span>{pick.label}</span>
+                      {pick.message === null ? null : (
+                        <span
+                          className={cn(
+                            "text-xs font-normal opacity-80",
+                            expanded ? "whitespace-pre-wrap" : "truncate",
+                          )}
+                          data-ceo-option-message
+                        >
+                          {pick.message}
+                        </span>
+                      )}
+                    </span>
                   </Button>
+                  {pick.message === null ? null : (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost-muted"
+                      aria-expanded={expanded}
+                      aria-label={gt`Message for ${{ label: pick.label }}`}
+                      onClick={() => toggleMessage(expandKey)}
+                    >
+                      <ChevronDownIcon
+                        className={cn("transition-transform", expanded && "rotate-180")}
+                      />
+                    </Button>
+                  )}
+                </div>
+                {/* Always in view: what the pick does in the user's name beyond the thread. */}
+                {pick.outsideEffect === null ? null : (
+                  <p
+                    id={effectId}
+                    className="flex min-w-0 items-start gap-1.5 rounded-md border border-warning/30 bg-warning-surface px-2 py-1.5 text-xs text-warning-foreground"
+                    data-ceo-outside-effect
+                  >
+                    <GlobeIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+                    <span className="min-w-0 whitespace-pre-wrap">
+                      <T>
+                        Outside this thread: <Var>{pick.outsideEffect}</Var>
+                      </T>
+                    </span>
+                  </p>
                 )}
               </li>
             );

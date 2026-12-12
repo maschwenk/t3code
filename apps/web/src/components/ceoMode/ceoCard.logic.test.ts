@@ -55,24 +55,28 @@ const sends: CeoBriefOption = {
   messageToThread: "Go ahead.",
   after: "keep",
   snoozeUntil: null,
+  outsideEffect: 'Posts in #ops as you: "Running the orders migration now."',
 };
 const waitsForMonday: CeoBriefOption = {
   label: "Wait for Monday",
   messageToThread: null,
   after: "snooze",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 const callsItDone: CeoBriefOption = {
   label: "Call it done",
   messageToThread: null,
   after: "settle",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 const looksLater: CeoBriefOption = {
   label: "Look at it later",
   messageToThread: null,
   after: "keep",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 
 const writtenBrief = briefWith([sends, waitsForMonday], 1);
@@ -151,30 +155,45 @@ describe("ceoCardAllows", () => {
 describe("ceoCardPicks", () => {
   it("answers a waiting question with its own choices, ahead of the brief's options", () => {
     expect(ceoCardPicks(card(writtenBrief, question))).toEqual([
-      { action: { kind: "choice", index: 0 }, label: "Yes", recommended: false, message: null },
-      { action: { kind: "choice", index: 1 }, label: "No", recommended: false, message: null },
+      {
+        action: { kind: "choice", index: 0 },
+        label: "Yes",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
+      {
+        action: { kind: "choice", index: 1 },
+        label: "No",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
       {
         action: { kind: "choice", index: 2 },
         label: "Only the first shard",
         recommended: false,
         message: null,
+        outsideEffect: null,
       },
     ]);
   });
 
-  it("offers the written brief's options with what each sends, marking its pick, and nothing while the brief is written", () => {
+  it("offers the written brief's options with what each sends and does outside the thread, marking its pick, and nothing while the brief is written", () => {
     expect(ceoCardPicks(card(writtenBrief, null))).toEqual([
       {
         action: { kind: "option", index: 0 },
         label: "Run it in production",
         recommended: false,
         message: "Go ahead.",
+        outsideEffect: 'Posts in #ops as you: "Running the orders migration now."',
       },
       {
         action: { kind: "option", index: 1 },
         label: "Wait for Monday",
         recommended: true,
         message: null,
+        outsideEffect: null,
       },
     ]);
     expect(
@@ -197,12 +216,14 @@ describe("ceoCardPicks", () => {
         label: "Wait for Monday",
         recommended: false,
         message: null,
+        outsideEffect: null,
       },
       {
         action: { kind: "option", index: 3 },
         label: "Look at it later",
         recommended: false,
         message: null,
+        outsideEffect: null,
       },
     ]);
     // Choices only, and none to show: a message cannot answer it either.

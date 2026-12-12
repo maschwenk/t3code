@@ -101,6 +101,7 @@ function readyBrief(
         messageToThread: `${label}, please.`,
         after: "keep",
         snoozeUntil: null,
+        outsideEffect: null,
       })),
       recommended: 0,
       spokenText: headline,
@@ -878,7 +879,7 @@ describe("CeoCardView", () => {
     expect(chime).toHaveBeenCalledTimes(1);
   });
 
-  it("shows what each option sends, all of it on request, and the loose ends nobody owns or that cost money first", async () => {
+  it("shows what each option sends and does outside the thread, and the loose ends nobody owns or that cost money first", async () => {
     const sendsLong =
       "Ship the search page behind its flag, run the end-to-end suite against the preview, " +
       "and post the before and after screenshots in the pull request before you merge it.";
@@ -889,8 +890,27 @@ describe("CeoCardView", () => {
       brief: {
         ...written.brief,
         options: [
-          { label: "Ship it", messageToThread: sendsLong, after: "keep", snoozeUntil: null },
-          { label: "Call it done", messageToThread: null, after: "settle", snoozeUntil: null },
+          {
+            label: "Ship it",
+            messageToThread: sendsLong,
+            after: "keep",
+            snoozeUntil: null,
+            outsideEffect: null,
+          },
+          {
+            label: "Ship it and tell the team",
+            messageToThread: "Merge it, then post the launch note in #web.",
+            after: "keep",
+            snoozeUntil: null,
+            outsideEffect: 'Merges the pull request and posts in #web as you: "Search is live."',
+          },
+          {
+            label: "Call it done",
+            messageToThread: null,
+            after: "settle",
+            snoozeUntil: null,
+            outsideEffect: null,
+          },
         ],
         looseEnds: [
           {
@@ -937,20 +957,37 @@ describe("CeoCardView", () => {
     expect(lines()).toBeGreaterThan(1);
 
     const looseEnds = screen.getByRole("region", { name: "Loose ends" }).getByRole("listitem");
-    await expect.element(looseEnds.nth(0)).toHaveTextContent(/A preview database is still running/);
-    await expect.element(looseEnds.nth(0)).toHaveTextContent(/No owner.*Costs money/);
-    await expect.element(looseEnds.nth(1)).toHaveTextContent(/The spike branch was never deleted/);
-    await expect.element(looseEnds.nth(1)).toHaveTextContent(/No owner/);
+    await expect
+      .element(looseEnds.nth(0))
+      .toMatchTextContent(/A preview database is still running/);
+    await expect.element(looseEnds.nth(0)).toMatchTextContent(/No owner.*Costs money/);
+    await expect.element(looseEnds.nth(1)).toMatchTextContent(/The spike branch was never deleted/);
+    await expect.element(looseEnds.nth(1)).toMatchTextContent(/No owner/);
     await expect
       .element(looseEnds.nth(2))
-      .toHaveTextContent(/The docs pull request waits on review/);
-    await expect.element(looseEnds.nth(2)).toHaveTextContent(/Covered by The nightly review/);
+      .toMatchTextContent(/The docs pull request waits on review/);
+    await expect.element(looseEnds.nth(2)).toMatchTextContent(/Covered by The nightly review/);
 
-    // Still one press to pick.
-    await userEvent.keyboard("1");
+    // What a pick does beyond the thread shows on it, unasked, and only on the pick that does it.
+    const tellsTeam = screen.getByRole("button", { name: /^Ship it and tell the team/ });
+    await expect
+      .element(screen.getByText(/Outside this thread: Merges the pull request and posts in #web/))
+      .toBeVisible();
+    await expect
+      .element(tellsTeam)
+      .toHaveAccessibleDescription(
+        /^Outside this thread: Merges the pull request and posts in #web as you: "Search is live\."$/,
+      );
+    await expect
+      .element(screen.getByRole("button", { name: /^Ship it ?Ship the search/ }))
+      .not.toHaveAttribute("aria-describedby");
+    expect(document.querySelectorAll("[data-ceo-outside-effect]")).toHaveLength(1);
+
+    // Still one press to pick, with no step to confirm.
+    await userEvent.keyboard("2");
     await expect.element(screen.getByText("All 18 working")).toBeVisible();
     expect(server.acts).toEqual([
-      { threadId: "thread-m", action: { kind: "option", index: 0 }, via: "key" },
+      { threadId: "thread-m", action: { kind: "option", index: 1 }, via: "key" },
     ]);
   });
 
