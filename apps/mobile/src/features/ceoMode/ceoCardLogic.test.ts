@@ -4,6 +4,7 @@ import {
   type CeoBriefOption,
   type CeoCard,
   type CeoLine,
+  type CeoLooseEnd,
   type CeoPendingAction,
   type CeoPendingQuestion,
   ProjectId,
@@ -20,6 +21,7 @@ import {
   ceoCardChoices,
   ceoCardKey,
   ceoCardText,
+  ceoLooseEnds,
   type CeoSession,
   type CeoSessionEvent,
   ceoSessionReducer,
@@ -42,13 +44,18 @@ const T0 = Date.parse("2026-12-11T15:00:00.000Z");
 const at = (secondsAfterT0: number) => new Date(T0 + secondsAfterT0 * 1000).toISOString();
 const CARD = { width: 360, height: 560 };
 
-function option(label: string, message: string | null, after: CeoBriefOption["after"]) {
+function option(
+  label: string,
+  message: string | null,
+  after: CeoBriefOption["after"],
+  outsideEffect: string | null = null,
+) {
   return {
     label,
     messageToThread: message,
     after,
     snoozeUntil: null,
-    outsideEffect: null,
+    outsideEffect,
   } satisfies CeoBriefOption;
 }
 
@@ -425,6 +432,85 @@ describe("acting on a card and undoing it", () => {
   });
 });
 
+describe("the card on screen", () => {
+  const threads = (shown: ReadonlyArray<CeoCard>) => shown.map((entry) => entry.threadId);
+
+  it("stays in front when its brief arrives saying to leave it settled, until the user acts", () => {
+    const writing = card("a", {
+      reason: "settled_too_early",
+      brief: { status: "writing", startedAt: at(-5) },
+    });
+    const next = card("b");
+    let session = run(EMPTY_CEO_SESSION, seen(line(at(0), [writing, next])));
+
+    // The machine moves a card whose brief says to leave it settled behind the others.
+    const leaveSettled = brief("a", {
+      verdict: "settle",
+      options: [option("Leave it settled", null, "settle")],
+      recommended: 0,
+    });
+    const ready = { ...writing, brief: { status: "ready", brief: leaveSettled } } satisfies CeoCard;
+    const moved = line(at(1), [next, ready]);
+    session = run(session, seen(moved));
+    expect(threads(ceoVisibleCards(moved, session))).toEqual(["a", "b"]);
+
+    session = run(session, acting(ready, "client-1"));
+    expect(threads(ceoVisibleCards(moved, session))).toEqual(["b"]);
+  });
+
+  it("keeps a thread that lands ahead of the card on screen waiting behind it", () => {
+    let session = run(EMPTY_CEO_SESSION, seen(line(at(0), [card("a"), card("b")])));
+    const asks = line(at(1), [card("q", { reason: "waiting" }), card("a"), card("b")]);
+    session = run(session, seen(asks));
+
+    expect(threads(ceoVisibleCards(asks, session))).toEqual(["a", "q", "b"]);
+  });
+
+  it("follows the line again once the card on screen is skipped elsewhere or leaves", () => {
+    let session = run(EMPTY_CEO_SESSION, seen(line(at(0), [card("a"), card("b")])));
+    // Skipped on another device: the line puts it at the back.
+    const skippedElsewhere = line(at(1), [card("b"), card("a", { skipped: true })]);
+    session = run(session, seen(skippedElsewhere));
+    expect(threads(ceoVisibleCards(skippedElsewhere, session))).toEqual(["b", "a"]);
+
+    // Its thread started working again, so it left the line.
+    const left = line(at(2), [card("c"), card("a", { skipped: true })]);
+    session = run(session, seen(left));
+    expect(threads(ceoVisibleCards(left, session))).toEqual(["c", "a"]);
+  });
+
+  it("puts a card the user brings back with undo in front of the one on screen", () => {
+    const first = card("a");
+    const settled: CeoActResult = {
+      outcome: "pending",
+      actionId: "ceo-1",
+      commitsAt: at(5),
+      summary: "Settled",
+    };
+    let session = run(
+      EMPTY_CEO_SESSION,
+      seen(line(at(0), [first, card("b")])),
+      acting(first, "client-1"),
+      acted(first, "client-1", settled, "settled"),
+      seen(line(at(0.2), [card("b")], [pending("ceo-1", "a", at(5))])),
+      // A thread that asks a question lands at the head of the line while the toast is up.
+      seen(
+        line(at(1), [card("q", { reason: "waiting" }), card("b")], [pending("ceo-1", "a", at(5))]),
+      ),
+      { type: "undoing", actionId: "ceo-1" },
+    );
+    expect(session.shown).toBe("b");
+
+    const restored = line(at(1.6), [card("q", { reason: "waiting" }), first, card("b")]);
+    session = run(session, seen(restored), {
+      type: "undoAnswered",
+      actionId: "ceo-1",
+      undone: true,
+    });
+    expect(threads(ceoVisibleCards(restored, session))).toEqual(["a", "q", "b"]);
+  });
+});
+
 describe("the undo window", () => {
   // The machine stamped the action at T0 and commits it 5 seconds later, on its own clock.
   const commitsAt = at(5);
@@ -457,10 +543,14 @@ describe("what a card shows", () => {
   it("answers a waiting question's fixed choices directly instead of the brief's options", () => {
     const waiting = card("w", { reason: "waiting", question: question(["Postgres", "SQLite"]) });
 
-    expect(ceoCardChoices(waiting)).toEqual([
-      { label: "Postgres", action: { kind: "choice", index: 0 }, recommended: false },
-      { label: "SQLite", action: { kind: "choice", index: 1 }, recommended: false },
-    ]);
+    const answer = (label: string, index: number) => ({
+      label,
+      action: { kind: "choice", index },
+      recommended: false,
+      message: null,
+      outsideEffect: null,
+    });
+    expect(ceoCardChoices(waiting)).toEqual([answer("Postgres", 0), answer("SQLite", 1)]);
   });
 
   it("takes only skip and open until CEO mode can read what the thread asks", () => {
@@ -540,11 +630,60 @@ describe("what a card shows", () => {
     expect(labels(question([], { ...thread, kind: "approval" }))).toEqual([]);
   });
 
-  it("offers the brief's options with the writer's pick marked", () => {
-    expect(ceoCardChoices(card("a")).map((choice) => [choice.label, choice.recommended])).toEqual([
-      ["Roll out to everyone", true],
-      ["Hold at 10%", false],
-      ["Leave it settled", false],
+  it("offers the brief's options with the writer's pick marked and what each one sends", () => {
+    expect(
+      ceoCardChoices(card("a")).map((choice) => [choice.label, choice.recommended, choice.message]),
+    ).toEqual([
+      ["Roll out to everyone", true, "Roll the flag out to 100% and watch errors."],
+      ["Hold at 10%", false, "Keep the flag at 10% and check again tomorrow."],
+      ["Leave it settled", false, null],
+    ]);
+  });
+
+  it("marks an answer that acts outside the thread, and a settle swipe still only settles", () => {
+    const posts = 'Posts on the community forum as you: "Version 2.4 is out."';
+    const announce = card("r", {
+      brief: {
+        status: "ready",
+        brief: brief("r", {
+          options: [
+            option("Publish now", "Publish the notes and post the announcement.", "keep", posts),
+            option("Wait for Friday", "Hold the notes until Friday.", "snooze", "  "),
+          ],
+          recommended: 0,
+        }),
+      },
+    });
+
+    expect(ceoCardChoices(announce).map((choice) => [choice.label, choice.outsideEffect])).toEqual([
+      ["Publish now", posts],
+      ["Wait for Friday", null],
+    ]);
+    // The recommended answer would post in the user's name; the swipe never picks it.
+    const swipe = ceoSwipeAction("right");
+    expect(swipe).toEqual({ kind: "settle" });
+    expect(ceoTallyKind(swipe, announce)).toBe("settled");
+    expect(ceoSwipeBlocked("right", ceoCardAllows(announce))).toBe(false);
+  });
+
+  it("lists the loose ends nobody owns or that are left running first", () => {
+    const end = (kind: CeoLooseEnd["kind"], what: string, coveredBy: string | null) =>
+      ({ kind, what, evidence: "", coveredBy }) satisfies CeoLooseEnd;
+    const looseEnds = [
+      end("pr", "The docs pull request waits for review.", "the weekly docs schedule"),
+      end("followup", "Tell the beta testers the fix shipped.", null),
+      end("resource", "A preview server is still up.", "the cleanup thread"),
+      end("resource", "A rented build machine is still running.", null),
+      end("flag", "The new editor flag is at 10%.", " "),
+    ];
+    const shown = card("e", { brief: { status: "ready", brief: brief("e", { looseEnds }) } });
+
+    expect(ceoLooseEnds(shown).map((loose) => loose.what)).toEqual([
+      "A rented build machine is still running.",
+      "Tell the beta testers the fix shipped.",
+      "The new editor flag is at 10%.",
+      "A preview server is still up.",
+      "The docs pull request waits for review.",
     ]);
   });
 
