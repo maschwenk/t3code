@@ -5,7 +5,7 @@ import { cn } from "../lib/utils";
 interface WorkspaceBreadcrumbProps {
   readonly ariaLabel: string;
   readonly children: ReactNode;
-  readonly className?: string;
+  readonly className?: string | undefined;
 }
 
 export function WorkspaceBreadcrumb({ ariaLabel, children, className }: WorkspaceBreadcrumbProps) {
