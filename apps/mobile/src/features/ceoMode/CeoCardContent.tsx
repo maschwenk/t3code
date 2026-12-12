@@ -20,6 +20,7 @@ import {
   ceoCardText,
   ceoLooseEnds,
   ceoLooseEndUnowned,
+  ceoSharedOutsideEffect,
   type CeoBriefNotice,
   type CeoCardChoice,
 } from "./ceoCardLogic";
@@ -44,6 +45,7 @@ export function CeoCardContent(props: {
   const { card } = props;
   const text = ceoCardText(card);
   const choices = ceoCardChoices(card);
+  const sharedOutside = ceoSharedOutsideEffect(choices);
   const looseEnds = ceoLooseEnds(card);
   const notice = ceoBriefNotice(card);
   const reason =
@@ -116,10 +118,18 @@ export function CeoCardContent(props: {
       ) : null}
       {choices.length > 0 ? (
         <View className="mt-1 gap-2">
+          {sharedOutside === null ? null : (
+            <OutsideEffect
+              text={gt({
+                context: "what every answer on the card does beyond the thread, in the user's name",
+              })`Every answer, outside this thread: ${{ effect: sharedOutside }}`}
+            />
+          )}
           {choices.map((choice) => (
             <Choice
               key={`${choice.action.kind}:${choice.action.index}`}
               choice={choice}
+              outsideSaidAbove={sharedOutside !== null}
               onPress={() => props.onChoice(choice)}
             />
           ))}
@@ -203,12 +213,33 @@ function LooseEnds(props: { readonly ends: ReadonlyArray<CeoLooseEnd> }) {
   );
 }
 
+/** What answers do outside the thread in the user's name, always shown, with a warning mark. */
+function OutsideEffect(props: { readonly text: string }) {
+  return (
+    <View className="flex-row items-start gap-1.5 px-2 pt-1">
+      <DecorativeIcon
+        name="exclamationmark.triangle"
+        size={13}
+        tintColorClassName="accent-warning-foreground"
+      />
+      <AppText textRole="footnote" className="min-w-0 flex-1 text-warning-foreground">
+        {props.text}
+      </AppText>
+    </View>
+  );
+}
+
 /**
- * An answer button. Under it, what it does outside the thread in the user's name, always shown,
- * then what it sends to the thread's agent, one line until that line is tapped. One tap on the
- * button still picks it.
+ * An answer button. Under it, what it does outside the thread in the user's name, always shown
+ * unless the card already says it once for every answer, then what it sends to the thread's
+ * agent, one line until that line is tapped. One tap on the button still picks it.
  */
-function Choice(props: { readonly choice: CeoCardChoice; readonly onPress: () => void }) {
+function Choice(props: {
+  readonly choice: CeoCardChoice;
+  /** Every answer does the same outside the thread, and the card says so above the answers. */
+  readonly outsideSaidAbove: boolean;
+  readonly onPress: () => void;
+}) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const { choice } = props;
@@ -220,9 +251,10 @@ function Choice(props: { readonly choice: CeoCardChoice; readonly onPress: () =>
         })`Outside this thread: ${{
           effect: choice.outsideEffect,
         }}`;
-  if (choice.message === null && outside === null) {
-    return <ChoiceButton choice={choice} hint={null} onPress={props.onPress} />;
-  }
+  // VoiceOver still reads it with each answer, for someone who goes straight to the buttons.
+  const button = <ChoiceButton choice={choice} hint={outside} onPress={props.onPress} />;
+  const shownBelow = props.outsideSaidAbove ? null : outside;
+  if (choice.message === null && shownBelow === null) return button;
   const sends =
     choice.message === null
       ? null
@@ -231,19 +263,8 @@ function Choice(props: { readonly choice: CeoCardChoice; readonly onPress: () =>
         }}`;
   return (
     <View className="gap-1">
-      <ChoiceButton choice={choice} hint={outside} onPress={props.onPress} />
-      {outside === null ? null : (
-        <View className="flex-row items-start gap-1.5 px-2 pt-1">
-          <DecorativeIcon
-            name="exclamationmark.triangle"
-            size={13}
-            tintColorClassName="accent-warning-foreground"
-          />
-          <AppText textRole="footnote" className="min-w-0 flex-1 text-warning-foreground">
-            {outside}
-          </AppText>
-        </View>
-      )}
+      {button}
+      {shownBelow === null ? null : <OutsideEffect text={shownBelow} />}
       {sends === null ? null : (
         <ChoiceMessage
           sends={sends}

@@ -26,6 +26,7 @@ import {
   type CeoSessionEvent,
   ceoSessionReducer,
   ceoSessionSummary,
+  ceoSharedOutsideEffect,
   ceoChimeStep,
   ceoSwipeAction,
   ceoSwipeBlocked,
@@ -664,6 +665,45 @@ describe("what a card shows", () => {
     expect(swipe).toEqual({ kind: "settle" });
     expect(ceoTallyKind(swipe, announce)).toBe("settled");
     expect(ceoSwipeBlocked("right", ceoCardAllows(announce))).toBe(false);
+  });
+
+  it("says once for the card what every answer does outside the thread when all of them match", () => {
+    const answers = (...options: ReadonlyArray<CeoBriefOption>) =>
+      ceoCardChoices(card("u", { brief: { status: "ready", brief: brief("u", { options }) } }));
+    // The summary writer can't tell what an agent's step does, so it marks every answer alike.
+    const unchecked =
+      "Not checked: written from the run summary, so what this does outside the thread is unknown.";
+
+    expect(
+      ceoSharedOutsideEffect(
+        answers(
+          option("Merge it", "Merge the pull request.", "keep", unchecked),
+          option("Leave it settled", null, "settle", ` ${unchecked}`),
+        ),
+      ),
+    ).toBe(unchecked);
+    // Answers that differ, or one that does nothing outside the thread, keep a line each.
+    const posts = 'Posts on the community forum as you: "Version 2.4 is out."';
+    expect(
+      ceoSharedOutsideEffect(
+        answers(
+          option("Publish now", "Publish the notes.", "keep", posts),
+          option("Wait for Friday", "Hold the notes.", "snooze", unchecked),
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      ceoSharedOutsideEffect(
+        answers(
+          option("Publish now", "Publish the notes.", "keep", posts),
+          option("Leave it settled", null, "settle"),
+        ),
+      ),
+    ).toBeNull();
+    // A lone answer has nothing to repeat, so its line stays under it.
+    expect(
+      ceoSharedOutsideEffect(answers(option("Merge it", "Merge it.", "keep", unchecked))),
+    ).toBeNull();
   });
 
   it("lists the loose ends nobody owns or that are left running first", () => {
