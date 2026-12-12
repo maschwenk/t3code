@@ -59,7 +59,11 @@ function CeoModeHeader(props: { readonly children?: ReactNode }) {
   const gt = useGT();
   return (
     <WorkspacePageHeader electron={isElectron} className="relative border-b bg-background">
-      <WorkspaceBreadcrumb ariaLabel={gt`CEO mode breadcrumb`}>
+      {/* At phone width the count and the mode switch need the room; screen readers keep the title. */}
+      <WorkspaceBreadcrumb
+        ariaLabel={gt`CEO mode breadcrumb`}
+        className={props.children === undefined ? undefined : "max-sm:sr-only"}
+      >
         <WorkspaceBreadcrumbItem current>
           <h1 className="truncate">
             <T>CEO mode</T>
