@@ -4,6 +4,7 @@ import {
   type CeoCard,
   type CeoCardAction,
   type CeoLine,
+  type CeoLooseEnd,
   type CeoPendingAction,
   type CeoUndoResult,
   CEO_QUESTION_UNREAD_REASON,
@@ -16,13 +17,23 @@ import {
   ArrowRightIcon,
   BellOffIcon,
   CheckIcon,
+  ChevronDownIcon,
   ExternalLinkIcon,
+  GlobeIcon,
   MessageSquareReplyIcon,
   PenLineIcon,
   SendIcon,
   Undo2Icon,
 } from "lucide-react";
-import { type Ref, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type Ref,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
@@ -31,6 +42,7 @@ import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { RelativeTime } from "../RelativeTime";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Textarea } from "../ui/textarea";
@@ -40,6 +52,7 @@ import {
   ceoCardKey,
   ceoCardPicks,
   ceoKeyIntent,
+  ceoLooseEndsFirst,
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
@@ -109,6 +122,8 @@ export interface CeoCardViewProps {
   readonly onOpenThread: (card: CeoCard) => void;
   /** An answer gave the thread work, so the fleet strip can fly the card up from where it was. */
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
+  /** The machine took an answer, settle or snooze for the card, so its thread counts as visited. */
+  readonly onAnswered: (card: CeoCard) => void;
   /** Called from each key press and click, so a later chime may play. */
   readonly onGesture: () => void;
   /**
@@ -230,6 +245,7 @@ export function CeoCardView(props: CeoCardViewProps) {
     }
     props.shown.markDone(target);
     if (action.kind === "reply") setReply(null);
+    if (result.outcome === "pending") props.onAnswered(target);
     if (result.outcome === "pending" && ceoAnswerStartsWork(target, action)) {
       props.onWorkStarted?.({
         threadId: target.threadId,
@@ -504,6 +520,15 @@ function CeoCardPanel({
 }) {
   const { card, keybindings, disabled, allows } = props;
   const gt = useGT();
+  const pickIds = useId();
+  // Keyed by card too, so the next card's messages start on one line.
+  const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleMessage = (key: string) =>
+    setExpandedMessages((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   const brief = card.brief.status === "ready" ? card.brief.brief : null;
   const question = card.question;
   const settleLabel =
@@ -600,23 +625,73 @@ function CeoCardPanel({
           {props.picks.map((pick, index) => {
             const command = `ceo.option.${index + 1}` as KeybindingCommand;
             const hint = index < 4 ? keyHint(keybindings, command) : null;
+            const expandKey = `${ceoCardKey(card)}:${pick.action.kind}:${pick.action.index}`;
+            const expanded = expandedMessages.has(expandKey);
+            const effectId = `${pickIds}-${pick.action.kind}-${pick.action.index}-effect`;
             return (
-              <li key={`${pick.action.kind}:${pick.action.index}`}>
-                <Button
-                  size="multiline"
-                  variant={pick.recommended ? "default" : "outline"}
-                  className="w-full justify-start"
-                  disabled={disabled}
-                  aria-keyshortcuts={hint?.aria}
-                  onClick={() => props.onPick(pick)}
-                >
-                  {hint === null ? null : (
-                    <Kbd aria-hidden variant="outline">
-                      {hint.text}
-                    </Kbd>
+              <li
+                key={`${pick.action.kind}:${pick.action.index}`}
+                className="flex min-w-0 flex-col gap-1"
+              >
+                <div className="flex min-w-0 items-start gap-1">
+                  <Button
+                    size="multiline"
+                    variant={pick.recommended ? "default" : "outline"}
+                    className="min-w-0 flex-1 justify-start"
+                    disabled={disabled}
+                    aria-keyshortcuts={hint?.aria}
+                    aria-describedby={pick.outsideEffect === null ? undefined : effectId}
+                    onClick={() => props.onPick(pick)}
+                  >
+                    {hint === null ? null : (
+                      <Kbd aria-hidden variant="outline">
+                        {hint.text}
+                      </Kbd>
+                    )}
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                      <span>{pick.label}</span>
+                      {pick.message === null ? null : (
+                        <span
+                          className={cn(
+                            "text-xs font-normal opacity-80",
+                            expanded ? "whitespace-pre-wrap" : "truncate",
+                          )}
+                          data-ceo-option-message
+                        >
+                          {pick.message}
+                        </span>
+                      )}
+                    </span>
+                  </Button>
+                  {pick.message === null ? null : (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost-muted"
+                      aria-expanded={expanded}
+                      aria-label={gt`Message for ${{ label: pick.label }}`}
+                      onClick={() => toggleMessage(expandKey)}
+                    >
+                      <ChevronDownIcon
+                        className={cn("transition-transform", expanded && "rotate-180")}
+                      />
+                    </Button>
                   )}
-                  <span className="min-w-0 flex-1 text-left">{pick.label}</span>
-                </Button>
+                </div>
+                {/* Always in view: what the pick does in the user's name beyond the thread. */}
+                {pick.outsideEffect === null ? null : (
+                  <p
+                    id={effectId}
+                    className="flex min-w-0 items-start gap-1.5 rounded-md border border-warning/30 bg-warning-surface px-2 py-1.5 text-xs text-warning-foreground"
+                    data-ceo-outside-effect
+                  >
+                    <GlobeIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+                    <span className="min-w-0 whitespace-pre-wrap">
+                      <T>
+                        Outside this thread: <Var>{pick.outsideEffect}</Var>
+                      </T>
+                    </span>
+                  </p>
+                )}
               </li>
             );
           })}
@@ -784,6 +859,7 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
               {brief.pendingQuestion}
             </blockquote>
           )}
+          {brief.looseEnds.length === 0 ? null : <CeoLooseEnds looseEnds={brief.looseEnds} />}
           {brief.writer.kind === "summary" ? (
             <p className="text-xs text-muted-foreground">
               <T>A quick card from the run's summary; nothing was checked.</T>
@@ -793,6 +869,48 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
       );
     }
   }
+}
+
+/** What the thread leaves open, the ones nobody owns or that cost money first. */
+function CeoLooseEnds(props: { readonly looseEnds: ReadonlyArray<CeoLooseEnd> }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-1.5">
+      <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
+        <T>Loose ends</T>
+      </h3>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {ceoLooseEndsFirst(props.looseEnds).map((end) => (
+          <li
+            key={`${end.kind}:${end.what}`}
+            className="flex min-w-0 flex-col gap-1 rounded-md border border-border px-2.5 py-1.5"
+            data-ceo-loose-end={end.kind}
+          >
+            <p className="text-sm text-foreground text-pretty">{end.what}</p>
+            <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              {end.coveredBy === null ? (
+                <Badge variant="warning" size="sm">
+                  <T context="a loose end nobody is taking care of">No owner</T>
+                </Badge>
+              ) : (
+                <span className="min-w-0">
+                  <T>
+                    Covered by <Var>{end.coveredBy}</Var>
+                  </T>
+                </span>
+              )}
+              {/* The writer marks what a thread left running, which bills while it runs. */}
+              {end.kind === "resource" ? (
+                <Badge variant="warning" size="sm">
+                  <T>Costs money</T>
+                </Badge>
+              ) : null}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function CeoEmptyLine(props: { readonly working: number; readonly tally: CeoSessionTally }) {
