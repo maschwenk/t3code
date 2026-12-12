@@ -18,6 +18,8 @@ export function useVoiceInputController(input: {
   readonly selection: ComposerEditorSelection;
   readonly disabled?: boolean;
   readonly hidden?: boolean;
+  /** The draft lives in the shared draft store, so a restart can still offer a kept recording. */
+  readonly persistent?: boolean;
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
 }) {
@@ -44,10 +46,10 @@ export function useVoiceInputController(input: {
     }, [input.hidden, input.ownerKey, session]),
   );
 
-  const start = useCallback(() => {
+  const currentTarget = useCallback(() => {
     const captured = latestInput.current;
-    if (!captured.ownerKey || captured.disabled) return;
-    void session.start({
+    if (!captured.ownerKey || captured.disabled) return null;
+    return {
       ...createVoiceInputTarget(
         captured.ownerKey,
         captured.readDraftMessage,
@@ -60,8 +62,18 @@ export function useVoiceInputController(input: {
         captured.selection,
       ),
       label: captured.label,
-    });
-  }, [session]);
+      persistent: captured.persistent === true,
+    };
+  }, []);
+  const start = useCallback(() => {
+    const target = currentTarget();
+    if (target) void session.start(target);
+  }, [currentTarget, session]);
+  // Transcribes the kept recording into this composer at its cursor now.
+  const retry = useCallback(() => {
+    const target = currentTarget();
+    if (target) void session.retry(target);
+  }, [currentTarget, session]);
   const state = global.ownerKey === input.ownerKey ? global.state : IDLE_STATE;
   const isBusy = voiceInputBlocksSubmission(state);
   return {
@@ -73,6 +85,7 @@ export function useVoiceInputController(input: {
     freezesEditor: isBusy,
     blocksSubmission: isBusy,
     start,
+    retry,
     stop: global.stop,
     cancel: global.cancel,
   };

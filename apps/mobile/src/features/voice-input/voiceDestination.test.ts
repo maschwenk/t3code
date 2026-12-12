@@ -1,9 +1,25 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import { decodeSpeechPcmRequest } from "@t3tools/shared/speech";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentSession } from "../../state/session";
 import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
+
+const READY_STATUS = {
+  supported: true,
+  state: "ready",
+  modelId: "fixture",
+  model: "Fixture",
+  size: 1,
+  supportsStreaming: false,
+  supportsTranslation: false,
+  acceleration: "cpu",
+  modelUnloadTimeout: "never",
+  gpuDevices: [],
+  benchmarkTier: "cpu",
+};
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn<() => Promise<string | null>>(async () => null),
@@ -12,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   markerWrite: vi.fn<(id: string) => void>(),
   probe: vi.fn(),
   fetch: vi.fn<typeof fetch>(),
+  /** Where each environment's connection points now; null when it is disconnected. */
+  connectionUrls: new Map<string, string | null>(),
 }));
 vi.mock("expo", () => ({
   requireOptionalNativeModule: () => ({ decodeRecording: async () => new Uint8Array([0, 0]) }),
@@ -60,13 +78,18 @@ vi.mock("../../state/session", async () => {
   return {
     environmentSession: {
       preparedConnectionValueAtom: Atom.family((environmentId: string) =>
-        Atom.make(
-          Option.some({
-            environmentId,
-            httpBaseUrl: `https://${environmentId}.test`,
-            httpAuthorization: { _tag: "Bearer", token: "fixture" },
-          }),
-        ),
+        Atom.make(() => {
+          const httpBaseUrl = mocks.connectionUrls.has(environmentId)
+            ? mocks.connectionUrls.get(environmentId)
+            : `https://${environmentId}.test`;
+          return httpBaseUrl
+            ? Option.some({
+                environmentId,
+                httpBaseUrl,
+                httpAuthorization: { _tag: "Bearer", token: "fixture" },
+              })
+            : Option.none();
+        }),
       ),
       sessionStateAtom: Atom.family((_id: string) => Atom.make(true)),
     },
@@ -141,21 +164,7 @@ it("keeps local as the default and never reuses consent for an offline or resele
     );
     expect(mocks.fetch).not.toHaveBeenCalled();
     mocks.fetch
-      .mockResolvedValueOnce(
-        Response.json({
-          supported: true,
-          state: "ready",
-          modelId: "fixture",
-          model: "Fixture",
-          size: 1,
-          supportsStreaming: false,
-          supportsTranslation: false,
-          acceleration: "cpu",
-          modelUnloadTimeout: "never",
-          gpuDevices: [],
-          benchmarkTier: "cpu",
-        }),
-      )
+      .mockResolvedValueOnce(Response.json(READY_STATUS))
       .mockResolvedValueOnce(Response.json({ text: "hello" }));
     const options = { signal: new AbortController().signal };
     const recording = await current!.prepare(options);
@@ -227,6 +236,48 @@ it("keeps local as the default and never reuses consent for an offline or resele
     await expect(current!.prepare(options)).rejects.toThrow("Your transcription choice changed.");
   } finally {
     unmount();
+    appAtomRegistry.reset();
+  }
+});
+
+it("uploads without silence cutting, follows a reconnect, and names the environment it could not reach", async () => {
+  const unmount = appAtomRegistry.mount(voiceRouteAtom);
+  try {
+    const host = EnvironmentId.make("my-server");
+    chooseVoiceDestination(host);
+    const options = { signal: new AbortController().signal };
+    mocks.fetch.mockResolvedValueOnce(Response.json(READY_STATUS));
+    const recording = await appAtomRegistry.get(voiceRouteAtom)!.transcriber!.prepare(options);
+
+    // The phone reconnects to the same environment while the person is still talking.
+    mocks.connectionUrls.set(host, "https://my-server-reconnected.test");
+    appAtomRegistry.refresh(environmentSession.preparedConnectionValueAtom(host));
+    mocks.fetch.mockResolvedValueOnce(Response.json({ text: "kept talking" }));
+    await expect(recording.transcribe("file:///voice.m4a", options)).resolves.toBe("kept talking");
+    const [url, init] = mocks.fetch.mock.lastCall!;
+    expect(String(url)).toBe("https://my-server-reconnected.test/api/voice/transcribe");
+    const body = new Uint8Array(await new Response(init!.body).arrayBuffer());
+    expect(decodeSpeechPcmRequest(body).options.speechSilenceFiltering).toBe(false);
+
+    // The upload dies on the way, as the 108-second one over 5G did.
+    mocks.fetch.mockRejectedValueOnce(new TypeError("Network request failed"));
+    await expect(recording.transcribe("file:///voice.m4a", options)).rejects.toMatchObject({
+      _tag: "VoiceTranscriptionError",
+      code: "transcription-failed",
+      message: "Could not reach my-server to transcribe this recording.",
+      cause: { _tag: "RemoteEnvironmentAuthFetchError" },
+    });
+
+    mocks.connectionUrls.set(host, null);
+    appAtomRegistry.refresh(environmentSession.preparedConnectionValueAtom(host));
+    await expect(recording.transcribe("file:///voice.m4a", options)).rejects.toMatchObject({
+      code: "transcription-failed",
+      message: "my-server is not connected.",
+    });
+  } finally {
+    unmount();
+    mocks.connectionUrls.clear();
+    mocks.fetch.mockReset();
     appAtomRegistry.reset();
   }
 });

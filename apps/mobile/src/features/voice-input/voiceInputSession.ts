@@ -1,15 +1,20 @@
+import { msg } from "gt-react-native";
 import {
   VOICE_RECORDING_LIMIT_SECONDS,
   VoiceInputController,
+  VoiceTranscriptionError,
+  runTranscriptionOperation,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputPhase,
   type VoiceInputState,
+  type VoiceTranscriptionEngine,
 } from "@t3tools/client-runtime/voice-input";
 
 import { m } from "../../i18n/messages";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
+import { keptVoiceRecording, type KeptRecording, type VoiceRecordings } from "./voiceRecordings";
 
 const VOICE_METERING_INTERVAL_MS = 80;
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
@@ -18,6 +23,8 @@ const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE
 export type VoiceInputTarget = {
   readonly ownerKey: string;
   readonly label?: string;
+  /** The draft outlives its screen (a thread draft), so a restart can still offer its Retry. */
+  readonly persistent?: boolean;
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
 };
@@ -35,16 +42,33 @@ export type VoiceRecordingSample = {
   readonly metering: number | undefined;
 };
 
+/**
+ * Turns a final transcript into the text that goes in. Every way a recording becomes text runs it
+ * once: a dictation, its Retry, and Transcribe again in Settings → Voice.
+ */
+export type VoiceTranscriptCleanup = {
+  /** Loads what cleaning needs while the audio is still being recorded or read. */
+  readonly prepare: () => void;
+  /** Never rejects: on any failure it resolves with `transcript` as the engine wrote it. */
+  readonly clean: (
+    transcript: string,
+    options: { readonly locale: string; readonly engine: VoiceTranscriptionEngine | undefined },
+  ) => Promise<string>;
+};
+
 export type VoiceInputSessionDependencies = Omit<
   VoiceInputControllerDependencies,
-  "readDraft" | "commitDraft" | "onStateChange"
+  "readDraft" | "commitDraft" | "onStateChange" | "keeper" | "postProcess"
 > & {
+  readonly cleanup?: VoiceTranscriptCleanup | undefined;
   /** Reads the live recorder, or null when it is not capturing. */
   readonly sampleRecording: () => VoiceRecordingSample | null;
   /** Levels change every metering tick, so they bypass React state. */
   readonly publishAudioLevels: (levels: ReadonlyArray<number>) => void;
   /** Holds the screen awake while recording; returns the release. */
   readonly keepAwake: () => () => void;
+  /** Keeps each recording until its text lands, for Retry and Settings → Voice. */
+  readonly recordings?: VoiceRecordings;
 };
 
 export function createVoiceInputTarget(
@@ -60,6 +84,18 @@ export function createVoiceInputTarget(
       return text === null ? null : { ownerKey, text, selection };
     },
     commitDraft,
+  };
+}
+
+/** A draft whose cursor this session cannot see inserts at the end of its current text. */
+function atEndIfChanged(target: VoiceInputTarget, knownText: string | null): VoiceInputTarget {
+  return {
+    ...target,
+    readDraft: () => {
+      const draft = target.readDraft();
+      if (!draft || draft.text === knownText) return draft;
+      return { ...draft, selection: { start: draft.text.length, end: draft.text.length } };
+    },
   };
 }
 
@@ -86,15 +122,22 @@ export class VoiceInputSession {
 
   constructor(dependencies: VoiceInputSessionDependencies) {
     this.dependencies = dependencies;
+    const { recordings, cleanup } = dependencies;
     this.controller = new VoiceInputController({
       resolve: m,
       ...dependencies,
+      ...(recordings
+        ? { keeper: recordings.keeperFor(() => this.target?.persistent === true) }
+        : {}),
+      ...(cleanup
+        ? {
+            postProcess: (transcript, { locale, engine }) =>
+              cleanup.clean(transcript, { locale, engine }),
+          }
+        : {}),
       onStateChange: (state) => this.handleStateChange(state),
-      // The target's selection is fixed at start, so a draft changed since refuses the transcript.
-      readDraft: () => {
-        const draft = this.target?.readDraft() ?? null;
-        return draft?.text === this.startText ? draft : null;
-      },
+      // The controller places the transcript after the starting selection, through any edits.
+      readDraft: () => this.target?.readDraft() ?? null,
       commitDraft: (text, selection) => this.target?.commitDraft(text, selection),
     });
   }
@@ -126,15 +169,67 @@ export class VoiceInputSession {
     if (ownerKey !== null && this.ownerKey === ownerKey) this.controller.cancel(reason);
   }
 
-  retry(): Promise<void> {
-    return this.target ? this.start(this.target) : Promise.resolve();
+  /**
+   * Transcribes the kept recording again, or records anew when none is kept. `target` is the
+   * draft as its composer sees it now; without one, the text goes where the dictation started,
+   * or at the end when that draft changed since.
+   */
+  retry(target?: VoiceInputTarget): Promise<void> {
+    if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
+    const next =
+      target && target.ownerKey === this.target?.ownerKey
+        ? target
+        : this.target && atEndIfChanged(this.target, this.startText);
+    if (!next) return Promise.resolve();
+    this.target = next;
+    this.startText = next.readDraft()?.text ?? null;
+    this.dependencies.cleanup?.prepare();
+    return this.controller.retry();
   }
 
   start(target: VoiceInputTarget): Promise<void> {
     if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
     this.target = target;
     this.startText = target.readDraft()?.text ?? null;
+    this.dependencies.cleanup?.prepare();
     return this.controller.start();
+  }
+
+  /** Offers Retry for a recording an app exit cut off, into the draft it was dictated for. */
+  offerKeptRecording(recording: KeptRecording, target: VoiceInputTarget, message: string): void {
+    if (this.controller.currentState.phase !== "idle") return;
+    this.target = target;
+    // Its cursor from before the restart is gone, so Retry inserts at the end.
+    this.startText = null;
+    this.controller.offerKeptRecording(keptVoiceRecording(recording), message);
+  }
+
+  /**
+   * Transcribes a kept recording with today's engine, for Settings → Voice; returns the text as a
+   * dictation would insert it, cleaned up.
+   */
+  async transcribeAgain(id: string, signal: AbortSignal): Promise<string> {
+    const { recordings, cleanup } = this.dependencies;
+    const recording = recordings?.get(id);
+    const transcriber = this.dependencies.getTranscriber();
+    if (!recordings || !recording || !transcriber) {
+      throw new VoiceTranscriptionError({
+        code: "unavailable",
+        message: m(msg("Voice transcription is not available.")),
+      });
+    }
+    cleanup?.prepare();
+    const heard = await runTranscriptionOperation(async () => {
+      const prepared = await transcriber.prepare({ signal });
+      const transcript = await prepared.transcribe(recording.uri, { signal });
+      return { transcript: transcript.trim(), locale: prepared.locale, engine: prepared.engine };
+    });
+    const text =
+      heard.transcript && cleanup
+        ? (await cleanup.clean(heard.transcript, heard)).trim()
+        : heard.transcript;
+    recordings.transcribed(id, text);
+    return text;
   }
 
   dispose(): void {

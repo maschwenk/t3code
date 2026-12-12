@@ -8,7 +8,9 @@ let package = Package(
   platforms: [.iOS(.v18)],
   products: [.library(name: "FluidAudioASR", targets: ["FluidAudioASR"])],
   dependencies: [
-    .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.3", traits: [])
+    // 0.18.5, as Hex pins: 0.18.4 and 0.18.5 keep the last words of a long-audio window that ends
+    // in a pause and reject a download whose compiled bundles lack their weights.
+    .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.5", traits: [])
   ],
   targets: [
     .target(

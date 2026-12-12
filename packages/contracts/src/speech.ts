@@ -286,7 +286,10 @@ export type EnvironmentSpeechStatus = typeof EnvironmentSpeechStatus.Type;
 
 export const EnvironmentSpeechTranscriptionResult = Schema.Struct({ text: Schema.String });
 
-/** How a dictation ended on the client; everything except "inserted" lost the recording. */
+/**
+ * How a dictation ended on the client; everything except "inserted" lost the recording unless
+ * the report says the client kept it.
+ */
 export const VoiceDictationOutcome = Schema.Literals([
   "inserted",
   "empty",
@@ -312,6 +315,12 @@ export const VoiceDictationReport = Schema.Struct({
   transcriptChars: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100_000 })),
   ),
+  /** The client still holds the recording, so the person can transcribe it again. */
+  recordingKept: Schema.optionalKey(Schema.Boolean),
+  /** This attempt transcribed a kept recording again rather than a new one. */
+  retry: Schema.optionalKey(Schema.Boolean),
+  /** When the dictation ended on the client; a report sent late arrives long after. */
+  endedAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
 });
 export type VoiceDictationReport = typeof VoiceDictationReport.Type;
 

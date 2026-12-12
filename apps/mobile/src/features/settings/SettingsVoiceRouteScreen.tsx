@@ -34,8 +34,11 @@ import {
 } from "../voice-input/voiceDestination";
 import { LocalModelChoice } from "./VoiceModelSection";
 import { CloudVoiceChoice } from "./CloudVoiceSection";
+import { DictationCleanupSection } from "./DictationCleanupSection";
+import { EnglishVoiceModelSection } from "./EnglishVoiceModelSection";
 import { OnDeviceVoiceSection } from "./OnDeviceVoiceSection";
 import { ReadAloudVoiceSection } from "./ReadAloudVoiceSection";
+import { RecentRecordingsSection } from "./RecentRecordingsSection";
 import type { VoiceGrant } from "../voice-input/voiceGrantStorage";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
@@ -43,11 +46,11 @@ import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActi
 import { SettingsDragHandle } from "./components/SettingsDragHandle";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { deviceMicrophoneOrder } from "../voice-input/VoiceInputProvider";
 import {
-  deviceMicrophoneOrder,
   localVoiceTranscriberAtom,
   localVoiceTranscribers,
-} from "../voice-input/VoiceInputProvider";
+} from "../voice-input/localVoiceTranscriber";
 import { parakeet } from "../../native/parakeet";
 
 type MicrophonePermission = "checking" | "granted" | "ask" | "denied";
@@ -332,6 +335,7 @@ export function SettingsVoiceRouteScreen() {
             />
           ) : null}
         </SettingsSection>
+        <EnglishVoiceModelSection destination={grant ? (grantEnvironment?.label ?? null) : null} />
         {/* This device's own method, the way an environment shows its method below. */}
         {!grant && !sheetEnvironment ? (
           <OnDeviceVoiceSection systemAvailable={systemTranscriber !== null} />
@@ -350,6 +354,8 @@ export function SettingsVoiceRouteScreen() {
         {!grant && transcriber === null && !parakeet ? (
           <Text className="px-2 text-sm text-foreground-muted">{m(UNAVAILABLE_EXPLANATION)}</Text>
         ) : null}
+        <DictationCleanupSection />
+        <RecentRecordingsSection />
         {permission === "ask" || permission === "denied" ? (
           <>
             <SettingsSection title={gt`Microphone access`}>

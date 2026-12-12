@@ -482,6 +482,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readDraftMessage: () => getComposerDraftSnapshot(composerDraftKey).text,
     selection: composerMenu.selection,
     hidden: props.hidden,
+    persistent: true,
     onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
     onChangeSelection: composerMenu.onSelectionChange,
   });
@@ -935,7 +936,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           }}
         >
           <ComposerDictationError
-            error={voiceInput.state.phase === "error" ? voiceInput.state.error : null}
+            state={voiceInput.state}
+            onRetry={voiceInput.retry}
             onDismiss={voiceInput.cancel}
           />
           {isExpanded ? editingAttachments : null}

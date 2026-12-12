@@ -10,6 +10,9 @@ excluded:
   - ios/Pods
   - ios/build
   - modules/t3-terminal/Vendor
+  # Copied from Hex (MIT) and kept close to its source; T3's own files beside them are linted.
+  - modules/t3-voice-transcription/ios/HexDictationCleanup/Sources/HexDictationCleanup/Hex
+  - modules/t3-voice-transcription/ios/HexDictationCleanup/Tests/HexDictationCleanupTests/Hex
 
 reporter: xcode
 

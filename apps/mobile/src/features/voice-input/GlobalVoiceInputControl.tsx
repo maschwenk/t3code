@@ -104,6 +104,8 @@ function EdgeDictationPill(props: {
   const phase = voice.state.phase;
   const isError = phase === "error";
   const openSettings = isError && voice.state.errorAction === "settings";
+  const retriesKeptRecording =
+    isError && voice.state.errorAction === "retry" && voice.state.keptRecording === true;
   const label = voice.label ?? gt({ context: "noun, the draft being dictated into" })`Draft`;
 
   return (
@@ -212,10 +214,14 @@ function EdgeDictationPill(props: {
                 </Pressable>
               </>
             ) : isError ? (
-              voice.isAvailable ? (
+              voice.isAvailable && voice.state.errorAction !== null ? (
                 <Pressable
                   accessibilityLabel={
-                    openSettings ? gt`Open microphone settings` : gt`Retry dictation`
+                    openSettings
+                      ? gt`Open microphone settings`
+                      : retriesKeptRecording
+                        ? gt`Retry transcription`
+                        : gt`Retry dictation`
                   }
                   accessibilityRole="button"
                   className="size-[30px] items-center justify-center active:opacity-70"
@@ -228,7 +234,11 @@ function EdgeDictationPill(props: {
                     void Linking.openSettings();
                   }}
                 >
-                  <SymbolView name="mic" size={16} tintColorClassName="accent-icon" />
+                  <SymbolView
+                    name={retriesKeptRecording ? "arrow.clockwise" : "mic"}
+                    size={16}
+                    tintColorClassName="accent-icon"
+                  />
                 </Pressable>
               ) : null
             ) : (

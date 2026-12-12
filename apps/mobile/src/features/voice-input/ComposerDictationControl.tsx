@@ -18,6 +18,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
+import { useLiveWords, type LiveWords } from "./liveWords";
 import type { VoiceComposerPresentation } from "./voiceInputPresentation";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 
@@ -321,16 +322,36 @@ function VoiceActionButton(props: {
 }
 
 export function ComposerDictationError(props: {
-  readonly error: string | null;
+  readonly state: VoiceInputState;
+  readonly onRetry: () => void;
   readonly onDismiss: () => void;
 }) {
   const gt = useGT();
-  if (!props.error) return null;
+  const { state } = props;
+  if (state.phase !== "error" || !state.error) return null;
+  const kept = state.keptRecording === true;
+  const retries = kept && state.errorAction === "retry";
   return (
     <View className="min-w-0 flex-row items-center gap-2 px-4 py-3">
-      <Text accessibilityRole="alert" className="min-w-0 flex-1 text-sm text-danger-foreground">
-        {props.error}
-      </Text>
+      <View accessibilityRole="alert" className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-sm text-danger-foreground">{state.error}</Text>
+        {kept ? (
+          <Text className="text-xs text-foreground-muted">
+            {gt`Your recording is saved in Settings → Voice.`}
+          </Text>
+        ) : null}
+      </View>
+      {retries ? (
+        <Pressable
+          accessibilityLabel={gt`Retry transcription`}
+          accessibilityRole="button"
+          className="h-7 items-center justify-center rounded-full bg-subtle px-3 active:opacity-70"
+          hitSlop={8}
+          onPress={props.onRetry}
+        >
+          <Text className="text-xs font-t3-medium text-foreground">{gt`Retry`}</Text>
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityLabel={gt`Dismiss voice input error`}
         accessibilityRole="button"
@@ -349,6 +370,33 @@ export function ComposerDictationError(props: {
   );
 }
 
+const LIVE_WORDS_LINE_HEIGHT = 18;
+const LIVE_WORDS_LINES = 2;
+
+/**
+ * Apple's live words while recording: settled words in the normal ink, the tail the recogniser
+ * may still change muted, the newest line in view and older lines cut off above it. Never what
+ * goes in: the whole recording is read again for the text.
+ */
+const DictationLiveWords = memo(function DictationLiveWords(props: { readonly words: LiveWords }) {
+  const { settled, tentative } = props.words;
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      className="min-w-0 flex-1 justify-end overflow-hidden"
+      style={{ height: LIVE_WORDS_LINE_HEIGHT * LIVE_WORDS_LINES }}
+    >
+      <Text className="text-[13px] text-foreground" style={{ lineHeight: LIVE_WORDS_LINE_HEIGHT }}>
+        {settled}
+        {tentative ? (
+          <Text className="text-foreground-muted">{settled ? ` ${tentative}` : tentative}</Text>
+        ) : null}
+      </Text>
+    </View>
+  );
+});
+
 export function ComposerDictationStatus(props: {
   readonly audioLevels: SharedValue<ReadonlyArray<number>>;
   readonly elapsedSeconds: number;
@@ -356,6 +404,7 @@ export function ComposerDictationStatus(props: {
   readonly presentation: VoiceComposerPresentation;
 }) {
   const recording = props.phase === "recording";
+  const liveWords = useLiveWords();
   const waveformStyle = useAnimatedStyle(() => ({
     opacity: withTiming(recording ? 1 : 0, DICTATION_TIMING),
   }));
@@ -376,7 +425,14 @@ export function ComposerDictationStatus(props: {
           className="absolute inset-0 min-w-0 flex-row items-center gap-2 px-1"
           style={waveformStyle}
         >
-          <VoiceWaveform audioLevels={props.audioLevels} />
+          {recording && liveWords ? (
+            <>
+              <DictationLiveWords words={liveWords} />
+              <CompactVoiceWaveform audioLevels={props.audioLevels} />
+            </>
+          ) : (
+            <VoiceWaveform audioLevels={props.audioLevels} />
+          )}
           <DictationElapsedTime className="text-foreground-muted" seconds={props.elapsedSeconds} />
         </Animated.View>
         <Animated.View className="absolute inset-0 justify-center px-2" style={labelStyle}>

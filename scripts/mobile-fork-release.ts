@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Release tooling drives eas-cli and xcodebuild as subprocesses.
 
-// T3 Fork TestFlight builds (`testflight`), installs straight onto your phone (`phone`), and
-// over-the-air updates (`update`, `fingerprint`).
+// T3 Fork TestFlight builds (`testflight`), installs straight onto your phone (`phone`),
+// over-the-air updates (`update`, `fingerprint`), and simulator builds for testing (`simulator`).
 // An update reaches only builds with its native fingerprint, which hashes the app config, so both
 // run with apps/mobile/fork-release.env and without the shell's app-config variables.
 
@@ -257,6 +257,69 @@ function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
     `Uploaded TestFlight build ${number} (fingerprint ${hash}) and pushed ${tag}.\n`,
   );
   return { hash, number, archive };
+}
+
+/**
+ * T3 Fork for the iOS Simulator in Release, its JavaScript bundle inside (no Metro), zipped into
+ * `output`. Unlike a store build it takes no over-the-air update, so it runs the code it was built
+ * from, and pairing links connect on their own (devAutoConnect.ts) so tests can pair by URL.
+ */
+function simulator(env: NodeJS.ProcessEnv, output: string): void {
+  const buildEnv: NodeJS.ProcessEnv = {
+    ...env,
+    T3CODE_MOBILE_UPDATES_ENABLED: "0",
+    EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1",
+    EXPO_NO_GIT_STATUS: "1",
+  };
+  const ios = NodePath.join(MOBILE_ROOT, "ios");
+  timed("prebuild and pod install", () =>
+    run("npx", ["expo", "prebuild", "--clean", "--platform", "ios"], {
+      cwd: MOBILE_ROOT,
+      env: buildEnv,
+    }),
+  );
+  const workspace = NodeFS.readdirSync(ios).find((name) => name.endsWith(".xcworkspace"));
+  if (!workspace) throw new Error("prebuild made no Xcode workspace.");
+  const scheme = workspace.replace(/\.xcworkspace$/, "");
+  const derivedData = NodePath.join(output, "DerivedData");
+  timed("xcodebuild", () =>
+    run(
+      "xcodebuild",
+      [
+        "-workspace",
+        NodePath.join(ios, workspace),
+        "-scheme",
+        scheme,
+        "-configuration",
+        "Release",
+        "-destination",
+        "generic/platform=iOS Simulator",
+        "-derivedDataPath",
+        derivedData,
+        // agent-sim runs Apple's arm64 simulator runtime on x86 Linux, translated; an x86_64
+        // slice would not start there. Every Apple silicon Mac runs arm64 simulators too.
+        "ARCHS=arm64",
+        "ONLY_ACTIVE_ARCH=NO",
+        "build",
+      ],
+      { cwd: MOBILE_ROOT, env: buildEnv },
+    ),
+  );
+  const app = NodePath.join(derivedData, "Build/Products/Release-iphonesimulator", `${scheme}.app`);
+  if (!NodeFS.existsSync(NodePath.join(app, "main.jsbundle"))) {
+    throw new Error(`${app} has no main.jsbundle; it would need Metro.`);
+  }
+  const commit = run("git", ["rev-parse", "--short=12", "HEAD"], { capture: true }).trim();
+  const zip = NodePath.join(output, `${scheme}-simulator-${commit}.zip`);
+  // ditto keeps the executable bits and symlinks that a plain artifact upload drops.
+  run("ditto", ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", app, zip]);
+  NodeProcess.stdout.write(`${zip}\n`);
+}
+
+function timed(label: string, work: () => unknown): void {
+  const started = Date.now();
+  work();
+  NodeProcess.stdout.write(`${label} took ${Math.round((Date.now() - started) / 1000)} s\n`);
 }
 
 // `phone` keeps one iPhone on main's newest native build: it ships a TestFlight build when main's
@@ -669,9 +732,11 @@ if (import.meta.main) {
   else if (command === "testflight") testflight(env);
   else if (command === "phone") phone();
   else if (command === "phone-step") deliverToPhone(env, NodeProcess.env.FORK_PHONE_DEVICE ?? "");
-  else {
+  else if (command === "simulator" && NodeProcess.argv[3]) {
+    simulator(env, NodePath.resolve(NodeProcess.argv[3]));
+  } else {
     NodeProcess.stderr.write(
-      "Usage: node scripts/mobile-fork-release.ts <testflight|phone|update|fingerprint>\n",
+      "Usage: node scripts/mobile-fork-release.ts <testflight|phone|update|fingerprint|simulator <output dir>>\n",
     );
     NodeProcess.exit(1);
   }

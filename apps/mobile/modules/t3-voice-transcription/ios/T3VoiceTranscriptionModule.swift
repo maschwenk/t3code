@@ -1,17 +1,24 @@
 import AudioToolbox
 import ExpoModulesCore
 import Foundation
+import HexDictationCleanup
 
 public class T3VoiceTranscriptionModule: Module {
   public func definition() -> ModuleDefinition {
     Name("T3VoiceTranscription")
 
-    Events("onParakeetModel")
+    Events("onParakeetModel", "onParakeetV2Model", "onLiveWords", "onCleanupModel")
 
     // A reloaded JS runtime creates a new module before the old one is released, so the newest wins.
     OnCreate { [weak self] in
-      ParakeetModel.shared.setListener { [weak self] status in
+      ParakeetModel.ultra.setListener { [weak self] status in
         self?.sendEvent("onParakeetModel", status.record)
+      }
+      ParakeetModel.v2.setListener { [weak self] status in
+        self?.sendEvent("onParakeetV2Model", status.record)
+      }
+      DictationCleanupModel.shared.setListener { [weak self] status in
+        self?.sendEvent("onCleanupModel", status.record)
       }
     }
 
@@ -38,30 +45,147 @@ public class T3VoiceTranscriptionModule: Module {
       try decodeRecording(uri)
     }
 
+    // Parakeet Ultra: the on-device engine for the languages Parakeet V2 doesn't read.
     Function("getParakeetModel") { () -> [String: Any] in
-      ParakeetModel.shared.status.record
+      ParakeetModel.ultra.status.record
     }
 
     AsyncFunction("downloadParakeetModel") { () async throws -> Bool in
-      try await ParakeetModel.shared.download()
+      // Turning on on-device dictation fetches the English cleanup model too.
+      DictationCleanupModel.shared.downloadAutomatically()
+      return try await ParakeetModel.ultra.download()
     }
 
     Function("cancelParakeetModelDownload") {
-      ParakeetModel.shared.cancelDownload()
+      ParakeetModel.ultra.cancelDownload()
     }
 
     AsyncFunction("deleteParakeetModel") { () async throws in
-      try await ParakeetModel.shared.delete()
+      try await ParakeetModel.ultra.delete()
     }
 
     AsyncFunction("prepareParakeet") { () async throws in
-      try await ParakeetModel.shared.prepare()
+      try await ParakeetModel.ultra.prepare()
     }
 
     AsyncFunction("transcribeWithParakeet") { (uri: URL) async throws -> String in
-      try await ParakeetModel.shared.transcribe(try decodeRecording(uri))
+      try await ParakeetModel.ultra.transcribe(try decodeRecording(uri))
+    }
+
+    // Parakeet V2: English, the model Hex's keyboard dictates with.
+    Function("getParakeetV2Model") { () -> [String: Any] in
+      ParakeetModel.v2.status.record
+    }
+
+    AsyncFunction("downloadParakeetV2Model") { () async throws -> Bool in
+      // English dictation on this iPhone goes in cleaned up, so its cleanup model comes along.
+      DictationCleanupModel.shared.downloadAutomatically()
+      return try await ParakeetModel.v2.download()
+    }
+
+    Function("cancelParakeetV2ModelDownload") {
+      ParakeetModel.v2.cancelDownload()
+    }
+
+    AsyncFunction("deleteParakeetV2Model") { () async throws in
+      try await ParakeetModel.v2.delete()
+    }
+
+    Function("retryParakeetV2Model") {
+      ParakeetModel.v2.retry()
+    }
+
+    AsyncFunction("prepareParakeetV2") { () async throws in
+      try await ParakeetModel.v2.prepare()
+    }
+
+    AsyncFunction("transcribeWithParakeetV2") { (uri: URL) async throws -> String in
+      try await ParakeetModel.v2.transcribe(try decodeRecording(uri))
+    }
+
+    // Native capture: where recordings go, and making one a crash cut short readable again.
+    Constant("voiceCaptureDirectory") {
+      VoiceCaptureFiles.directory.absoluteString
+    }
+
+    AsyncFunction("finalizeVoiceCapture") { (uri: URL) throws -> [String: Any] in
+      guard VoiceCaptureFiles.owns(uri) else { throw CocoaError(.fileReadNoPermission) }
+      let durationMs = try WavWriter.finalize(uri)
+      return ["uri": uri.absoluteString, "durationMs": durationMs]
+    }
+
+    Class(VoiceCaptureRecorder.self) {
+      Constructor { () -> VoiceCaptureRecorder in
+        VoiceCaptureRecorder { [weak self] recording in
+          // The recording's URI lets JS drop words a finished recording reports late.
+          let uri = recording.absoluteString
+          return LiveWords.listener { [weak self] words in
+            self?.sendEvent(
+              "onLiveWords", ["uri": uri, "settled": words.settled, "tentative": words.tentative])
+          }
+        }
+      }
+
+      Property("uri") { (recorder: VoiceCaptureRecorder) -> String? in
+        recorder.uri
+      }
+
+      AsyncFunction("prepareToRecordAsync") { (recorder: VoiceCaptureRecorder) throws in
+        try recorder.prepare()
+      }
+
+      Function("record") { (recorder: VoiceCaptureRecorder, options: CaptureOptions?) in
+        recorder.record(seconds: options?.forDuration ?? 300)
+      }
+
+      AsyncFunction("stop") { (recorder: VoiceCaptureRecorder) in
+        recorder.stop()
+      }
+
+      Function("getStatus") { (recorder: VoiceCaptureRecorder) -> [String: Any] in
+        recorder.status()
+      }
+
+      Function("getAvailableInputs") { (_: VoiceCaptureRecorder) -> [[String: Any]] in
+        VoiceCaptureRecorder.inputs()
+      }
+
+      AsyncFunction("setInput") { (_: VoiceCaptureRecorder, uid: String) throws in
+        try VoiceCaptureRecorder.setInput(uid)
+      }
+
+      Function("cancelInputSelection") { (_: VoiceCaptureRecorder) in }
+    }
+
+    AsyncFunction("cleanupDictation") { (text: String, options: DictationCleanupOptions) async -> String in
+      await DictationCleanupBridge.clean(text, options)
+    }
+
+    Function("prepareDictationCleanup") {
+      DictationCleanupModel.shared.prepare()
+    }
+
+    Function("getCleanupModel") { () -> [String: Any] in
+      DictationCleanupModel.shared.status.record
+    }
+
+    AsyncFunction("downloadCleanupModel") { () async throws -> Bool in
+      try await DictationCleanupModel.shared.download()
+    }
+
+    Function("cancelCleanupModelDownload") {
+      DictationCleanupModel.shared.cancelDownload()
+    }
+
+    AsyncFunction("deleteCleanupModel") { () async throws in
+      try await DictationCleanupModel.shared.delete()
     }
   }
+}
+
+/// The options the dictation controller passes to `record`, as expo-audio takes them.
+struct CaptureOptions: Record {
+  @Field var forDuration: Double?
 }
 
 /// 16 kHz mono 16-bit PCM, capped just past the five-minute recording limit.
