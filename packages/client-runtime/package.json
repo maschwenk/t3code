@@ -227,6 +227,14 @@
       "types": "./src/providerSubProviders.ts",
       "default": "./src/providerSubProviders.ts"
     },
+    "./ceo-voice": {
+      "types": "./src/ceoVoice.ts",
+      "default": "./src/ceoVoice.ts"
+    },
+    "./ceo-voice-transport": {
+      "types": "./src/ceoVoiceTransport.ts",
+      "default": "./src/ceoVoiceTransport.ts"
+    },
     "./voice-input": {
       "types": "./src/voice-input/index.ts",
       "default": "./src/voice-input/index.ts"

@@ -195,6 +195,41 @@ describe("card actions", () => {
     if (snooze?.type === "thread.snooze") assert.strictEqual(snooze.snoozedUntil, TOMORROW_8AM);
   });
 
+  it("sends a spoken reply and then snoozes it, so one request can do both", () => {
+    const monday = "2026-12-14T13:00:00.000Z";
+    const plan = planCeoAction(
+      { kind: "reply", text: "add a regression test", snoozeAfter: { until: monday } },
+      card(),
+    );
+    assert.strictEqual(committed(plan).summary, "Sent: add a regression test, then snooze");
+    assert.strictEqual(command(plan, 0, { runs: ended })?.type, "message.dispatch");
+    assert.deepStrictEqual(committed(plan).steps[1], {
+      kind: "snoozeAfterSend",
+      snoozeUntil: monday,
+    });
+    assert.strictEqual(command(plan, 1, {})?.type, "thread.snooze");
+  });
+
+  it("lets a snooze asked for with a pick override the option's time, but never turn a settle into a snooze", () => {
+    const keep = committed(planCeoAction({ kind: "option", index: 0, snoozeAfter: {} }, card()));
+    assert.deepStrictEqual(keep.steps[1], { kind: "snoozeAfterSend", snoozeUntil: null });
+    assert.strictEqual(keep.summary, "Merge it, then snooze");
+
+    // The option snoozes to 3 PM by itself; "snooze it till tomorrow" means 8 AM tomorrow instead.
+    const ownTime = committed(planCeoAction({ kind: "option", index: 1, snoozeAfter: {} }, card()));
+    assert.deepStrictEqual(ownTime.steps[1], { kind: "snoozeAfterSend", snoozeUntil: null });
+    assert.strictEqual(ownTime.summary, "Merge, check tomorrow");
+
+    const settles = committed(planCeoAction({ kind: "option", index: 2, snoozeAfter: {} }, card()));
+    assert.isTrue(settles.confirmsSettle);
+    assert.strictEqual(command(settles, 0, { runs: ended })?.type, "thread.settle");
+
+    // No message to send: the pick becomes the snooze itself.
+    const later = committed(planCeoAction({ kind: "option", index: 3, snoozeAfter: {} }, card()));
+    assert.isFalse(later.backOfLine);
+    assert.strictEqual(command(later, 0, { runs: ended })?.type, "thread.snooze");
+  });
+
   it("settles from an option without a message, and moves a keep-only option to the back of the line", () => {
     const settle = committed(planCeoAction({ kind: "option", index: 2 }, card()));
     assert.isTrue(settle.confirmsSettle);

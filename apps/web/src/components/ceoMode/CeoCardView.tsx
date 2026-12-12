@@ -1,3 +1,4 @@
+import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
 import {
   type CeoActResult,
   type CeoCard,
@@ -32,6 +33,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
@@ -56,12 +58,13 @@ import {
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
+  ceoVoicePendingAction,
   type CeoCardAllows,
   type CeoPick,
   type CeoSessionTally,
-  EMPTY_CEO_SESSION_TALLY,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
+import { createCeoSessionTally, type CeoSessionTallyStore } from "./ceoSessionTally";
 
 export type CeoActVia = "tap" | "key" | "typed";
 
@@ -77,10 +80,13 @@ export type CeoCallOutcome<A> =
   | { readonly kind: "answered"; readonly result: A }
   | { readonly kind: "failed"; readonly message: string };
 
-/** The card on screen (see `ceoShownCard`), shared by the card view and the thread beside it. */
-export function useCeoShownCard(line: CeoLine | null) {
+/**
+ * The card on screen (see `ceoShownCard`), shared by the card view and the thread beside it.
+ * `follow` is the thread whose card voice is on, while voice is on.
+ */
+export function useCeoShownCard(line: CeoLine | null, follow: ThreadId | null = null) {
   const [shown, setShown] = useState<CeoShown>(NOTHING_SHOWN);
-  const next = ceoShownCard(line, shown);
+  const next = ceoShownCard(line, shown, follow);
   // Kept from earlier renders: React's pattern for information from previous renders.
   if (next.shown !== shown) setShown(next.shown);
   return {
@@ -122,10 +128,22 @@ export interface CeoCardViewProps {
   readonly onAnswered: (card: CeoCard) => void;
   /** Called from each key press and click, so a later chime may play. */
   readonly onGesture: () => void;
+  /**
+   * The user acted on the card, or pressed a plain key on it: wakes a sleeping voice. Not called
+   * when leaving for the thread, for the mic key, or for keys meant for a control off the card.
+   */
+  readonly onEngage?: (() => void) | undefined;
   /** Plays when a card arrives after the line was empty. */
   readonly chime: () => void;
-  /** Space, while voice mode is not built yet: unset, the key keeps its usual meaning. */
-  readonly onMicToggle?: () => void;
+  /** Space: the mic switch while voice is on. Unset, the key keeps its usual meaning. */
+  readonly onMicToggle?: (() => void) | undefined;
+  /**
+   * What voice did, newest last. The voice can reword a result, so the newest is shown large as
+   * what really happened, with its undo while the window is open.
+   */
+  readonly voiceActions?: ReadonlyArray<CeoVoiceAction> | undefined;
+  /** Cards answered this session, shared with the voice so its actions count too. */
+  readonly tally?: CeoSessionTallyStore | undefined;
 }
 
 // Keys meant for a dialog, menu or popup stay there.
@@ -134,12 +152,16 @@ const KEYS_OWNED_SELECTOR =
 // Arrow keys move between the items of these. The card's own actions group has no arrow keys.
 const ARROW_KEYS_OWNED_SELECTOR =
   '[role="group"]:not([data-ceo-card-actions]), [role="toolbar"], [role="radiogroup"], [role="tablist"], [role="slider"]';
-// Space presses or toggles these.
-const SPACE_OWNED_SELECTOR =
-  'button, a[href], summary, [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], [role="option"], [role="menuitem"]';
 // Letters there move between threads, not cards.
 const SIDEBAR_SELECTOR = '[data-slot="sidebar"]';
+const CARD_VIEW_SELECTOR = "[data-ceo-card-view]";
+const PRESSABLE_SELECTOR = 'button, a[href], [role="button"]';
 const SHORTCUT_CONTEXT = { context: { ceoModeOpen: true } };
+/** A plain key wakes a sleeping voice; a lone modifier or a Cmd, Ctrl or Alt shortcut (switching apps) does not. */
+function isWakeKey(event: KeyboardEvent): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  return event.key.length === 1 || event.key === "Enter" || event.key.startsWith("Arrow");
+}
 /**
  * Keys this soon after a character typed into a text field are still typing, even once the field
  * is gone: a card leaving mid-reply takes its reply box, and the rest of the sentence must not
@@ -185,7 +207,9 @@ export function CeoCardView(props: CeoCardViewProps) {
   } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [undoing, setUndoing] = useState<ReadonlySet<string>>(() => new Set());
-  const [tally, setTally] = useState<CeoSessionTally>(EMPTY_CEO_SESSION_TALLY);
+  const [ownTally] = useState(createCeoSessionTally);
+  const tallyStore = props.tally ?? ownTally;
+  const tally = useSyncExternalStore(tallyStore.subscribe, tallyStore.getSnapshot);
   // Two presses can land before a render.
   const inFlight = useRef(false);
   const undoingNow = useRef(new Set<string>());
@@ -193,17 +217,18 @@ export function CeoCardView(props: CeoCardViewProps) {
   const undoneHere = useRef(new Map<string, string>());
   const typedAt = useRef(Number.NEGATIVE_INFINITY);
   const cardElement = useRef<HTMLElement>(null);
-  // What each of this window's actions in its undo window would add to the tally.
-  const tallyByAction = useRef(new Map<string, keyof CeoSessionTally>());
   const gt = useGT();
   const busy = busyKey !== null && busyKey === currentKey;
   // While an undo is out, the card on screen may be about to change: nothing acts until it lands.
   const blocked = busy || undoing.size > 0 || props.shown.returning;
   const replyOpen = reply !== null && reply.open && reply.key === currentKey;
   const replyText = reply !== null && reply.key === currentKey ? reply.text : "";
+  const voiceAction = props.voiceActions?.at(-1) ?? null;
+  const voicePending = ceoVoicePendingAction(voiceAction, line);
 
   const run = async (target: CeoCard, action: CeoCardAction, via: CeoActVia) => {
     props.onGesture();
+    props.onEngage?.();
     if (inFlight.current || undoingNow.current.size > 0 || !canAct) return;
     inFlight.current = true;
     setBusyKey(ceoCardKey(target));
@@ -231,10 +256,7 @@ export function CeoCardView(props: CeoCardViewProps) {
       });
     }
     const counts = ceoTallyKey(target, action);
-    if (result.outcome === "pending" && counts !== null) {
-      tallyByAction.current.set(result.actionId, counts);
-      setTally((previous) => ({ ...previous, [counts]: previous[counts] + 1 }));
-    }
+    if (result.outcome === "pending" && counts !== null) tallyStore.count(result.actionId, counts);
   };
 
   const open = (target: CeoCard, via: CeoActVia) => {
@@ -246,6 +268,7 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const startReply = (target: CeoCard) => {
     props.onGesture();
+    props.onEngage?.();
     if (!canAct) return;
     setNotice(null);
     const key = ceoCardKey(target);
@@ -268,6 +291,7 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const undo = async (pending: CeoPendingAction) => {
     props.onGesture();
+    props.onEngage?.();
     if (!canAct || undoingNow.current.has(pending.actionId)) return;
     undoingNow.current.add(pending.actionId);
     setUndoing((previous) => new Set(previous).add(pending.actionId));
@@ -291,11 +315,7 @@ export function CeoCardView(props: CeoCardViewProps) {
       );
       return;
     }
-    const counted = tallyByAction.current.get(pending.actionId);
-    tallyByAction.current.delete(pending.actionId);
-    if (counted !== undefined) {
-      setTally((previous) => ({ ...previous, [counted]: Math.max(0, previous[counted] - 1) }));
-    }
+    tallyStore.undone(pending.actionId);
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -323,11 +343,28 @@ export function CeoCardView(props: CeoCardViewProps) {
     const stillTyping = now - typedAt.current < CEO_TYPING_PAUSE_MS;
     if (stillTyping && event.key.length === 1) typedAt.current = now;
     const command = resolveShortcutCommand(event, keybindings, SHORTCUT_CONTEXT);
-    if (command === null || !command.startsWith("ceo.") || stillTyping) return;
-    props.onGesture();
+    const ceoKey = command?.startsWith("ceo.") === true;
+    // On the card or the page itself, not a control elsewhere such as the mode switch or the
+    // thread pane, whose keys are its own.
+    const onCard =
+      target === null || target === document.body || target.closest(CARD_VIEW_SELECTOR) !== null;
+    if (!stillTyping && (ceoKey || isWakeKey(event))) props.onGesture();
+    // CEO mode's own keys wake the voice through what they do; Enter on a button does by pressing it.
+    if (
+      !stillTyping &&
+      !ceoKey &&
+      onCard &&
+      isWakeKey(event) &&
+      !(event.key === "Enter" && target?.closest(PRESSABLE_SELECTOR))
+    ) {
+      props.onEngage?.();
+    }
+    if (command === null || !ceoKey || stillTyping) return;
     if (command === "ceo.skip" && target?.closest(ARROW_KEYS_OWNED_SELECTOR)) return;
+    // While voice is on, Space is the mic on the card, even on its buttons, which would otherwise
+    // take it and act on the card. On a control elsewhere, Space presses that control.
     if (command === "ceo.mic") {
-      if (props.onMicToggle === undefined || target?.closest(SPACE_OWNED_SELECTOR)) return;
+      if (props.onMicToggle === undefined || !onCard) return;
       event.preventDefault();
       if (!event.repeat) props.onMicToggle();
       return;
@@ -403,6 +440,8 @@ export function CeoCardView(props: CeoCardViewProps) {
           <CeoEmptyLine working={line.working} tally={tally} />
         ) : (
           <CeoCardPanel
+            // A new card gets new buttons, so focus left on the last card's never acts on this one.
+            key={currentKey}
             ref={cardElement}
             card={card}
             nextTitle={line.cards.find((other) => other !== card)?.title ?? null}
@@ -429,8 +468,22 @@ export function CeoCardView(props: CeoCardViewProps) {
       </div>
       {line === null ? null : (
         <div className="flex shrink-0 flex-col gap-2 px-4 pb-4">
+          {voiceAction === null ? null : (
+            <CeoVoiceActionBanner
+              action={voiceAction}
+              pending={voicePending}
+              asOf={line.asOf}
+              undoing={voicePending !== null && undoing.has(voicePending.actionId)}
+              canUndo={canAct}
+              onUndo={(pending) => void undo(pending)}
+            />
+          )}
           <CeoUndoToasts
-            pending={line.pending}
+            pending={
+              voicePending === null
+                ? line.pending
+                : line.pending.filter((pending) => pending.actionId !== voicePending.actionId)
+            }
             asOf={line.asOf}
             undoing={undoing}
             canUndo={canAct}
@@ -913,6 +966,64 @@ function CeoEmptyLine(props: { readonly working: number; readonly tally: CeoSess
             { "=1": "1 card", other: part`${{ count: answered }} cards` },
           )}, ${{ sent }} sent, ${{ settled }} settled, ${{ snoozed }} snoozed`}
         </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What voice did last, large: the voice can reword a result, and this is what happened. Its
+ * undo stays here while the window is open, in place of the matching toast.
+ */
+function CeoVoiceActionBanner(props: {
+  readonly action: CeoVoiceAction;
+  readonly pending: CeoPendingAction | null;
+  readonly asOf: string;
+  readonly undoing: boolean;
+  readonly canUndo: boolean;
+  readonly onUndo: (pending: CeoPendingAction) => void;
+}) {
+  const gt = useGT();
+  const { action, pending } = props;
+  const label = action.outcome === "stale" ? gt`Voice: nothing changed` : gt`Voice did this`;
+  return (
+    <div
+      className={cn(
+        "relative overflow-hidden rounded-lg border-2 px-3 py-2.5",
+        action.outcome === "stale" ? "border-border bg-muted/40" : "border-primary/60 bg-popover",
+      )}
+      data-ceo-voice-action={action.outcome}
+      data-ceo-voice-action-id={action.actionId ?? undefined}
+      aria-live="polite"
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium text-muted-foreground">{label}</p>
+          <p className="text-base leading-snug text-foreground text-pretty">{action.summary}</p>
+          <p className="truncate text-xs text-muted-foreground">{action.title}</p>
+        </div>
+        {pending === null ? null : (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!props.canUndo || props.undoing}
+            aria-label={gt`Undo: ${{ summary: pending.summary }}`}
+            onClick={() => props.onUndo(pending)}
+          >
+            <Undo2Icon />
+            <T context="verb">Undo</T>
+          </Button>
+        )}
+      </div>
+      {pending === null ? null : (
+        <span
+          key={pending.actionId}
+          aria-hidden
+          className="absolute inset-x-0 bottom-0 h-1 origin-left scale-x-0 bg-primary/70 transition-transform ease-linear starting:scale-x-100"
+          style={{
+            transitionDuration: `${Math.max(0, Date.parse(pending.commitsAt) - Date.parse(props.asOf))}ms`,
+          }}
+        />
       )}
     </div>
   );

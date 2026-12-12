@@ -23,8 +23,11 @@ import {
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
+  ceoVoicePendingAction,
+  ceoVoiceTallyKey,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
+import { createCeoSessionTally } from "./ceoSessionTally";
 
 function briefWith(options: ReadonlyArray<CeoBriefOption>, recommended: number): CeoBriefState {
   return {
@@ -413,5 +416,132 @@ describe("ceoShownCard", () => {
     const notBack = ceoShownCard(lineOf([newer, next]), undoing);
     expect(notBack.card).toBe(next);
     expect(notBack.shown).toEqual({ key: ceoCardKey(next), done: null, returnTo: null });
+  });
+});
+
+describe("ceoShownCard while voice is on", () => {
+  const [read, next, spoken] = [lineCard("read"), lineCard("next"), lineCard("spoken")];
+
+  it("shows the card voice is on, so a spoken pick acts on the card on screen", () => {
+    const view = ceoShownCard(lineOf([read, next, spoken]), NOTHING_SHOWN);
+    expect(view.card).toBe(read);
+    const following = ceoShownCard(lineOf([read, next, spoken]), view.shown, spoken.threadId);
+    expect(following.card).toBe(spoken);
+    // Voice turned off: the card it was on stays on screen.
+    expect(ceoShownCard(lineOf([read, next, spoken]), following.shown).card).toBe(spoken);
+  });
+
+  it("keeps the voice's card when an undo brings another card back to the line", () => {
+    const undone = {
+      actionId: "action-1",
+      threadId: read.threadId,
+      title: read.title,
+      summary: "Sent: Ship the fix",
+      commitsAt: "2026-12-11T15:00:05.000Z",
+    };
+    const undoing: CeoShown = {
+      key: ceoCardKey(next),
+      done: null,
+      returnTo: { threadId: read.threadId, actionId: undone.actionId },
+    };
+    expect(ceoShownCard(lineOf([next], [undone]), undoing, next.threadId).card).toBe(next);
+    // The undo landed: the line has the card again, but voice still reads the other one.
+    const landed = ceoShownCard(lineOf([read, next]), undoing, next.threadId);
+    expect(landed.card).toBe(next);
+    expect(landed.shown.returnTo).toBeNull();
+  });
+
+  it("falls back to the usual card while voice is between cards or on one the line dropped", () => {
+    const shown = ceoShownCard(lineOf([read, next]), NOTHING_SHOWN).shown;
+    expect(ceoShownCard(lineOf([read, next]), shown, spoken.threadId).card).toBe(read);
+    expect(ceoShownCard(lineOf([read, next]), shown, null).card).toBe(read);
+    expect(ceoShownCard(null, shown, read.threadId).card).toBeNull();
+  });
+});
+
+describe("ceoVoicePendingAction", () => {
+  const spoken = {
+    key: "action-1:1",
+    threadId: ThreadId.make("thread-1"),
+    title: "Run the orders migration",
+    outcome: "pending" as const,
+    summary: "Sending option one: run it in production.",
+    actionId: "action-1",
+    undoUntilMs: Date.parse("2026-12-11T15:00:05.000Z"),
+  };
+  const listed = {
+    actionId: "action-1",
+    threadId: spoken.threadId,
+    title: spoken.title,
+    summary: "Sent: Run it in production",
+    commitsAt: "2026-12-11T15:00:05.000Z",
+  };
+
+  it("undoes what voice did through the line's own entry, so one Undo cancels it", () => {
+    expect(ceoVoicePendingAction(spoken, lineOf([], [listed]))).toBe(listed);
+  });
+
+  it("offers no undo once the line drops the action: it committed or was undone already", () => {
+    expect(ceoVoicePendingAction(spoken, lineOf([]))).toBeNull();
+    expect(ceoVoicePendingAction(spoken, null)).toBeNull();
+  });
+
+  it("offers no undo for a skip that is already done, or for a request that changed nothing", () => {
+    const done = { ...spoken, outcome: "done" as const, actionId: null, undoUntilMs: null };
+    const stale = { ...spoken, outcome: "stale" as const, actionId: null, undoUntilMs: null };
+    expect(ceoVoicePendingAction(done, lineOf([], [listed]))).toBeNull();
+    expect(ceoVoicePendingAction(stale, lineOf([], [listed]))).toBeNull();
+    expect(ceoVoicePendingAction(null, lineOf([], [listed]))).toBeNull();
+  });
+});
+
+describe("what the voice did, in the session's count", () => {
+  const acted = card(briefWith([sends, waitsForMonday, callsItDone, looksLater], 0), null);
+  const voiceDid = (summary: string, actionId = "action-1") => ({
+    key: `${actionId}:1`,
+    threadId: acted.threadId,
+    title: acted.title,
+    outcome: "pending" as const,
+    summary,
+    actionId,
+    undoUntilMs: Date.parse("2026-12-11T15:00:05.000Z"),
+  });
+
+  it("counts a picked option as what it does, as an answer on the page would", () => {
+    expect(ceoVoiceTallyKey(voiceDid("Run it in production"), acted)).toBe("sent");
+    expect(ceoVoiceTallyKey(voiceDid("Wait for Monday"), acted)).toBe("snoozed");
+    expect(ceoVoiceTallyKey(voiceDid("Call it done"), acted)).toBe("settled");
+    expect(ceoVoiceTallyKey(voiceDid("Look at it later"), acted)).toBeNull();
+    expect(ceoVoiceTallyKey(voiceDid("Run it in production, then snooze"), acted)).toBe("sent");
+    expect(ceoVoiceTallyKey(voiceDid("Look at it later, then snooze"), acted)).toBe("snoozed");
+  });
+
+  it("counts the fixed actions and typed answers by the server's summary", () => {
+    expect(ceoVoiceTallyKey(voiceDid("Settled"), acted)).toBe("settled");
+    expect(ceoVoiceTallyKey(voiceDid("Snoozed until 8 AM"), null)).toBe("snoozed");
+    expect(ceoVoiceTallyKey(voiceDid("Answered: Only the first shard"), null)).toBe("sent");
+    expect(ceoVoiceTallyKey(voiceDid("Sent: Ship it, then snooze"), null)).toBe("sent");
+  });
+
+  it("counts nothing for a skip, a request that changed nothing, or an option on an unknown card", () => {
+    const done = { ...voiceDid("Skipped"), outcome: "done" as const, actionId: null };
+    const stale = { ...voiceDid("The thread moved on"), outcome: "stale" as const, actionId: null };
+    expect(ceoVoiceTallyKey(done, acted)).toBeNull();
+    expect(ceoVoiceTallyKey(stale, acted)).toBeNull();
+    expect(ceoVoiceTallyKey(voiceDid("Run it in production"), null)).toBeNull();
+  });
+
+  it("counts each spoken action once, against a card the line already dropped, and takes an undone one back", () => {
+    const tally = createCeoSessionTally();
+    tally.seeLine(lineOf([acted]));
+    // The action leaves the line before the voice's event about it arrives.
+    tally.seeLine(lineOf([]));
+    tally.countVoice(voiceDid("Run it in production", "action-1"));
+    tally.countVoice(voiceDid("Run it in production", "action-1"));
+    tally.countVoice(voiceDid("Call it done", "action-2"));
+    tally.count("action-3", "snoozed");
+    expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 1, snoozed: 1 });
+    tally.undone("action-1");
+    expect(tally.getSnapshot()).toEqual({ sent: 0, settled: 1, snoozed: 1 });
   });
 });

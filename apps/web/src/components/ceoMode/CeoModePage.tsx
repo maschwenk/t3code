@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { CeoVoiceView } from "@t3tools/client-runtime/ceo-voice";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -11,12 +12,12 @@ import * as Schema from "effect/Schema";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { CrownIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { isElectron } from "../../env";
 import { randomUUID } from "../../lib/utils";
 import { useConnectedEnvironmentIds } from "../../state/environments";
-import { ceoMode, useCeoEnvironmentId } from "../../state/ceoMode";
+import { ceoMode, useCeoEnvironmentId, useCeoVoiceAvailable } from "../../state/ceoMode";
 import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -31,9 +32,12 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { armCeoChime, playCeoChime } from "./ceoChime";
 import { type CeoCallOutcome, CeoCardView, useCeoShownCard } from "./CeoCardView";
 import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
+import { createCeoSessionTally } from "./ceoSessionTally";
 import { CeoThreadPane } from "./CeoThreadPane";
-import { CEO_VIEW_MODES_READY, type CeoViewMode, useCeoViewMode } from "./ceoViewMode";
+import { type CeoViewMode, ceoViewModesReady, useCeoViewMode } from "./ceoViewMode";
 import { CeoVisitAfterDwell } from "./CeoVisitAfterDwell";
+import { CeoVoicePanel, CeoVoiceStoppedNote } from "./voice/CeoVoicePanel";
+import { useCeoVoice } from "./voice/useCeoVoice";
 
 const isCeoModeError = Schema.is(CeoModeError);
 
@@ -136,13 +140,39 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const canAct = useAtomValue(ceoMode.act.permissionAtom(environmentId));
   const act = useAtomCommand(ceoMode.act, { label: "CEO mode card action", reportFailure: false });
   const undo = useAtomCommand(ceoMode.undo, { label: "CEO mode undo", reportFailure: false });
-  const [viewMode, setViewMode] = useCeoViewMode();
+  const voiceAvailable = useCeoVoiceAvailable(environmentId);
+  const [viewMode, setViewMode] = useCeoViewMode(voiceAvailable);
   const recordVisit = useRecordThreadVisit();
   const line = live.data?.line ?? null;
   const fleet = live.data?.fleet ?? null;
-  const shown = useCeoShownCard(line);
-  const card = shown.card;
   const switchedOff = isCeoModeError(live.failure) && live.failure.reason === "disabled";
+  // The card view is up: voice reads and acts only on cards the user can see.
+  const showsCards = !switchedOff && !(live.error !== null && line === null);
+  // Why voice went back to text (today's cap, not set up), until the user picks a mode again.
+  const [voiceStopped, setVoiceStopped] = useState<CeoVoiceView | null>(null);
+  const [tally] = useState(createCeoSessionTally);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the session tally's memory of cards current, so an action the voice reports after its card left the line still counts
+  useEffect(() => tally.seeLine(line), [line, tally]);
+  const voice = useCeoVoice({
+    environmentId,
+    on: viewMode !== "text" && showsCards,
+    micWanted: viewMode === "voice",
+    onMicFailed: () => setViewMode("read_aloud"),
+    onTextFallback: (ended) => {
+      setVoiceStopped(ended);
+      setViewMode("text");
+    },
+    onAction: (action) => tally.countVoice(action),
+  });
+  const voiceView = voice.view;
+  // While voice is on, the screen shows the card it is on, so what is said acts on what is shown.
+  const shown = useCeoShownCard(line, voiceView?.card?.threadId ?? null);
+  const card = shown.card;
+  const pickMode = (mode: CeoViewMode) => {
+    setVoiceStopped(null);
+    setViewMode(mode);
+    if (mode !== "text" && showsCards) voice.startAudio();
+  };
 
   const openThread = (target: CeoCard) =>
     void navigate({
@@ -167,10 +197,17 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
         )}
         <div className="min-w-0 flex-1" />
         <span className="shrink-0 [-webkit-app-region:no-drag]">
-          <CeoModeSwitch mode={viewMode} onModeChange={setViewMode} />
+          <CeoModeSwitch
+            mode={viewMode}
+            ready={ceoViewModesReady(voiceAvailable)}
+            onModeChange={pickMode}
+          />
         </span>
       </CeoModeHeader>
       <CeoMotivatorsSlot fleet={fleet} line={line} />
+      {voiceStopped === null ? null : (
+        <CeoVoiceStoppedNote ended={voiceStopped} onDismiss={() => setVoiceStopped(null)} />
+      )}
       {!switchedOff && live.error !== null && line !== null ? (
         <div
           className="flex shrink-0 items-center gap-3 border-b px-4 py-2 text-sm text-destructive"
@@ -226,6 +263,21 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 : "flex min-h-0 w-full min-w-0 flex-col md:w-[26rem] md:shrink-0 lg:w-[30rem]"
             }
           >
+            {viewMode === "text" ? null : (
+              <CeoVoicePanel
+                view={voiceView}
+                paused={voice.paused}
+                unheard={voice.unheard}
+                micWanted={viewMode === "voice"}
+                micProblem={voice.micProblem}
+                keybindings={keybindings}
+                onMicToggle={() => pickMode(viewMode === "voice" ? "read_aloud" : "voice")}
+                onTyped={voice.typed}
+                onUnlock={voice.unlock}
+                onResume={voice.resume}
+                onRetry={voice.retry}
+              />
+            )}
             <CeoCardView
               line={line}
               shown={shown}
@@ -257,8 +309,19 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
               }
               onOpenThread={openThread}
               onAnswered={(target) => recordVisit(scopeThreadRef(environmentId, target.threadId))}
-              onGesture={armCeoChime}
+              onGesture={() => {
+                armCeoChime();
+                voice.unlock();
+              }}
+              onEngage={voice.wake}
               chime={playCeoChime}
+              onMicToggle={
+                viewMode === "text"
+                  ? undefined
+                  : () => pickMode(viewMode === "voice" ? "read_aloud" : "voice")
+              }
+              voiceActions={voiceView?.actions}
+              tally={tally}
             />
           </aside>
         </div>
@@ -269,6 +332,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
 
 function CeoModeSwitch(props: {
   readonly mode: CeoViewMode;
+  readonly ready: ReadonlySet<CeoViewMode>;
   readonly onModeChange: (mode: CeoViewMode) => void;
 }) {
   const gt = useGT();
@@ -277,6 +341,8 @@ function CeoModeSwitch(props: {
     { value: "read_aloud", label: gt`Read aloud` },
     { value: "voice", label: gt({ context: "CEO mode: talk and listen" })`Voice` },
   ] as const;
+  // Hidden where the machine cannot relay voice: one choice is no choice.
+  if (props.ready.size < 2) return null;
   return (
     <ToggleGroup
       aria-label={gt`How CEO mode talks to you`}
@@ -284,19 +350,28 @@ function CeoModeSwitch(props: {
       value={[props.mode]}
       onValueChange={(next) => {
         const picked = modes.find((mode) => mode.value === next[0]);
-        if (picked !== undefined && CEO_VIEW_MODES_READY.has(picked.value)) {
+        if (picked !== undefined && props.ready.has(picked.value)) {
           props.onModeChange(picked.value);
+        }
+      }}
+      // After a mouse click, hand the keys back to the card: a focused switch would take Space,
+      // the mic key. A click from the keyboard (detail 0) keeps focus where it is.
+      onClick={(event) => {
+        if (event.detail > 0 && event.target instanceof HTMLElement) {
+          event.target.closest("button")?.blur();
         }
       }}
     >
       {modes.map((mode) => {
-        const ready = CEO_VIEW_MODES_READY.has(mode.value);
+        const ready = props.ready.has(mode.value);
         return (
           <Toggle
             key={mode.value}
             value={mode.value}
             disabled={!ready}
-            title={ready ? mode.label : gt`${{ mode: mode.label }} is coming in a later version`}
+            title={
+              ready ? mode.label : gt`${{ mode: mode.label }} needs a newer version on this machine`
+            }
           >
             {mode.label}
           </Toggle>
