@@ -15,6 +15,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
+  /** CEO mode's entry, which renders nothing unless CEO mode is on. */
+  ceoModeEntry: ReactNode;
   projectScope: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
@@ -33,6 +35,7 @@ export interface SidebarThreadHeaderProps {
 
 export function SidebarThreadHeader({
   hasProjects,
+  ceoModeEntry,
   projectScope,
   onNewThread,
   newThreadDisabled,
@@ -97,6 +100,7 @@ export function SidebarThreadHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        {ceoModeEntry}
         {hasProjects ? projectScope : null}
         <SidebarHeaderIconButton
           label={gt`New thread`}

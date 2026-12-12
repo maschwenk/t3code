@@ -1,0 +1,1186 @@
+import {
+  type CeoActInput,
+  type CeoActResult,
+  type CeoBrief,
+  CeoBriefContent,
+  type CeoBriefState,
+  type CeoCard,
+  type CeoFleetStats,
+  type CeoLine,
+  CeoModeError,
+  type CeoNote,
+  type CeoPendingQuestion,
+  type CeoPlanBurn,
+  type CeoStreamItem,
+  type CeoUndoInput,
+  type CeoUndoResult,
+  type OrchestrationV2ThreadShell,
+  type RunId,
+  type RuntimeRequestId,
+  type ServerSettings as Settings,
+  type SnoozePresetSetting,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { defaultCeoBriefModelSelection } from "@t3tools/shared/serverSettings";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FiberHandle from "effect/FiberHandle";
+import * as FiberMap from "effect/FiberMap";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+
+import * as NextStepOffers from "../persistence/NextStepOffers.ts";
+import { requestAlertText } from "../push/alertText.ts";
+import { snoozeUntilTomorrow, type QuickReplyThreadView } from "../push/quickReplies.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as BriefWriter from "./BriefWriter.ts";
+import { type CeoActionPlan, type CeoStep, ceoStepCommand, planCeoAction } from "./ceoActions.ts";
+import {
+  currentStreak,
+  extendStreak,
+  NO_STREAK,
+  planBurns,
+  TOKEN_WINDOW_MINUTES,
+  tokensPerMinute,
+  type TurnTokenSample,
+} from "./ceoFleet.ts";
+import {
+  buildLine,
+  ceoBriefKey,
+  isRecentSettleNotByUser,
+  isUserThread,
+  isWorkingShell,
+  type LineCard,
+  recommendsLeavingSettled,
+  type ReplySignal,
+  replySignal,
+  settledTooEarlySignal,
+} from "./ceoLine.ts";
+import * as CeoStore from "./CeoStore.ts";
+import * as CeoThreadSource from "./CeoThreadSource.ts";
+
+/** How long an action waits before it commits, so it can be undone. */
+const COMMIT_WINDOW = "5 seconds";
+const COMMIT_WINDOW_MS = 5_000;
+const TICK = "30 seconds";
+/** Every this many ticks, reread every shell to catch changes no event announced. */
+const RESYNC_TICKS = 10;
+/** A tick never counts more working time than this, so a sleeping laptop adds none. */
+const MAX_TICK_MS = 60_000;
+const NOTE_TTL_MS = 10 * 60_000;
+const MAX_NOTES = 20;
+const REMEMBERED_ACTIONS = 200;
+/**
+ * How long a thread is taken to be acting on a card action: it starting to run then gets no note,
+ * and its card stays off the line until the thread shows the change.
+ */
+const ACTED_GRACE_MS = 2 * 60_000;
+/** Snooze without a time wakes the thread at 8 AM tomorrow on this machine. */
+const SNOOZE_TOMORROW: ReadonlyArray<SnoozePresetSetting> = [
+  { kind: "at", day: "tomorrow", time: "08:00" },
+];
+const CHANGE_BATCH = "250 millis";
+/** Briefs written at once. A strong model takes minutes per card, and the rest wait their turn. */
+const BRIEF_WRITES_AT_ONCE = 3;
+/**
+ * How long a fallback or failed brief waits before each new try of its writer, counted from the end
+ * of the try before. After the last, it stays until its thread or the brief writer changes.
+ */
+const RETRY_WAITS_MS = [10, 30, 90].map((minutes) => minutes * 60_000);
+
+// A writer hands back decoded content (`after`, defaults filled), so the decoded side is what gets checked.
+const validateContent = Schema.decodeUnknownEffect(Schema.toType(CeoBriefContent));
+
+/** Threads CEO mode keeps: the user's own, open, settled by an agent lately, or working. */
+function tracked(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
+  return (
+    isUserThread(shell) &&
+    (shell.settledOverride !== "settled" ||
+      shell.pendingRuntimeRequest !== null ||
+      isWorkingShell(shell) ||
+      isRecentSettleNotByUser(shell, nowMs))
+  );
+}
+
+const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+/** What a card's command changes in the thread: its run, question, plan, settle or snooze. */
+const sentKey = (shell: OrchestrationV2ThreadShell) =>
+  `${ceoBriefKey(shell)}|${shell.snoozedUntil == null ? "-" : DateTime.toEpochMillis(shell.snoozedUntil)}`;
+
+/** A snooze time closer than this is due already; the orchestrator takes only future ones. */
+const SNOOZE_LEAD_MS = 60_000;
+
+const isAhead = (until: string, nowMs: number): boolean =>
+  Option.match(DateTime.make(until), {
+    onNone: () => false,
+    onSome: (wake) => DateTime.toEpochMillis(wake) > nowMs + SNOOZE_LEAD_MS,
+  });
+
+/** Equal apart from the time it was built, so an unchanged line or fleet is not sent again. */
+function sameExceptTime<A extends { readonly asOf: string }>(left: A, right: A): boolean {
+  return JSON.stringify({ ...left, asOf: "" }) === JSON.stringify({ ...right, asOf: "" });
+}
+
+type CommitPlan = Extract<CeoActionPlan, { readonly kind: "commit" }>;
+
+interface PendingAction {
+  readonly actionId: string;
+  readonly card: CeoCard;
+  readonly brief: CeoBrief | null;
+  readonly plan: CommitPlan;
+  readonly commitsAtMs: number;
+  readonly source: "web" | "mobile";
+  committing: boolean;
+}
+
+interface BriefSlot {
+  readonly briefKey: string;
+  readonly state: CeoBriefState;
+  /** Set while the writer tries again for a fallback or failed brief, which stays on the card. */
+  readonly retrying?: boolean;
+  /** New tries of the writer for this key since its first fallback or failure. */
+  readonly retries?: number;
+  /** The fallback's cause won't pass by itself, so the writer isn't tried again. */
+  readonly lasting?: boolean;
+}
+
+/** Taking one of the `BRIEF_WRITES_AT_ONCE` writers. */
+const isWriting = (slot: BriefSlot) => slot.state.status === "writing" || slot.retrying === true;
+
+/** A card with no brief of a writer's own and no write under way for it. */
+const lacksWriterBrief = (slot: BriefSlot) =>
+  !isWriting(slot) &&
+  (slot.state.status === "failed" ||
+    (slot.state.status === "ready" && slot.state.brief.writer.fallback !== undefined));
+
+/** The model that writes briefs and its provider's settings, turned on or off, as text to compare. */
+function briefWriterOf(settings: Settings): string {
+  const model = settings.ceoBriefModelSelection ?? defaultCeoBriefModelSelection(settings);
+  const provider = Object.hasOwn(settings.providerInstances, model.instanceId)
+    ? settings.providerInstances[model.instanceId]
+    : null;
+  return JSON.stringify([model, provider]);
+}
+
+/** A fallback or failed brief that has waited long enough for its writer's next try, if one is left. */
+function retryDue(slot: BriefSlot, nowMs: number): boolean {
+  const { state } = slot;
+  const endedAt =
+    state.status === "failed"
+      ? state.at
+      : state.status === "ready" && state.brief.writer.fallback !== undefined
+        ? state.brief.writtenAt
+        : null;
+  const wait = RETRY_WAITS_MS[slot.retries ?? 0];
+  return (
+    endedAt !== null &&
+    slot.lasting !== true &&
+    wait !== undefined &&
+    nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(endedAt)) >= wait
+  );
+}
+
+export class CeoMode extends Context.Service<
+  CeoMode,
+  {
+    /** The line and the fleet, each whole whenever it changes. Fails when the Labs switch is off. */
+    readonly subscribe: Stream.Stream<CeoStreamItem, CeoModeError>;
+    /** Acts on a card. Skip and open are done at once; the rest commit after the undo window. */
+    readonly act: (input: CeoActInput) => Effect.Effect<CeoActResult, CeoModeError>;
+    readonly undo: (input: CeoUndoInput) => Effect.Effect<CeoUndoResult, CeoModeError>;
+  }
+>()("t3/ceoMode/CeoMode") {}
+
+const make = Effect.gen(function* () {
+  const threads = yield* CeoThreadSource.CeoThreadSource;
+  const writer = yield* BriefWriter.BriefWriter;
+  const store = yield* CeoStore.CeoStore;
+  const offerLog = yield* NextStepOffers.NextStepOfferLog;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+
+  const shells = new Map<ThreadId, OrchestrationV2ThreadShell>();
+  /** What the latest run's last reply says, per thread settled lately by anyone but the user. */
+  const settleChecks = new Map<ThreadId, { readonly runId: RunId; readonly reply: ReplySignal }>();
+  let confirmedSettles = new Map<ThreadId, string>();
+  const skipped = new Map<ThreadId, string>();
+  const pending = new Map<string, PendingAction>();
+  const results = new Map<string, CeoActResult>();
+  const actedAt = new Map<ThreadId, number>();
+  /**
+   * Threads a card action just sent to, with their `sentKey` from before the send. They stay off
+   * the line until it changes, for at most `ACTED_GRACE_MS`, so the card does not come back while
+   * the thread takes the command in.
+   */
+  const awaitingChange = new Map<
+    ThreadId,
+    { readonly before: string; readonly sentAtMs: number }
+  >();
+  const briefs = new Map<ThreadId, BriefSlot>();
+  /** Null when the request shows no card CEO mode can read. */
+  const questions = new Map<RuntimeRequestId, CeoPendingQuestion | null>();
+  const tokenSamples = new Map<string, TurnTokenSample>();
+  let notes: Array<CeoNote> = [];
+  let noteCount = 0;
+  let streak = NO_STREAK;
+  let enabled = false;
+  /** The first full read of the threads is done; until then there is no line to show. */
+  let loaded = false;
+  let countedSinceMs = 0;
+  let lastTickMs: number | null = null;
+  let currentCards: ReadonlyArray<CeoCard> = [];
+  let workingKey = "";
+  let plans: ReadonlyArray<CeoPlanBurn> = [];
+  let days: CeoStore.CeoDays | null = null;
+
+  const enabledRef = yield* SubscriptionRef.make(false);
+  const lineRef = yield* SubscriptionRef.make<CeoLine | null>(null);
+  const fleetRef = yield* SubscriptionRef.make<CeoFleetStats | null>(null);
+  const writes = yield* FiberMap.make<ThreadId>();
+  const commits = yield* FiberMap.make<string>();
+  const fills = yield* FiberMap.make<string>();
+  const worker = yield* FiberHandle.make();
+  const lock = yield* Semaphore.make(1);
+  const fillPermits = yield* Semaphore.make(4);
+  /** Serializes turning CEO mode on and off. */
+  const switching = yield* Semaphore.make(1);
+
+  const settings = serverSettings.getSettings.pipe(Effect.option);
+
+  const today = DateTime.nowInCurrentZone.pipe(
+    DateTime.withCurrentZoneLocal,
+    Effect.map((now) => DateTime.formatIsoDate(now)),
+  );
+
+  const note = (
+    nowMs: number,
+    card: Pick<CeoCard, "threadId" | "title">,
+    kind: CeoNote["kind"],
+    text: string,
+  ) => {
+    noteCount += 1;
+    notes = [
+      ...notes,
+      {
+        id: `note-${noteCount}`,
+        at: iso(nowMs),
+        threadId: card.threadId,
+        title: card.title,
+        kind,
+        text,
+      },
+    ].slice(-MAX_NOTES);
+  };
+
+  const workingShells = () => [...shells.values()].filter(isWorkingShell);
+
+  const questionFor = (shell: OrchestrationV2ThreadShell) => {
+    const request = shell.pendingRuntimeRequest;
+    return request === null ? null : (questions.get(request.id) ?? null);
+  };
+
+  const toCard = (entry: LineCard): CeoCard => {
+    const slot = briefs.get(entry.shell.id);
+    const question = questionFor(entry.shell);
+    return {
+      threadId: entry.shell.id,
+      projectId: entry.shell.projectId,
+      title: entry.shell.title,
+      reason: entry.reason,
+      since: iso(entry.sinceMs),
+      runId: entry.runId,
+      briefKey: entry.briefKey,
+      skipped: entry.skipped,
+      question,
+      questionUnread: entry.shell.pendingRuntimeRequest !== null && question === null,
+      brief: slot?.briefKey === entry.briefKey ? slot.state : { status: "queued" },
+    };
+  };
+
+  /** Reads what a waiting thread asks. A failed read leaves the card without its question. */
+  const loadQuestion = Effect.fn("CeoMode.loadQuestion")(function* (
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const view = yield* threads.request(threadId, requestId).pipe(
+      Effect.catchTags({
+        CeoThreadReadError: (error) =>
+          Effect.logWarning("CEO mode could not read a question", { threadId, cause: error }).pipe(
+            Effect.as(null),
+          ),
+      }),
+    );
+    const item = view?.item;
+    let question: CeoPendingQuestion | null = null;
+    if (view !== null && item?.type === "approval_request") {
+      question = {
+        requestId,
+        kind: "approval",
+        text: requestAlertText(item) ?? "The agent wants your approval.",
+        questionId: null,
+        choices: [],
+        acceptsTypedAnswer: false,
+        answeredBy: "thread",
+      };
+    } else if (view !== null && item?.type === "user_input_request") {
+      const [first, ...others] = item.questions;
+      const answerable = view.answer === "live" && first !== undefined && others.length === 0;
+      const choices =
+        answerable && first.multiSelect !== true
+          ? first.options.map((option) => ({ label: option.label }))
+          : [];
+      const acceptsTypedAnswer = answerable && first.allowCustomAnswer !== false;
+      question = {
+        requestId,
+        kind: "question",
+        text: requestAlertText(item) ?? "The agent asked you something.",
+        questionId: answerable ? first.id : null,
+        choices,
+        acceptsTypedAnswer,
+        answeredBy:
+          view.answer === "message"
+            ? "message"
+            : choices.length > 0 || acceptsTypedAnswer
+              ? "card"
+              : "thread",
+      };
+    }
+    questions.set(requestId, question);
+  });
+
+  /** Reads what a settled thread's last reply says. A failed read counts as saying nothing. */
+  const checkSettle = Effect.fn("CeoMode.checkSettle")(function* (
+    shell: OrchestrationV2ThreadShell,
+    runId: RunId,
+  ) {
+    const reply = yield* threads.lastReply(shell.id, runId).pipe(
+      Effect.catchTags({
+        CeoThreadReadError: (error) =>
+          Effect.logWarning("CEO mode could not read a settled thread's reply", {
+            threadId: shell.id,
+            cause: error,
+          }).pipe(Effect.as(undefined)),
+      }),
+    );
+    settleChecks.set(shell.id, { runId, reply: replySignal(reply) });
+  });
+
+  /** The quick check against the thread as it is now, so a pull request that merges changes it. */
+  const settledSignalFor = (shell: OrchestrationV2ThreadShell, nowMs: number) => {
+    const check = settleChecks.get(shell.id);
+    return check === undefined || check.runId !== shell.latestRunId
+      ? null
+      : settledTooEarlySignal({ shell, nowMs, reply: check.reply });
+  };
+
+  // Each read runs once per key and records its answer, failure included, then rebuilds. A few at
+  // a time: the first pass reads every thread an agent or a rule settled in the last week.
+  const fill = (key: string, effect: Effect.Effect<void>) =>
+    FiberMap.run(
+      fills,
+      key,
+      fillPermits
+        .withPermits(1)(effect)
+        .pipe(Effect.andThen(Effect.suspend(() => rebuild()))),
+      { onlyIfMissing: true },
+    );
+
+  const startFills = Effect.fn("CeoMode.startFills")(function* (nowMs: number) {
+    for (const shell of shells.values()) {
+      const request = shell.pendingRuntimeRequest;
+      if (request !== null && !questions.has(request.id)) {
+        yield* fill(`question:${request.id}`, loadQuestion(shell.id, request.id));
+      }
+      const runId = shell.latestRunId;
+      if (
+        runId !== null &&
+        isRecentSettleNotByUser(shell, nowMs) &&
+        settleChecks.get(shell.id)?.runId !== runId
+      ) {
+        yield* fill(`settle:${shell.id}:${runId}`, checkSettle(shell, runId));
+      }
+    }
+  });
+
+  const writeBrief = Effect.fn("CeoMode.writeBrief")(
+    function* (entry: LineCard) {
+      const threadId = entry.shell.id;
+      const startedAtMs = yield* Clock.currentTimeMillis;
+      const request = entry.shell.pendingRuntimeRequest;
+      if (request !== null && !questions.has(request.id)) yield* loadQuestion(threadId, request.id);
+      const written = yield* Effect.gen(function* () {
+        const current = yield* serverSettings.getSettings;
+        const result = yield* writer.write({
+          thread: entry.shell,
+          reason: entry.reason,
+          briefKey: entry.briefKey,
+          runId: entry.runId,
+          question: questionFor(entry.shell),
+          modelSelection: current.ceoBriefModelSelection ?? defaultCeoBriefModelSelection(current),
+          settledSignal: settledSignalFor(entry.shell, startedAtMs),
+        });
+        // Every writer's output meets the card's limits, such as 4 options of 48 characters.
+        return { ...result, content: yield* validateContent(result.content) };
+      }).pipe(Effect.exit);
+      const endedAtMs = yield* Clock.currentTimeMillis;
+      // A newer state of the thread took the slot; its own write covers it.
+      const slot = briefs.get(threadId);
+      if (slot?.briefKey !== entry.briefKey) return;
+      // A new try of the writer counts once it ends, brief or not, so a cancelled one doesn't.
+      const retries = slot.retrying === true ? (slot.retries ?? 0) + 1 : slot.retries;
+      if (Exit.isSuccess(written)) {
+        const brief: CeoBrief = {
+          ...written.value.content,
+          threadId,
+          briefKey: entry.briefKey,
+          fromRunId: entry.runId,
+          writtenAt: iso(endedAtMs),
+          writer: {
+            kind: written.value.writerKind,
+            modelSelection: written.value.modelSelection,
+            durationMs: Math.max(0, endedAtMs - startedAtMs),
+            ...(written.value.fallback === undefined ? {} : { fallback: written.value.fallback }),
+          },
+        };
+        briefs.set(threadId, {
+          briefKey: entry.briefKey,
+          state: { status: "ready", brief },
+          ...(retries === undefined ? {} : { retries }),
+          ...(written.value.lasting === true ? { lasting: true } : {}),
+        });
+        // A fallback is retried later, so only a writer's own brief outlives this process.
+        if (brief.writer.fallback === undefined) yield* store.putBrief(brief);
+      } else {
+        yield* Effect.logWarning("CEO mode brief failed", { threadId, cause: written.cause });
+        briefs.set(threadId, {
+          briefKey: entry.briefKey,
+          state: {
+            status: "failed",
+            message: "The brief could not be written.",
+            at: iso(endedAtMs),
+          },
+          ...(retries === undefined ? {} : { retries }),
+        });
+      }
+      yield* rebuild();
+    },
+    // A write that ends without a brief, cancelled or crashed, frees its writer for the next card.
+    (effect, entry) =>
+      effect.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const slot = briefs.get(entry.shell.id);
+            if (slot?.briefKey !== entry.briefKey) return;
+            if (slot.state.status === "writing") briefs.delete(entry.shell.id);
+            // The fallback or failure stays, and the uncounted try runs again on a later pass.
+            else if (slot.retrying === true)
+              briefs.set(entry.shell.id, { ...slot, retrying: false });
+          }),
+        ),
+      ),
+  );
+
+  /**
+   * Keeps briefs written for the first cards of the line, up to the read-ahead depth: front of the
+   * line first, at most `BRIEF_WRITES_AT_ONCE` at a time, so a new card at the front takes the next
+   * free writer. A write for a card that left the first cards, or whose thread moved on, is
+   * cancelled. It runs whenever CEO mode is on, so briefs are ready before anyone opens it.
+   */
+  const readAhead = Effect.fn("CeoMode.readAhead")(function* (
+    line: ReadonlyArray<LineCard>,
+    nowMs: number,
+  ) {
+    const depth = Option.match(yield* settings, {
+      onNone: () => 0,
+      onSome: (value) => value.ceoReadAheadDepth,
+    });
+    const front = line.slice(0, depth);
+    const wanted = new Map(front.map((entry) => [entry.shell.id, entry.briefKey]));
+    const outdated = [...briefs].flatMap(([threadId, slot]) =>
+      isWriting(slot) && wanted.get(threadId) !== slot.briefKey ? [threadId] : [],
+    );
+    for (const threadId of outdated) yield* FiberMap.remove(writes, threadId);
+    let writing = [...briefs.values()].filter(isWriting).length;
+    let storedBriefMovesACard = false;
+    for (const entry of front) {
+      const threadId = entry.shell.id;
+      const slot = briefs.get(threadId);
+      if (slot?.briefKey === entry.briefKey) {
+        if (writing < BRIEF_WRITES_AT_ONCE && !isWriting(slot) && retryDue(slot, nowMs)) {
+          writing += 1;
+          briefs.set(threadId, { ...slot, retrying: true });
+          yield* FiberMap.run(writes, threadId, writeBrief(entry));
+        }
+        continue;
+      }
+      const cached = yield* store.getBrief(threadId, entry.briefKey);
+      if (Option.isSome(cached)) {
+        storedBriefMovesACard ||=
+          entry.reason === "settled_too_early" && recommendsLeavingSettled(cached.value);
+        briefs.set(threadId, {
+          briefKey: entry.briefKey,
+          state: { status: "ready", brief: cached.value },
+        });
+        continue;
+      }
+      if (writing >= BRIEF_WRITES_AT_ONCE) continue;
+      writing += 1;
+      briefs.set(threadId, {
+        briefKey: entry.briefKey,
+        state: { status: "writing", startedAt: iso(nowMs) },
+      });
+      yield* FiberMap.run(writes, threadId, writeBrief(entry));
+    }
+    return storedBriefMovesACard;
+  });
+
+  const publishFleet = Effect.fn("CeoMode.publishFleet")(function* (nowMs: number) {
+    if (!enabled) return;
+    for (const [key, sample] of tokenSamples) {
+      if (sample.completedAtMs < nowMs - TOKEN_WINDOW_MINUTES * 60_000) tokenSamples.delete(key);
+    }
+    if (days === null) return;
+    const next: CeoFleetStats = {
+      asOf: iso(nowMs),
+      working: workingShells().map((shell) => {
+        const started = shell.activityRunStartedAt ?? shell.latestRunStartedAt ?? null;
+        return {
+          threadId: shell.id,
+          projectId: shell.projectId,
+          title: shell.title,
+          startedAt: started === null ? null : DateTime.formatIso(started),
+        };
+      }),
+      tokensPerMinute: tokensPerMinute(tokenSamples.values(), nowMs),
+      tokenWindowMinutes: TOKEN_WINDOW_MINUTES,
+      tokensCountedSince: iso(countedSinceMs),
+      plans,
+      streak: currentStreak(streak, nowMs),
+      today: days.today,
+      records: days.records,
+    };
+    yield* SubscriptionRef.update(fleetRef, (previous) =>
+      previous !== null && sameExceptTime(previous, next) ? previous : next,
+    );
+  });
+
+  /** Saves a new high for today's working threads when it happens, so no short peak is lost. */
+  const recordPeak = Effect.fn("CeoMode.recordPeak")(function* (working: number, nowMs: number) {
+    if (days === null) return;
+    const day = yield* today;
+    if (days.today.day === day && working <= days.today.peakWorking) return;
+    yield* store.addToDay(day, { peakWorking: working }, iso(nowMs));
+    days = yield* store.days(day);
+  });
+
+  const rebuildUnlocked = Effect.fn("CeoMode.rebuild")(function* () {
+    if (!enabled || !loaded) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    notes = notes.filter(
+      (entry) => nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(entry.at)) <= NOTE_TTL_MS,
+    );
+    const settledTooEarly = new Set<ThreadId>();
+    for (const threadId of settleChecks.keys()) {
+      const shell = shells.get(threadId);
+      if (shell === undefined) {
+        settleChecks.delete(threadId);
+      } else if (
+        settledSignalFor(shell, nowMs) !== null &&
+        confirmedSettles.get(threadId) !== ceoBriefKey(shell)
+      ) {
+        settledTooEarly.add(threadId);
+      }
+    }
+    const held = new Set([...pending.values()].map((action) => action.card.threadId));
+    for (const [threadId, sent] of awaitingChange) {
+      const shell = shells.get(threadId);
+      const unchanged = shell !== undefined && sentKey(shell) === sent.before;
+      if (unchanged && nowMs - sent.sentAtMs <= ACTED_GRACE_MS) held.add(threadId);
+      else awaitingChange.delete(threadId);
+    }
+    const order = () => {
+      const leaveSettled = new Map<ThreadId, string>();
+      for (const [threadId, slot] of briefs) {
+        if (slot.state.status === "ready" && recommendsLeavingSettled(slot.state.brief)) {
+          leaveSettled.set(threadId, slot.briefKey);
+        }
+      }
+      return buildLine({
+        threads: [...shells.values()],
+        nowMs,
+        settledTooEarly,
+        skipped,
+        held,
+        leaveSettled,
+      });
+    };
+    let line = order();
+    // A skip lasts until the thread changes.
+    for (const [threadId, briefKey] of skipped) {
+      if (!line.some((entry) => entry.shell.id === threadId && entry.briefKey === briefKey)) {
+        skipped.delete(threadId);
+      }
+    }
+    // A stored brief just read for the front of the line can send its card to the back.
+    while (yield* readAhead(line, nowMs)) line = order();
+    yield* startFills(nowMs);
+    const cards = line.map(toCard);
+    const inLine = new Set(cards.map((card) => card.threadId));
+    for (const previous of currentCards) {
+      if (inLine.has(previous.threadId) || held.has(previous.threadId)) continue;
+      const shell = shells.get(previous.threadId);
+      const acted = actedAt.get(previous.threadId);
+      if (
+        shell !== undefined &&
+        isWorkingShell(shell) &&
+        (acted === undefined || nowMs - acted > ACTED_GRACE_MS)
+      ) {
+        note(
+          nowMs,
+          previous,
+          "started_running",
+          `${previous.title} started running and left the line.`,
+        );
+      }
+    }
+    currentCards = cards;
+    const working = workingShells();
+    const next: CeoLine = {
+      asOf: iso(nowMs),
+      cards,
+      toGo: cards.length,
+      working: working.length,
+      pending: [...pending.values()].map((action) => ({
+        actionId: action.actionId,
+        threadId: action.card.threadId,
+        title: action.card.title,
+        summary: action.plan.summary,
+        commitsAt: iso(action.commitsAtMs),
+      })),
+      notes,
+    };
+    // `update` publishes even an unchanged value, so a line goes out only when it changed.
+    yield* SubscriptionRef.updateSome(lineRef, (previous) =>
+      previous !== null && sameExceptTime(previous, next) ? Option.none() : Option.some(next),
+    );
+    // The fleet goes out on every tick, and between ticks only when the working set changed.
+    const nextWorkingKey = working.map((shell) => shell.id).join(",");
+    if (nextWorkingKey !== workingKey) {
+      workingKey = nextWorkingKey;
+      yield* recordPeak(working.length, nowMs);
+      yield* publishFleet(nowMs);
+    }
+  });
+
+  // Annotated: the line's readers rebuild it when they finish, which TypeScript cannot infer.
+  const rebuild = (): Effect.Effect<void> => lock.withPermits(1)(rebuildUnlocked());
+
+  /** Adds the time since the last tick to today's working hours and rereads the plans. */
+  const fleetTick = Effect.fn("CeoMode.fleetTick")(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const day = yield* today;
+    const working = workingShells().length;
+    const elapsed =
+      lastTickMs === null ? 0 : Math.min(MAX_TICK_MS, Math.max(0, nowMs - lastTickMs));
+    lastTickMs = nowMs;
+    yield* store.addToDay(day, { workingMs: working * elapsed, peakWorking: working }, iso(nowMs));
+    plans = planBurns({ ...(yield* threads.limits), nowMs });
+    // Read under the lock, so it can't undo a peak the line saved meanwhile.
+    yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        days = yield* store.days(day);
+        yield* publishFleet(nowMs);
+      }),
+    );
+  });
+
+  const loadAll = Effect.fn("CeoMode.loadAll")(function* () {
+    const all = yield* threads.shells();
+    const nowMs = yield* Clock.currentTimeMillis;
+    shells.clear();
+    for (const shell of all) if (tracked(shell, nowMs)) shells.set(shell.id, shell);
+  });
+
+  const refreshThreads = Effect.fn("CeoMode.refreshThreads")(function* (
+    threadIds: ReadonlySet<ThreadId>,
+  ) {
+    const fetched = yield* threads.shells([...threadIds]);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const byId = new Map(fetched.map((shell) => [shell.id, shell]));
+    for (const threadId of threadIds) {
+      const shell = byId.get(threadId);
+      if (shell !== undefined && tracked(shell, nowMs)) shells.set(threadId, shell);
+      else shells.delete(threadId);
+    }
+  });
+
+  const onChanges = Effect.fn("CeoMode.onChanges")(function* (
+    changes: ReadonlyArray<CeoThreadSource.CeoThreadChange>,
+  ) {
+    const changed = new Set<ThreadId>();
+    for (const change of changes) {
+      if (change.kind === "tokens") tokenSamples.set(change.turnId, change.sample);
+      else changed.add(change.threadId);
+    }
+    // Token counts alone change only the fleet, which goes out on the next tick.
+    if (changed.size === 0) return;
+    yield* refreshThreads(changed);
+    yield* rebuild();
+  });
+
+  const logFailure = (message: string) =>
+    Effect.catchCause((cause: Cause.Cause<unknown>) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.logWarning(message, { cause }),
+    );
+
+  const run = Effect.gen(function* () {
+    yield* threads.changes.pipe(
+      Stream.groupedWithin(512, CHANGE_BATCH),
+      Stream.runForEach((changes) =>
+        onChanges(Array.from(changes)).pipe(logFailure("CEO mode missed a thread update")),
+      ),
+      Effect.forkChild,
+    );
+    confirmedSettles = new Map(yield* store.confirmedSettles);
+    countedSinceMs = yield* Clock.currentTimeMillis;
+    let ticks = 0;
+    const tick = Effect.gen(function* () {
+      // Until the first full read succeeds, each tick tries it again.
+      if (!loaded || ticks % RESYNC_TICKS === 0) {
+        yield* loadAll();
+        loaded = true;
+      }
+      ticks += 1;
+      yield* fleetTick();
+      yield* rebuild();
+    }).pipe(logFailure("CEO mode tick failed"));
+    yield* tick;
+    return yield* Effect.forever(Effect.sleep(TICK).pipe(Effect.andThen(tick)));
+  });
+
+  // Runs under the line lock, so an action cannot schedule a commit after it.
+  const stop = Effect.gen(function* () {
+    yield* FiberHandle.clear(worker);
+    yield* FiberMap.clear(writes);
+    yield* FiberMap.clear(commits);
+    yield* FiberMap.clear(fills);
+    loaded = false;
+    shells.clear();
+    settleChecks.clear();
+    skipped.clear();
+    pending.clear();
+    results.clear();
+    actedAt.clear();
+    awaitingChange.clear();
+    briefs.clear();
+    questions.clear();
+    tokenSamples.clear();
+    notes = [];
+    currentCards = [];
+    workingKey = "";
+    days = null;
+    lastTickMs = null;
+    streak = NO_STREAK;
+    yield* SubscriptionRef.set(lineRef, null);
+    yield* SubscriptionRef.set(fleetRef, null);
+  });
+
+  const setEnabled = (on: boolean) =>
+    switching.withPermits(1)(
+      Effect.suspend(() => {
+        if (on === enabled) return Effect.void;
+        enabled = on;
+        return SubscriptionRef.set(enabledRef, on).pipe(
+          Effect.andThen(
+            on ? FiberHandle.run(worker, run).pipe(Effect.asVoid) : lock.withPermits(1)(stop),
+          ),
+        );
+      }),
+    );
+
+  /** Whether CEO mode is on, starting it when its switch is on and it has not started yet. */
+  const ensureEnabled = Effect.gen(function* () {
+    if (enabled) return true;
+    const current = yield* settings;
+    if (Option.isNone(current) || !current.value.ceoModeEnabled) return false;
+    yield* setEnabled(true);
+    return true;
+  });
+
+  // Off, CEO mode does nothing, not even count the fleet.
+  yield* forkParked(
+    Effect.gen(function* () {
+      const initial = yield* settings;
+      if (Option.isSome(initial)) yield* setEnabled(initial.value.ceoModeEnabled);
+      let writer = Option.match(initial, { onNone: () => "", onSome: briefWriterOf });
+      // A new read-ahead depth starts or cancels briefs at once instead of on the next tick. A new
+      // brief model, or its provider turned on, writes every card without a writer's brief again,
+      // its tries starting over.
+      yield* serverSettings.streamChanges.pipe(
+        Stream.map((value) => ({
+          on: value.ceoModeEnabled,
+          depth: value.ceoReadAheadDepth,
+          writer: briefWriterOf(value),
+        })),
+        Stream.changesWith(
+          (left, right) =>
+            left.on === right.on && left.depth === right.depth && left.writer === right.writer,
+        ),
+        Stream.runForEach((next) =>
+          Effect.gen(function* () {
+            if (next.writer !== writer) {
+              writer = next.writer;
+              yield* lock.withPermits(1)(
+                Effect.sync(() => {
+                  for (const [threadId, slot] of briefs) {
+                    if (lacksWriterBrief(slot)) briefs.delete(threadId);
+                  }
+                }),
+              );
+            }
+            yield* next.on === enabled ? rebuild() : setEnabled(next.on);
+          }),
+        ),
+      );
+    }),
+  );
+
+  const subscribe: CeoMode["Service"]["subscribe"] = Stream.unwrap(
+    Effect.gen(function* () {
+      if (!(yield* ensureEnabled)) return yield* new CeoModeError({ reason: "disabled" });
+      yield* rebuild();
+      const lineChanges = SubscriptionRef.changes(lineRef).pipe(
+        Stream.filter((line): line is CeoLine => line !== null),
+      );
+      const toItem = (line: CeoLine): CeoStreamItem => ({ kind: "line", line });
+      // The current line goes out before anything else, so a client never shows the fleet alone.
+      let first: CeoLine | null = null;
+      const firstLine = lineChanges.pipe(
+        Stream.take(1),
+        Stream.tap((line) =>
+          Effect.sync(() => {
+            first = line;
+          }),
+        ),
+        Stream.map(toItem),
+      );
+      const laterLines = lineChanges.pipe(
+        Stream.dropWhile((line) => line === first),
+        Stream.map(toItem),
+      );
+      const fleets = SubscriptionRef.changes(fleetRef).pipe(
+        Stream.filter((fleet): fleet is CeoFleetStats => fleet !== null),
+        Stream.map((fleet): CeoStreamItem => ({ kind: "fleet", fleet })),
+      );
+      // Turning the switch off ends every open line, so no client keeps showing a stale one.
+      const turnedOff = SubscriptionRef.changes(enabledRef).pipe(
+        Stream.filter((on) => !on),
+        Stream.mapEffect(() => Effect.fail(new CeoModeError({ reason: "disabled" }))),
+      );
+      return Stream.merge(Stream.concat(firstLine, Stream.merge(laterLines, fleets)), turnedOff);
+    }),
+  );
+
+  const remember = (clientActionId: string, result: CeoActResult) => {
+    results.set(clientActionId, result);
+    if (results.size > REMEMBERED_ACTIONS) {
+      const oldest = results.keys().next().value;
+      if (oldest !== undefined) results.delete(oldest);
+    }
+    return result;
+  };
+
+  const recordOutcome = (input: {
+    readonly actionId: string;
+    readonly card: CeoCard;
+    readonly brief: CeoBrief | null;
+    readonly offered: CommitPlan["offered"] | null;
+    readonly outcome: NextStepOffers.NextStepOutcome;
+    readonly nowMs: number;
+  }) =>
+    offerLog.recordCardOutcome({
+      actionId: input.actionId,
+      threadId: input.card.threadId,
+      projectId: input.card.projectId,
+      threadTitle: input.card.title,
+      offeredAt: input.brief?.writtenAt ?? input.card.since,
+      offered:
+        input.offered ??
+        (input.brief?.options ?? []).map((option) => ({
+          label: option.label,
+          message: option.messageToThread ?? "",
+          detail: option.after,
+        })),
+      modelSelection: input.brief?.writer.modelSelection ?? null,
+      durationMs: input.brief?.writer.durationMs ?? 0,
+      outcome: input.outcome,
+      at: iso(input.nowMs),
+    });
+
+  const snoozeDefault = DateTime.nowInCurrentZone.pipe(
+    DateTime.withCurrentZoneLocal,
+    Effect.map((now) => snoozeUntilTomorrow(SNOOZE_TOMORROW, now)),
+  );
+
+  /** A request's state, for a step that answers it or snoozes the thread while it waits. */
+  const questionView = (threadId: ThreadId, requestId: RuntimeRequestId) =>
+    threads
+      .request(threadId, requestId)
+      .pipe(
+        Effect.map((view) =>
+          view.questions === null
+            ? undefined
+            : { pending: view.pending, questions: view.questions },
+        ),
+      );
+
+  const stepView = Effect.fn("CeoMode.stepView")(function* (threadId: ThreadId, step: CeoStep) {
+    if (step.kind === "snoozeAfterSend") return {} satisfies QuickReplyThreadView;
+    if (step.kind === "snoozeWaiting") {
+      return {
+        runs: yield* threads.runs(threadId),
+        question: yield* questionView(threadId, step.requestId),
+      } satisfies QuickReplyThreadView;
+    }
+    const action = step.action;
+    if (action.kind === "choice" || action.kind === "answer") {
+      return {
+        question: yield* questionView(threadId, action.requestId),
+      } satisfies QuickReplyThreadView;
+    }
+    return { runs: yield* threads.runs(threadId) } satisfies QuickReplyThreadView;
+  });
+
+  /**
+   * Sends the action's commands in order, stopping at the first the thread has moved past. A
+   * failure after a command went out ends the action as sent, with the failure kept.
+   */
+  const sendSteps = Effect.fn("CeoMode.sendSteps")(function* (action: PendingAction) {
+    const of = action.plan.steps.length;
+    let sent = 0;
+    let detail: string | null = null;
+    for (const [index, step] of action.plan.steps.entries()) {
+      let snoozeUntil = "";
+      if (step.kind !== "quickReply" || step.action.kind === "snooze") {
+        const own = step.snoozeUntil ?? null;
+        if (own !== null && !isAhead(own, yield* Clock.currentTimeMillis)) {
+          // Due already: after a message, the thread comes back when the run it started ends.
+          if (step.kind === "snoozeAfterSend") {
+            detail = "its snooze time had passed, so it was not snoozed";
+            continue;
+          }
+          detail = "its snooze time had passed, so it sleeps until 8 AM tomorrow";
+          snoozeUntil = yield* snoozeDefault;
+        } else {
+          snoozeUntil = own ?? (yield* snoozeDefault);
+        }
+      }
+      const delivered = yield* Effect.gen(function* () {
+        const command = ceoStepCommand(step, {
+          threadId: action.card.threadId,
+          key: `${action.actionId}:${index}`,
+          view: yield* stepView(action.card.threadId, step),
+          snoozeUntil,
+        });
+        return command === null ? ("stale" as const) : yield* threads.send(command, action.source);
+      }).pipe(Effect.exit);
+      const unfinished =
+        step.kind === "snoozeAfterSend" ? "sent, but not snoozed" : "sent, but not finished";
+      if (Exit.isFailure(delivered)) {
+        if (sent === 0) return yield* Effect.failCause(delivered.cause);
+        return { sent, of, detail: unfinished, failure: delivered.cause };
+      }
+      if (delivered.value === "stale") {
+        if (sent > 0) detail = unfinished;
+        break;
+      }
+      sent += 1;
+    }
+    return { sent, of, detail, failure: null };
+  });
+
+  const commit = Effect.fn("CeoMode.commit")(function* (actionId: string) {
+    // Under the lock, so an undo either cancels the commit first or sees that it started.
+    const started = yield* lock.withPermits(1)(
+      Effect.sync(() => {
+        const found = pending.get(actionId);
+        if (found === undefined) return undefined;
+        found.committing = true;
+        const shell = shells.get(found.card.threadId);
+        return { action: found, before: shell === undefined ? null : sentKey(shell) };
+      }),
+    );
+    if (started === undefined) return;
+    const { action, before } = started;
+    const result = yield* sendSteps(action).pipe(Effect.exit);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const day = yield* today;
+    yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        pending.delete(actionId);
+        const { card, plan } = action;
+        const shell = shells.get(card.threadId);
+        // An action that sends nothing has only the card to go by, so the card must still be current.
+        const movedOn =
+          plan.steps.length === 0 && (shell === undefined || ceoBriefKey(shell) !== card.briefKey);
+        if (Exit.isFailure(result)) {
+          yield* Effect.logWarning("CEO mode action failed", { actionId, cause: result.cause });
+          note(nowMs, card, "failed", `${card.title}: ${plan.summary} failed.`);
+        } else if (movedOn || (result.value.sent === 0 && result.value.of > 0)) {
+          note(
+            nowMs,
+            card,
+            "stale",
+            `${card.title}: nothing was done because the thread moved on.`,
+          );
+        } else {
+          const { sent, detail, failure } = result.value;
+          if (failure !== null) {
+            yield* Effect.logWarning("CEO mode action was sent, but a later step failed", {
+              actionId,
+              cause: failure,
+            });
+          }
+          actedAt.set(card.threadId, nowMs);
+          if (sent > 0 && before !== null) {
+            awaitingChange.set(card.threadId, { before, sentAtMs: nowMs });
+          }
+          if (plan.backOfLine) {
+            skipped.delete(card.threadId);
+            skipped.set(card.threadId, card.briefKey);
+          }
+          if (plan.confirmsSettle && card.reason === "settled_too_early") {
+            confirmedSettles.set(card.threadId, card.briefKey);
+            yield* store.confirmSettled(card.threadId, card.briefKey, iso(nowMs));
+          }
+          streak = extendStreak(streak, nowMs);
+          yield* store.addToDay(day, { cardsAnswered: 1, bestStreak: streak.count }, iso(nowMs));
+          // The answer counts on the fleet now, not on the next tick.
+          days = yield* store.days(day);
+          yield* publishFleet(nowMs);
+          yield* recordOutcome({
+            actionId,
+            card,
+            brief: action.brief,
+            offered: plan.offered,
+            outcome: plan.outcome,
+            nowMs,
+          });
+          note(nowMs, card, "sent", detail === null ? plan.summary : `${plan.summary} (${detail})`);
+        }
+        yield* rebuildUnlocked();
+      }),
+    );
+  });
+
+  /** What an action on a card does, decided under the line lock against the line as it is. */
+  const decide = Effect.fn("CeoMode.decide")(function* (input: CeoActInput) {
+    const card = currentCards.find((candidate) => candidate.threadId === input.threadId);
+    if (card === undefined || card.briefKey !== input.briefKey) {
+      return {
+        outcome: "stale",
+        reason: "The thread changed since this card was shown.",
+      } satisfies CeoActResult;
+    }
+    const brief = card.brief.status === "ready" ? card.brief.brief : null;
+    const plan = planCeoAction(input.action, {
+      threadId: card.threadId,
+      runId: card.runId,
+      question: card.question,
+      questionUnread: card.questionUnread,
+      options: brief?.options ?? [],
+      settled: card.reason === "settled_too_early",
+    });
+    const nowMs = yield* Clock.currentTimeMillis;
+    const actionId = `ceo-${input.clientActionId}`;
+    if (plan.kind === "refused") {
+      return { outcome: "stale", reason: plan.reason } satisfies CeoActResult;
+    }
+    if (plan.kind === "skip" || plan.kind === "open") {
+      if (plan.kind === "skip") {
+        skipped.delete(card.threadId);
+        skipped.set(card.threadId, card.briefKey);
+      }
+      yield* recordOutcome({
+        actionId,
+        card,
+        brief,
+        offered: null,
+        outcome: { kind: plan.kind === "skip" ? "skipped" : "opened" },
+        nowMs,
+      });
+      yield* rebuildUnlocked();
+      return { outcome: "done" } satisfies CeoActResult;
+    }
+    const action: PendingAction = {
+      actionId,
+      card,
+      brief,
+      plan,
+      commitsAtMs: nowMs + COMMIT_WINDOW_MS,
+      source: input.source ?? "web",
+      committing: false,
+    };
+    pending.set(actionId, action);
+    yield* FiberMap.run(
+      commits,
+      actionId,
+      Effect.sleep(COMMIT_WINDOW).pipe(Effect.andThen(commit(actionId))),
+    );
+    yield* rebuildUnlocked();
+    return {
+      outcome: "pending",
+      actionId,
+      commitsAt: iso(action.commitsAtMs),
+      summary: plan.summary,
+    } satisfies CeoActResult;
+  });
+
+  const act: CeoMode["Service"]["act"] = Effect.fn("CeoMode.act")(function* (input) {
+    if (!(yield* ensureEnabled)) return yield* new CeoModeError({ reason: "disabled" });
+    yield* Effect.annotateCurrentSpan({
+      "ceo_mode.action": input.action.kind,
+      "ceo_mode.via": input.via,
+    });
+    // Under the lock, a retry waits for the first try and gets its answer instead of acting again.
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const known = results.get(input.clientActionId);
+        if (known !== undefined) return known;
+        if (!enabled) return yield* new CeoModeError({ reason: "disabled" });
+        return remember(input.clientActionId, yield* decide(input));
+      }),
+    );
+  });
+
+  const undo: CeoMode["Service"]["undo"] = Effect.fn("CeoMode.undo")(function* (input) {
+    if (!(yield* ensureEnabled)) return yield* new CeoModeError({ reason: "disabled" });
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const action = pending.get(input.actionId);
+        if (action === undefined || action.committing) {
+          return { outcome: "too_late" } satisfies CeoUndoResult;
+        }
+        yield* FiberMap.remove(commits, input.actionId);
+        pending.delete(input.actionId);
+        const nowMs = yield* Clock.currentTimeMillis;
+        note(nowMs, action.card, "undone", `Undone: ${action.plan.summary}`);
+        yield* rebuildUnlocked();
+        return { outcome: "undone" } satisfies CeoUndoResult;
+      }),
+    );
+  });
+
+  return CeoMode.of({ subscribe, act, undo });
+});
+
+export const layer = Layer.effect(CeoMode, make);

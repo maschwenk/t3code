@@ -297,6 +297,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       protect("suggestNextPrompt", nativeGeneration.suggestNextPrompt(value)),
     summarizeNextStepProfile: (value) =>
       protect("summarizeNextStepProfile", nativeGeneration.summarizeNextStepProfile(value)),
+    ceoVoiceTurn: (value) => protect("ceoVoiceTurn", nativeGeneration.ceoVoiceTurn(value)),
     generateTranscriptionPostProcessing: (value) =>
       protect(
         "generateTranscriptionPostProcessing",

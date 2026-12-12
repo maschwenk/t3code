@@ -31,6 +31,12 @@ export function getDocumentActivity(): DocumentActivity {
   return snapshot;
 }
 
+/** Whether the user is looking at this window right now. */
+export function isDocumentViewed(): boolean {
+  const activity = getDocumentActivity();
+  return activity.visible && activity.focused;
+}
+
 /** One visibilitychange/focus/blur listener set shared by every subscriber. */
 export function subscribeDocumentActivity(listener: () => void): () => void {
   if (typeof document === "undefined") return () => {};

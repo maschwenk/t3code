@@ -1,5 +1,6 @@
 import {
   AntigravitySettings,
+  CeoVoiceSettings,
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
@@ -43,6 +44,7 @@ const providerSecretFields = new Map([
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
+const ceoVoiceSecretFields = secretSettingsFields(CeoVoiceSettings);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -248,6 +250,12 @@ function mapSecretFieldGroups(
       voiceSecretFields,
       (provider) => `voice-cloud-${provider}`,
     ) as ServerSettings["cloudSpeechCredentials"],
+    ceoVoice: mapFields(
+      settings.ceoVoice,
+      ceoVoiceSecretFields,
+      (field, serverHost) =>
+        `ceo-voice-${encode(field)}` + (serverHost === null ? "" : `-${encode(serverHost)}`),
+    ) as ServerSettings["ceoVoice"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
@@ -366,5 +374,6 @@ export function withoutRedirectedSecrets(
     simlockDeviceHosts: next.simlockDeviceHosts.map((host) =>
       rebound(host, simlockHosts.get(host.id), "agentToken", "gatewayUrl"),
     ),
+    ceoVoice: rebound(next.ceoVoice, current.ceoVoice, "apiKey", "endpointUrl"),
   };
 }

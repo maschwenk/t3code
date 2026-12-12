@@ -243,6 +243,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-step-in: step-in 180ms ease-out;
   --animate-step-ping: step-ping 520ms ease-out;
   --animate-check-draw: check-draw 200ms ease-out;
+  /* CEO mode's fleet strip: each dot glows briefly in turn, then holds dark. Ramps step on a
+     100ms grid that every dot's delay shares, so a wave across the strip updates the compositor
+     at most ten times a second, and not at all between waves. */
+  --animate-ceo-fleet-wave: ceo-fleet-wave 4s infinite;
+  --animate-ceo-combo-bump: ceo-combo-bump 280ms ease-out;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -254,6 +259,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-update: var(--update);
   --color-success-foreground: var(--success-foreground);
   --color-success: var(--success);
+  --color-ceo-fleet: var(--ceo-fleet);
+  --color-ceo-fleet-foreground: var(--ceo-fleet-foreground);
+  --color-ceo-fire: var(--ceo-fire);
+  --color-ceo-fire-foreground: var(--ceo-fire-foreground);
+  --shadow-ceo-glow: 0 0 14px -3px var(--color-success);
   --color-diff-addition: var(--diff-addition);
   --color-diff-deletion: var(--diff-deletion);
   --color-diff-addition-foreground: var(--diff-addition-foreground);
@@ -391,6 +401,25 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     100% {
       opacity: 0;
       scale: 2;
+    }
+  }
+  @keyframes ceo-fleet-wave {
+    0% {
+      opacity: 0;
+      animation-timing-function: steps(3);
+    }
+    7.5% {
+      opacity: 1;
+      animation-timing-function: steps(4);
+    }
+    17.5%,
+    100% {
+      opacity: 0;
+    }
+  }
+  @keyframes ceo-combo-bump {
+    from {
+      scale: 1.35;
     }
   }
 }
@@ -1204,6 +1233,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --warning: var(--color-amber-500);
   --warning-foreground: var(--color-amber-700);
   --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
+  /* CEO mode: working threads in the sidebar's working color, and combos running hot. */
+  --ceo-fleet: var(--color-sky-500);
+  --ceo-fleet-foreground: var(--color-sky-700);
+  --ceo-fire: var(--color-orange-500);
+  --ceo-fire-foreground: var(--color-orange-700);
   --update: var(--primary);
   --update-foreground: var(--primary);
   /* Keep every sidebar primitive on the same light surface hierarchy, including
@@ -1256,6 +1290,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --success-foreground: var(--color-emerald-400);
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
+    --ceo-fleet: var(--color-sky-300);
+    --ceo-fleet-foreground: var(--color-sky-300);
+    --ceo-fire: var(--color-orange-400);
+    --ceo-fire-foreground: var(--color-orange-300);
     --update-foreground: var(--color-blue-400);
     --sidebar: var(--card);
     --sidebar-control-surface: var(--muted);

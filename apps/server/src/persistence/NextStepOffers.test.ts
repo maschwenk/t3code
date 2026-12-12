@@ -99,4 +99,48 @@ describe("NextStepOfferLog", () => {
         ]);
       }).pipe(Effect.provide(layer)),
   );
+
+  it.effect(
+    "logs each CEO mode card action once, already answered, so the thread's pill offer stays open",
+    () =>
+      Effect.gen(function* () {
+        const log = yield* NextStepOffers.NextStepOfferLog;
+        const pills = offer("run:pills", HOME, "2026-11-30T09:00:00.000Z", ["Rebase"]);
+        yield* log.record(pills);
+        const card = {
+          actionId: "ceo-tap-1",
+          threadId: pills.threadId,
+          projectId: HOME,
+          threadTitle: "Card thread",
+          offeredAt: "2026-11-30T09:30:00.000Z",
+          offered: [pill("Merge it"), pill("Not now")],
+          modelSelection: null,
+          durationMs: 900,
+          outcome: { kind: "skipped" as const },
+          at: "2026-11-30T09:31:00.000Z",
+        };
+        yield* log.recordCardOutcome(card);
+        // A retried action keeps its first outcome.
+        yield* log.recordCardOutcome({ ...card, outcome: { kind: "opened" } });
+
+        assert.strictEqual(
+          Option.map(yield* log.openOffer(pills.threadId), (open) => open.runId).pipe(
+            Option.getOrNull,
+          ),
+          pills.runId,
+        );
+        const examples = yield* log.examples({
+          projectId: HOME,
+          before: DateTime.makeUnsafe("2026-11-30T10:00:00.000Z"),
+          limit: 10,
+        });
+        assert.deepEqual(examples, [
+          {
+            title: "Card thread",
+            offered: ["Merge it", "Not now"],
+            action: "skipped it for later",
+          },
+        ]);
+      }).pipe(Effect.provide(layer)),
+  );
 });

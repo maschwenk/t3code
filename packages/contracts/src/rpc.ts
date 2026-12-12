@@ -482,6 +482,21 @@ import {
   CommandWatchesSnapshot,
   CommandWatchesSubscribeInput,
 } from "./commandWatch.ts";
+import {
+  CeoActInput,
+  CeoActResult,
+  CeoModeError,
+  CeoStreamItem,
+  CeoSubscribeInput,
+  CeoUndoInput,
+  CeoUndoResult,
+} from "./ceoMode.ts";
+import {
+  CeoVoiceConnectInput,
+  CeoVoiceError,
+  CeoVoiceSendInput,
+  CeoVoiceServerEvent,
+} from "./ceoVoice.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -684,6 +699,11 @@ export const WS_METHODS = {
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   commandWatchesSubscribe: "commandWatches.subscribe",
+  ceoSubscribe: "ceo.subscribe",
+  ceoAct: "ceo.act",
+  ceoUndo: "ceo.undo",
+  ceoVoiceConnect: "ceo.voice.connect",
+  ceoVoiceSend: "ceo.voice.send",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2535,6 +2555,40 @@ const WsCommandWatchesSubscribeRpc = Rpc.make(WS_METHODS.commandWatchesSubscribe
   stream: true,
 });
 
+/** The CEO mode line and fleet. Briefs are written ahead only while someone subscribes. */
+const WsCeoSubscribeRpc = Rpc.make(WS_METHODS.ceoSubscribe, {
+  payload: CeoSubscribeInput,
+  success: CeoStreamItem,
+  error: Schema.Union([CeoModeError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsCeoActRpc = Rpc.make(WS_METHODS.ceoAct, {
+  payload: CeoActInput,
+  success: CeoActResult,
+  error: Schema.Union([CeoModeError, EnvironmentAuthorizationError]),
+});
+
+const WsCeoUndoRpc = Rpc.make(WS_METHODS.ceoUndo, {
+  payload: CeoUndoInput,
+  success: CeoUndoResult,
+  error: Schema.Union([CeoModeError, EnvironmentAuthorizationError]),
+});
+
+/** One voice session for this client, for as long as the stream is open. See `ceoVoice.ts`. */
+const WsCeoVoiceConnectRpc = Rpc.make(WS_METHODS.ceoVoiceConnect, {
+  payload: CeoVoiceConnectInput,
+  success: CeoVoiceServerEvent,
+  error: Schema.Union([CeoModeError, CeoVoiceError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+/** The client's mic audio, taps and typed text for an open voice session, in `seq` order. */
+const WsCeoVoiceSendRpc = Rpc.make(WS_METHODS.ceoVoiceSend, {
+  payload: CeoVoiceSendInput,
+  error: Schema.Union([CeoVoiceError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksUpsertRpc = Rpc.make(WS_METHODS.scheduledTasksUpsert, {
   payload: ScheduledTaskUpsertInput,
   success: ScheduledTaskMutationResult,
@@ -2721,6 +2775,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsCommandWatchesSubscribeRpc,
+  WsCeoSubscribeRpc,
+  WsCeoActRpc,
+  WsCeoUndoRpc,
+  WsCeoVoiceConnectRpc,
+  WsCeoVoiceSendRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

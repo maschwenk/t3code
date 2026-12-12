@@ -1,0 +1,67 @@
+import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
+import type { CeoCard, CeoLine, ThreadId } from "@t3tools/contracts";
+
+import { type CeoSessionTally, ceoVoiceTallyKey, EMPTY_CEO_SESSION_TALLY } from "./ceoCard.logic";
+
+/** The line can drop a card before the voice's action on it arrives, so recent cards are kept. */
+const CARDS_KEPT = 64;
+
+export interface CeoSessionTallyStore {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => CeoSessionTally;
+  /** An answer in its undo window; each action id counts once. */
+  readonly count: (actionId: string, key: keyof CeoSessionTally) => void;
+  /** An undo went through, so the action no longer counts. */
+  readonly undone: (actionId: string) => void;
+  /** Each line as it arrives, so the voice's actions are read against the card they acted on. */
+  readonly seeLine: (line: CeoLine | null) => void;
+  readonly countVoice: (action: CeoVoiceAction) => void;
+}
+
+/** Cards answered while CEO mode is open, on the page or by voice, for the empty line. */
+export function createCeoSessionTally(): CeoSessionTallyStore {
+  let counts = EMPTY_CEO_SESSION_TALLY;
+  const byAction = new Map<string, keyof CeoSessionTally>();
+  const cards = new Map<ThreadId, CeoCard>();
+  const listeners = new Set<() => void>();
+  const publish = (next: CeoSessionTally) => {
+    counts = next;
+    for (const listener of listeners) listener();
+  };
+  const count = (actionId: string, key: keyof CeoSessionTally) => {
+    if (byAction.has(actionId)) return;
+    byAction.set(actionId, key);
+    publish({ ...counts, [key]: counts[key] + 1 });
+  };
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => counts,
+    count,
+    undone: (actionId) => {
+      const key = byAction.get(actionId);
+      if (key === undefined) return;
+      byAction.delete(actionId);
+      publish({ ...counts, [key]: Math.max(0, counts[key] - 1) });
+    },
+    seeLine: (line) => {
+      for (const card of line?.cards ?? []) {
+        cards.delete(card.threadId);
+        cards.set(card.threadId, card);
+      }
+      for (const threadId of cards.keys()) {
+        if (cards.size <= CARDS_KEPT) break;
+        cards.delete(threadId);
+      }
+    },
+    countVoice: (action) => {
+      if (action.actionId === null) return;
+      const key = ceoVoiceTallyKey(action, cards.get(action.threadId) ?? null);
+      if (key !== null) count(action.actionId, key);
+    },
+  };
+}

@@ -73,6 +73,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
+  readonly ceoModeOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
@@ -92,6 +93,7 @@ export interface SettingsSearchAvailability {
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
+  readonly hasCeoModeEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
@@ -630,6 +632,90 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("watch_command pull request PR babysit monitor 30 minutes misconfigured review sonnet"),
     ],
+  },
+  {
+    id: "ceo-mode",
+    title: msg("CEO mode"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [
+      msg(
+        "beta stalled threads one card at a time brief decide settle snooze skip waiting finished fleet",
+      ),
+    ],
+  },
+  {
+    id: "ceo-brief-model",
+    title: msg("CEO mode brief model"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    // Shown only while CEO mode is on, so search lands on the switch that turns it on.
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("card brief writer model opus summary")],
+  },
+  {
+    id: "ceo-read-ahead",
+    title: msg("CEO mode read-ahead"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("cards ahead briefs written in advance background depth prefetch")],
+  },
+  {
+    id: "ceo-brief-notes",
+    title: msg("CEO mode brief notes"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("brief writer notes file instructions context prompt")],
+  },
+  {
+    id: "ceo-voice-endpoint",
+    title: msg("Realtime voice endpoint"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("CEO mode voice talk speak realtime base url")],
+  },
+  {
+    id: "ceo-voice-api-key",
+    title: msg("Realtime voice API key"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("CEO mode voice talk speak realtime secret token credential")],
+  },
+  {
+    id: "ceo-voice-name",
+    title: msg("Realtime voice"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("CEO mode voice speaker sound name cedar")],
+  },
+  {
+    id: "ceo-voice-daily-cap",
+    title: msg("Voice daily cap"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("CEO mode voice cost limit dollars budget spend per day")],
   },
   {
     id: "simlock-hosts",
@@ -1846,6 +1932,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
+      (!item.ceoModeOnly || availability.hasCeoModeEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),
   );

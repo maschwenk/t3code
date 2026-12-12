@@ -76,6 +76,8 @@ export * from "./scheduledTask.ts";
 export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./commandWatch.ts";
+export * from "./ceoMode.ts";
+export * from "./ceoVoice.ts";
 export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";
 export * from "./rpc.ts";

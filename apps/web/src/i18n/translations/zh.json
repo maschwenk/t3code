@@ -1,4 +1,11 @@
 {
+  "6bd765154b2ec517": ["New record: ", ["count"], " threads working at once"],
+  "ad52ab194b9a3dd3": ["New record: ", ["hours"], " working hours in a day"],
+  "d487dd1bd46c111f": ["New best combo: ", ["count"], " answers in a row"],
+  "0f31682a17c49180": ["已使用 ", ["used"], "%"],
+  "de441bdbd02652f1": ["On pace for ", ["projected"], "%, runs out before the reset"],
+  "450eb8b556757a1d": ["On pace for ", ["projected"], "%, ", ["unused"], "% left unused"],
+  "569024f077ac0034": ["On pace for ", ["projected"], "%"],
   "58340a699c9ec941": "侧聊",
   "ee478f4526b4ca8f": "会话",
   "e059497cb4d3306a": [["machine"], " 上的会话"],
@@ -8397,6 +8404,157 @@
   "984c25ffcae69300": "添加后端",
   "08570ee0982df89d": "正在配对…",
   "3bbae7c96b6cbfc3": "打开应用",
+  "31a2fd03ea34ffed": ["Too late to undo: ", ["summary"]],
+  "5d1809c5ca117a35": "Leave settled",
+  "3ab9b1e0de1bc985": "Settle",
+  "1717208a2a27a3ca": "Snooze to 8 AM",
+  "73e57d4ff318c633": "Skip",
+  "9748d5db7dbcc99c": "Reply",
+  "5a05ba662c84ec16": "Current card",
+  "e22d59ae7c4c035b": ["Every answer, outside this thread: ", ["effect"]],
+  "c9f6fab93f8e9c38": "Answers",
+  "4d4bd3bc09094be8": ["Message for ", ["label"]],
+  "81a8067b4922e7f8": "Card actions",
+  "3c5bd60cebed6cdb": ["Reply to ", ["title"]],
+  "290a918d8580600d": "Type the answer to its question",
+  "7aa90723137be652": "Type a message for the thread",
+  "df86d0973b334280": "Needs your approval",
+  "26ea1bc60a71e117": "Waiting on you",
+  "f10dbc76fdde629f": "Finished",
+  "fad8eaf1d6cdd800": "Idle",
+  "2d11c63f9cf063f6": "Settled too early?",
+  "2a1adc374948a52f": "Nothing needs you",
+  "5a5df7abd63f7b55": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 working",
+        "other": ["All ", ["count"], " working"]
+      }
+    ]
+  ],
+  "d4761b92972a173d": "No threads are working. A chime plays when one needs you.",
+  "478c59b5f914cf19": "A chime plays when one needs you.",
+  "fffffb43e4bafe59": [
+    "This session: ",
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 card",
+        "other": [["count"], " cards"]
+      }
+    ],
+    ", ",
+    ["sent"],
+    " sent, ",
+    ["settled"],
+    " settled, ",
+    ["snoozed"],
+    " snoozed"
+  ],
+  "d284233b9dd26708": "语音模式：没有任何更改",
+  "167792fb9ddcd680": "语音模式执行了此操作",
+  "608c411bd4deccc2": ["Undo: ", ["summary"]],
+  "cec1859d46cb47dd": "Actions you can still undo",
+  "77dae62885d7e0db": "Loading the line…",
+  "b6626bd79c0b1dda": "skipped once",
+  "42bb0b6edbdaca04": "Approve or decline it in the thread.",
+  "fe1b835373279a05": "Answer it in the thread.",
+  "74e6e02f784faf53": "It can be settled once its question has an answer.",
+  "ed67535e47a195ec": [
+    "Outside this thread: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8a29faafd61683ed": "Send",
+  "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
+  "5e3f9ee19609aeaf": [
+    "Up next: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1abb8d0133c082c1": "This card is next to be written.",
+  "6306dc0a6252a65d": [
+    "Writing this card, started ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a37effd042fe068a": [
+    "Could not write this card: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "905e209aa6a9fab0": "Needs nothing from you.",
+  "343dc88bd431f42e": [
+    "Needs: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
+  "9b20b0b34432a10a": "Loose ends",
+  "682862bcd066aaa5": "No owner",
+  "fb87e88574564615": [
+    "Covered by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9f92be237b05e194": "Costs money",
+  "a0d21e8610f40e42": "Undo",
+  "52bdb093e5c65ba2": "CEO mode breadcrumb",
+  "d3edc56f71df546b": "The card action did not reach the machine.",
+  "c973afd5fbb78529": [["toGo"], " to go"],
+  "aa164dcadddaa3f7": [["working"], " working"],
+  "64d54798c74b2b04": ["Lost touch with CEO mode, so this is the last line it sent: ", ["error"]],
+  "559d9ab427e7e56d": "Card",
+  "65b85cbbcd9394f9": "The undo did not reach the machine.",
+  "1c96eb582a1d7534": "Text",
+  "e8390228d598643b": "朗读",
+  "6d0e30f2ed8ef3cc": "Voice",
+  "416842b3691f2186": "How CEO mode talks to you",
+  "0d47b93f15ba00f4": [["mode"], " 需要在这台机器上安装更新的版本"],
+  "33059c5f551d678f": "CEO mode",
+  "a9a2220a7676e90e": "No environment connected",
+  "159106deb5fe0897": "CEO mode shows up once this app is connected to the machine running your threads.",
+  "18a9957c94d6f880": "CEO mode is off",
+  "4f17ff31b510742a": [
+    "Turn it on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "caeebd097e78db7c": "CEO mode was turned off",
+  "34c10a33cf85a12a": [
+    "Turn it back on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "843db77785cda4c1": "CEO mode",
+  "b6de299df2defd7e": ["CEO mode, ", ["count"], " to go"],
+  "4963c6955bddfb92": "正在加载会话…",
   "4ece402ab42212cd": [["seconds"], " 秒"],
   "8e4c1631604e90ae": [["minutes"], " 分 ", ["seconds"], " 秒"],
   "bd43ef78050fc7b2": [["hours"], " 小时 ", ["minutes"], " 分钟"],
@@ -9740,7 +9898,6 @@
   "4dd4656ecbf1e048": "设置",
   "f70dcd91536eb023": "上下文窗口",
   "000eb0d8ff801e9b": "上下文",
-  "0f31682a17c49180": ["已使用 ", ["used"], "%"],
   "dd447f5d45485234": ["已使用 ", ["usedTokens"], " token"],
   "a082cfba804653ff": ["上下文：已使用 ", ["used"], "%"],
   "c881c77ced4aa81e": ["上下文：已使用 ", ["usedTokens"], " token"],
@@ -11314,7 +11471,6 @@
   "8fb4451717425201": "视频预览",
   "2d65ecab1d4b2e9e": "音频预览",
   "6b15826a94660c9d": "暂停朗读",
-  "e8390228d598643b": "朗读",
   "db2ceba8607de735": "无法播放朗读音频。",
   "23bbde5000dbfcac": ["章节 ", ["number"]],
   "2eadad21918d4f2e": "上一章",
@@ -14889,6 +15045,28 @@
     "中移除快捷键以释放按键。"
   ],
   "4bf700ad94c0c486": "我已添加快捷键",
+  "9a371bc5b204c437": "Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CEO mode closed.",
+  "8a656a5dc0891e97": "Brief model not saved",
+  "446952bf3a278872": "The model and effort that read a stalled thread and write its card. Higher effort writes better briefs but takes longer. Each brief is kept until its thread changes.",
+  "5ba95f54dcb81e12": "CEO mode brief model",
+  "cf87d220338b6071": "How many cards at the front of the line keep a written brief, so they are ready when you open CEO mode.",
+  "15a094a35f7c07a5": "Reset read-ahead to default",
+  "a906916f173a4353": "Cards read ahead",
+  "bb45f1f3e73b1a88": "各不相同",
+  "f25c654c14b8b060": "A text file on this machine that every brief writer reads before the thread, for context only you have, such as where repositories moved. Leave it empty for none.",
+  "4cbe1fb75ad9e9ac": "Brief writer notes file",
+  "42c1cdacdb71bdef": "Base URL of the realtime voice endpoint CEO mode talks through. Leave it empty to keep voice off.",
+  "e2cc610dca6e1131": "Realtime voice endpoint",
+  "df624927ea83832e": "Sent only to the realtime voice endpoint above. Changing the endpoint clears a saved key.",
+  "f8c58a713f2a7ec0": "Realtime voice API key",
+  "a7b258105ece7bbd": "The voice CEO mode speaks in, as the realtime voice endpoint names it.",
+  "49bbb76af65fb986": "Reset voice to default",
+  "c7443fc5aa915f04": "Realtime voice",
+  "06d01abf1bdd86e4": "Daily dollar limit for voice. Once it is reached, CEO mode answers in text for the rest of the day.",
+  "ea6257851c0ab2ce": "Reset voice daily cap to default",
+  "21796ca19c13ca77": "Voice daily cap in dollars",
+  "c893707203cb6aee": "请先连接一个环境。",
+  "5fe5a45199fa9c07": "没有可用的文本生成提供方。",
   "cfbbe439fd61d6dd": "要连接的 ChatGPT 账户",
   "b0f535667fb1e651": "重新连接 ChatGPT",
   "0060cf3253f851c6": "请在 OpenAI 页面使用此处选择的账户登录。",
@@ -16078,6 +16256,12 @@
   "81af34b9e2bb4ed7": "会话：置顶",
   "8298dd9ebe225f36": "会话：重新生成标题",
   "e1fd2948276c18e3": "会话：撤销",
+  "98ba8cad7152a47a": "CEO mode: Settle",
+  "57f555bfc7f5d4e4": "CEO mode: Snooze to 8 AM",
+  "f4204ff99630190a": "CEO mode: Skip",
+  "17438e516674d507": "CEO mode: Open thread",
+  "98374e5d4e418552": "CEO mode: Reply",
+  "f28ff2b3329c3ebc": "CEO mode: Microphone",
   "a3bcedcc70a86ee9": "用量：费用",
   "b8816b28178657f0": "用量：token",
   "933f40af3b5876b3": "用量：限制",
@@ -16090,6 +16274,7 @@
   "12d674360d35e41c": "预览：在页面上查找",
   "1ff0e38c0910f5b9": ["会话：跳转：", ["n"]],
   "e4578896f73e2944": ["模型选择器：跳转：", ["n"]],
+  "e51ec5ca695bf7c9": ["CEO mode: Answer ", ["n"]],
   "c173c8bbc749f2b9": ["运行脚本：", ["name"]],
   "1e7d2b8d44b85e9a": "搜索快捷键",
   "780aba71ed14255d": ["未知条件：", ["condition"]],
@@ -16158,7 +16343,6 @@
   "1740c3938dd7faa9": "每个工作流在历史中保留的已跳过运行数量。较早的已跳过运行会被删除；执行过操作的运行始终保留。",
   "a8db80235fa5f820": "将保留的已跳过运行数重置为默认值",
   "b02798098387a77e": "保留的已跳过运行",
-  "bb45f1f3e73b1a88": "各不相同",
   "9e9ff3e02e60e6df": "After a turn ends, a small model offers your likely next messages as buttons above the composer. Click sends one, Option-click edits it first, ⌥1–⌥4 pick one.",
   "d6554c7c53fd916f": "Next-step pills",
   "9621bfd5a48a5ed8": "Pill model not saved",
@@ -16192,8 +16376,6 @@
     },
     "中关联它们。关闭时，不会通过关联启动新任务；正在运行的任务会继续完成。"
   ],
-  "c893707203cb6aee": "请先连接一个环境。",
-  "5fe5a45199fa9c07": "没有可用的文本生成提供方。",
   "ce6a3933a976ac7e": [
     "让设备面板从你自己的",
     " ",
@@ -19596,6 +19778,17 @@
   "803e4265c24a19bd": "Next-step pill model",
   "44df85914df13673": "beta next prompt suggestion buttons small model haiku",
   "01af588a95c917a4": "watch_command pull request PR babysit monitor 30 minutes misconfigured review sonnet",
+  "980834a3bb7c181c": "beta stalled threads one card at a time brief decide settle snooze skip waiting finished fleet",
+  "de162c5ff5cdf18c": "card brief writer model opus summary",
+  "ddbcc2ad465f4097": "CEO mode read-ahead",
+  "220a7810eb6b972e": "cards ahead briefs written in advance background depth prefetch",
+  "cb8e6e19ed7e82bd": "CEO mode brief notes",
+  "c893a36a66187fbe": "brief writer notes file instructions context prompt",
+  "973934131f6276a5": "CEO mode voice talk speak realtime base url",
+  "6b19d0401c5533e2": "CEO mode voice talk speak realtime secret token credential",
+  "17a53caae154d0a6": "CEO mode voice speaker sound name cedar",
+  "597d2a17c8a44fc4": "Voice daily cap",
+  "72416c8d87d4fea9": "CEO mode voice cost limit dollars budget spend per day",
   "6c09c8eca7fa5da8": "Simlock 设备主机（早期测试）",
   "f64cfb78d6194173": "测试版 alpha simlock callstack 模拟器 ios android 池 租用 网关",
   "55f8bc47e7740d46": "beta fast worktree checkout clone apfs copy-on-write cache macos speed disk space storage",
@@ -20922,7 +21115,6 @@
   "9dfd96ff959515b2": "智能体",
   "994e0d1af89fc587": [["step"], " · 记录"],
   "16f1a3f1b6ae2035": "此会话已不存在。",
-  "4963c6955bddfb92": "正在加载会话…",
   "11dd359b78813cb2": "工作流面包屑导航",
   "6dee991a67aeabcf": "环境",
   "aef880ea5764d8c4": "请先选择一次运行",
@@ -20950,6 +21142,106 @@
   "819c3ca502415a0b": "本地环境已停用。",
   "79183ccad52902e4": "终端输入",
   "44d5235a44eca3e1": "终端回滚缓冲",
+  "140590becbf5d6da": [["name"], " ", ["window"], ": ", ["pace"]],
+  "69e63a80f2a66318": [
+    "Input and output tokens per minute across every thread, over the last ",
+    ["minutes"],
+    " minutes"
+  ],
+  "4370433d29ed2ace": [
+    "Counting started less than ",
+    ["minutes"],
+    " minutes ago, so this reads low for now"
+  ],
+  "02af22526cedffd1": "tokens/min",
+  "15545829563e66cd": "warming up",
+  "29ba2aa8d94c9caf": [["title"], ", starting"],
+  "b36a55814040c4f7": "working",
+  "999cb4c6ee9f4d68": "Working threads",
+  "3c07c4f6f5629371": [
+    "record ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "aac13e88a6b87131": "Fleet",
+  "66759dcc1078e816": "Turn CEO mode sounds on",
+  "b2ce6cd9e21ff35b": "Mute CEO mode sounds",
+  "ab92d0d0077196c0": [["count"], " answers in a row"],
+  "f89b76da6e86c1c4": "Answers in a row, each within a minute of the last. Answer the next card before the ring runs out.",
+  "7253c6e6b8b65f6f": "Today and best days",
+  "76482480611ff80d": "Most working at once",
+  "9d6fd9556ce6e5a9": "Working hours",
+  "534bdd2787eaa4ce": "Best combo",
+  "26918a137078767a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "today"
+    }
+  ],
+  "29464afd32085e46": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        "on",
+        " ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "db046871e24073f1": "Today",
+  "16b54747bdf083a6": "Best day",
+  "c57d3045765eefce": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cards answered today"
+  ],
+  "c21065b7824412ba": "对话内容",
+  "dcd2c98df454697e": "向语音模式输入",
+  "39cd0ab05c41de84": "向语音模式输入，例如“选第二个选项”",
+  "c0c6cc4c43ead4e8": "发送给语音模式",
+  "46f322f6c49efd00": ["今日语音模式：", ["spent"], " / ", ["cap"]],
+  "abfc65ee809fe667": "实时 · 正在说话",
+  "4e2e0f47e51f52f4": "实时 · 正在处理",
+  "bf9b67abb92945dc": "实时 · 正在听你说",
+  "d474c62fbe0461fe": "实时 · 正在聆听",
+  "98d26030e7802050": "实时 · 正在朗读，麦克风已关闭",
+  "3492c8da0be32964": "休眠中 · 说话或按任意键唤醒",
+  "c8e2cdee7f568093": "休眠中 · 按任意键唤醒",
+  "b9c1ba5bae52090d": "语音模式已达到今日上限",
+  "58fe16531a25f40d": "语音模式已停止",
+  "77200693c232c6ff": "你说：",
+  "af09545a2e3675f5": "语音模式说：",
+  "6a1199fef2eda098": "语音模式已达到今日的花费上限，CEO 模式将改回文字，直到明天。",
+  "369f6bb91ee308c4": "这台机器尚未设置语音模式：它需要一个实时语音端点和一个 API 密钥。",
+  "a1f32a7a4f425a84": "这台机器上的 CEO 模式已关闭。",
+  "4ef3004e59a86c1f": "此连接不允许使用语音模式。",
+  "60675e8aa8e925dc": "语音模式已停止，CEO 模式已改回文字。",
+  "9168bff3516684c6": "麦克风已开",
+  "2f0f72517fe1d5d0": "麦克风已关",
+  "f600a46487bfd2a9": "（键入）",
+  "3c0e045653e7004d": "麦克风已被阻止，因此语音模式只会朗读。请为此应用允许麦克风，然后打开麦克风。",
+  "80aa0834ac31ee9d": "未找到麦克风，因此语音模式只会朗读。请接上麦克风，然后打开麦克风。",
+  "5d6242a6181ae6d3": "麦克风已停止工作，因此语音模式只会朗读。打开麦克风即可重试。",
+  "0835f9499b3c3e3a": "打开设置 → 实验功能",
   "b10c32722fb81062": ["幻灯片 ", ["number"]],
   "d27c0abf15356201": "此浏览器无法绘制幻灯片。",
   "687612b219717474": "预览仅支持 1 至 500 张幻灯片的演示文稿。",
@@ -21096,5 +21388,10 @@
   "8a7fde7c3ead39fc": "审查导览已就绪",
   "6d7f7e9d1c304fbf": "审查导览生成失败",
   "3c0251c48f1b09b1": "打开导览",
-  "f105ebba00bd4f07": "无法开始生成审查导览"
+  "f105ebba00bd4f07": "无法开始生成审查导览",
+  "2bb8f122dc558a0f": "此窗口隐藏期间已暂停",
+  "60ecffe57cde70e2": "未听到：",
+  "313f55936dc7b2f2": "语音模式目前无法连接实时语音端点。",
+  "946e30a12b4a36bf": "语音模式与这台机器的连接已断开。",
+  "c3465514273194f2": "这台机器结束了此语音会话。"
 }

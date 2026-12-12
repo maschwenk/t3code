@@ -13,6 +13,7 @@ import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { CEO_MODE_PATH } from "../state/ceoMode";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -128,6 +129,7 @@ export function installCommandPaletteCommands(
               "preview"
             : false,
           usagePageOpen: router.state.location.pathname === "/usage",
+          ceoModeOpen: router.state.location.pathname === CEO_MODE_PATH,
         };
       },
     },

@@ -60,6 +60,7 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     checkSettlementReply: () => unsupported("checkSettlementReply"),
     suggestNextPrompt: () => unsupported("suggestNextPrompt"),
     summarizeNextStepProfile: () => unsupported("summarizeNextStepProfile"),
+    ceoVoiceTurn: () => unsupported("ceoVoiceTurn"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
   };
 })();

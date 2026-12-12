@@ -1435,6 +1435,29 @@ const UsageHistoryRetentionDays = Schema.Union([
 const CloudSpeechCredential = SettingsSecretValue.pipe(
   Schema.withDecodingDefault(Effect.succeed("")),
 );
+
+export const DEFAULT_CEO_READ_AHEAD_DEPTH = 10;
+export const CeoReadAheadDepth = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }));
+
+export const DEFAULT_CEO_VOICE_DAILY_CAP_USD = 20;
+export const CeoVoiceDailyCapUsd = Schema.Number.check(
+  Schema.isBetween({ minimum: 0, maximum: 1_000 }),
+);
+export const DEFAULT_CEO_VOICE = "cedar";
+
+/** The realtime voice endpoint CEO mode talks through, and what a day of talking may cost. */
+export const CeoVoiceSettings = Schema.Struct({
+  /** Base URL of the realtime voice endpoint; empty leaves voice off. */
+  endpointUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** The endpoint's name for the voice it speaks in. */
+  voice: TrimmedNonEmptyString.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_CEO_VOICE))),
+  /** Voice falls back to text for the rest of the day once this much was spent. */
+  dailyCapUsd: CeoVoiceDailyCapUsd.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CEO_VOICE_DAILY_CAP_USD)),
+  ),
+});
+export type CeoVoiceSettings = typeof CeoVoiceSettings.Type;
 export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
@@ -1611,6 +1634,31 @@ export const ServerSettings = Schema.Struct({
    */
   nextStepPillsModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Labs: CEO mode shows stalled threads one card at a time, each with a brief and options. */
+  ceoModeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** The model that writes CEO mode briefs. Null uses `defaultCeoBriefModelSelection`. */
+  ceoBriefModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** How many cards at the front of the line keep a written brief, written while CEO mode is on. */
+  ceoReadAheadDepth: CeoReadAheadDepth.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CEO_READ_AHEAD_DEPTH)),
+  ),
+  /**
+   * A text file on this machine added to every brief writer's instructions, for context only the
+   * user has, such as where repositories moved or which hosts need other commands. Empty: none.
+   */
+  ceoBriefNotesPath: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  ceoVoice: CeoVoiceSettings.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        endpointUrl: "",
+        apiKey: "",
+        voice: DEFAULT_CEO_VOICE,
+        dailyCapUsd: DEFAULT_CEO_VOICE_DAILY_CAP_USD,
+      }),
+    ),
   ),
   /**
    * The model that checks every 30 minutes that each armed command or pull request watch is
@@ -2086,6 +2134,18 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   nextStepPillsModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  ceoModeEnabled: Schema.optionalKey(Schema.Boolean),
+  ceoBriefModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  ceoReadAheadDepth: Schema.optionalKey(CeoReadAheadDepth),
+  ceoBriefNotesPath: Schema.optionalKey(TrimmedString),
+  ceoVoice: Schema.optionalKey(
+    Schema.Struct({
+      endpointUrl: Schema.optionalKey(TrimmedString),
+      apiKey: Schema.optionalKey(SettingsSecretValue),
+      voice: Schema.optionalKey(TrimmedNonEmptyString),
+      dailyCapUsd: Schema.optionalKey(CeoVoiceDailyCapUsd),
+    }),
+  ),
   watchReviewModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   backgroundActivity: Schema.optionalKey(
     Schema.Struct({

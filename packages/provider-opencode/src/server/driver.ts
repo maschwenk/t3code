@@ -266,6 +266,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.summarizeNextStepProfile(input),
         v2: v2.summarizeNextStepProfile(input),
       }),
+    ceoVoiceTurn: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.ceoVoiceTurn(input),
+        v2: v2.ceoVoiceTurn(input),
+      }),
     generateTranscriptionPostProcessing: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateTranscriptionPostProcessing(input),

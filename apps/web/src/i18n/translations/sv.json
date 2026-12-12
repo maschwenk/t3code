@@ -1,4 +1,11 @@
 {
+  "6bd765154b2ec517": ["New record: ", ["count"], " threads working at once"],
+  "ad52ab194b9a3dd3": ["New record: ", ["hours"], " working hours in a day"],
+  "d487dd1bd46c111f": ["New best combo: ", ["count"], " answers in a row"],
+  "0f31682a17c49180": [["used"], " % använt"],
+  "de441bdbd02652f1": ["On pace for ", ["projected"], "%, runs out before the reset"],
+  "450eb8b556757a1d": ["On pace for ", ["projected"], "%, ", ["unused"], "% left unused"],
+  "569024f077ac0034": ["On pace for ", ["projected"], "%"],
   "58340a699c9ec941": "Sidochatt",
   "ee478f4526b4ca8f": "Tråd",
   "e059497cb4d3306a": ["Tråd på ", ["machine"]],
@@ -9140,6 +9147,157 @@
   "984c25ffcae69300": "Lägg till backend",
   "08570ee0982df89d": "Parkopplar...",
   "3bbae7c96b6cbfc3": "Öppna app",
+  "31a2fd03ea34ffed": ["Too late to undo: ", ["summary"]],
+  "5d1809c5ca117a35": "Leave settled",
+  "3ab9b1e0de1bc985": "Settle",
+  "1717208a2a27a3ca": "Snooze to 8 AM",
+  "73e57d4ff318c633": "Skip",
+  "9748d5db7dbcc99c": "Reply",
+  "5a05ba662c84ec16": "Current card",
+  "e22d59ae7c4c035b": ["Every answer, outside this thread: ", ["effect"]],
+  "c9f6fab93f8e9c38": "Answers",
+  "4d4bd3bc09094be8": ["Message for ", ["label"]],
+  "81a8067b4922e7f8": "Card actions",
+  "3c5bd60cebed6cdb": ["Reply to ", ["title"]],
+  "290a918d8580600d": "Type the answer to its question",
+  "7aa90723137be652": "Type a message for the thread",
+  "df86d0973b334280": "Needs your approval",
+  "26ea1bc60a71e117": "Waiting on you",
+  "f10dbc76fdde629f": "Finished",
+  "fad8eaf1d6cdd800": "Idle",
+  "2d11c63f9cf063f6": "Settled too early?",
+  "2a1adc374948a52f": "Nothing needs you",
+  "5a5df7abd63f7b55": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 working",
+        "other": ["All ", ["count"], " working"]
+      }
+    ]
+  ],
+  "d4761b92972a173d": "No threads are working. A chime plays when one needs you.",
+  "478c59b5f914cf19": "A chime plays when one needs you.",
+  "fffffb43e4bafe59": [
+    "This session: ",
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 card",
+        "other": [["count"], " cards"]
+      }
+    ],
+    ", ",
+    ["sent"],
+    " sent, ",
+    ["settled"],
+    " settled, ",
+    ["snoozed"],
+    " snoozed"
+  ],
+  "d284233b9dd26708": "Röstläget: inget ändrades",
+  "167792fb9ddcd680": "Gjort av röstläget",
+  "608c411bd4deccc2": ["Undo: ", ["summary"]],
+  "cec1859d46cb47dd": "Actions you can still undo",
+  "77dae62885d7e0db": "Loading the line…",
+  "b6626bd79c0b1dda": "skipped once",
+  "42bb0b6edbdaca04": "Approve or decline it in the thread.",
+  "fe1b835373279a05": "Answer it in the thread.",
+  "74e6e02f784faf53": "It can be settled once its question has an answer.",
+  "ed67535e47a195ec": [
+    "Outside this thread: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8a29faafd61683ed": "Send",
+  "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
+  "5e3f9ee19609aeaf": [
+    "Up next: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1abb8d0133c082c1": "This card is next to be written.",
+  "6306dc0a6252a65d": [
+    "Writing this card, started ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a37effd042fe068a": [
+    "Could not write this card: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "905e209aa6a9fab0": "Needs nothing from you.",
+  "343dc88bd431f42e": [
+    "Needs: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
+  "9b20b0b34432a10a": "Loose ends",
+  "682862bcd066aaa5": "No owner",
+  "fb87e88574564615": [
+    "Covered by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9f92be237b05e194": "Costs money",
+  "a0d21e8610f40e42": "Undo",
+  "52bdb093e5c65ba2": "CEO mode breadcrumb",
+  "d3edc56f71df546b": "The card action did not reach the machine.",
+  "c973afd5fbb78529": [["toGo"], " to go"],
+  "aa164dcadddaa3f7": [["working"], " working"],
+  "64d54798c74b2b04": ["Lost touch with CEO mode, so this is the last line it sent: ", ["error"]],
+  "559d9ab427e7e56d": "Card",
+  "65b85cbbcd9394f9": "The undo did not reach the machine.",
+  "1c96eb582a1d7534": "Text",
+  "e8390228d598643b": "Läs upp",
+  "6d0e30f2ed8ef3cc": "Voice",
+  "416842b3691f2186": "How CEO mode talks to you",
+  "0d47b93f15ba00f4": [["mode"], " kräver en nyare version på den här datorn"],
+  "33059c5f551d678f": "CEO mode",
+  "a9a2220a7676e90e": "No environment connected",
+  "159106deb5fe0897": "CEO mode shows up once this app is connected to the machine running your threads.",
+  "18a9957c94d6f880": "CEO mode is off",
+  "4f17ff31b510742a": [
+    "Turn it on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "caeebd097e78db7c": "CEO mode was turned off",
+  "34c10a33cf85a12a": [
+    "Turn it back on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "843db77785cda4c1": "CEO mode",
+  "b6de299df2defd7e": ["CEO mode, ", ["count"], " to go"],
+  "4963c6955bddfb92": "Läser in tråden…",
   "4ece402ab42212cd": [["seconds"], " s"],
   "8e4c1631604e90ae": [["minutes"], " min ", ["seconds"], " s"],
   "bd43ef78050fc7b2": [["hours"], " h ", ["minutes"], " min"],
@@ -10540,7 +10698,6 @@
   "4dd4656ecbf1e048": "Konfigurera",
   "f70dcd91536eb023": "Kontextfönster",
   "000eb0d8ff801e9b": "Kontext",
-  "0f31682a17c49180": [["used"], " % använt"],
   "dd447f5d45485234": [["usedTokens"], " token använda"],
   "a082cfba804653ff": ["Kontext: ", ["used"], " % använt"],
   "c881c77ced4aa81e": ["Kontext: ", ["usedTokens"], " token använda"],
@@ -12192,7 +12349,6 @@
   "8fb4451717425201": "Videoförhandsvisning",
   "2d65ecab1d4b2e9e": "Ljudförhandsvisning",
   "6b15826a94660c9d": "Pausa uppläsningen",
-  "e8390228d598643b": "Läs upp",
   "db2ceba8607de735": "Det gick inte att spela upp uppläsningen.",
   "23bbde5000dbfcac": ["Kapitel ", ["number"]],
   "2eadad21918d4f2e": "Föregående kapitel",
@@ -15940,6 +16096,28 @@
     "för att frigöra tangenterna."
   ],
   "4bf700ad94c0c486": "Jag har lagt till kortkommandot",
+  "9a371bc5b204c437": "Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CEO mode closed.",
+  "8a656a5dc0891e97": "Brief model not saved",
+  "446952bf3a278872": "The model and effort that read a stalled thread and write its card. Higher effort writes better briefs but takes longer. Each brief is kept until its thread changes.",
+  "5ba95f54dcb81e12": "CEO mode brief model",
+  "cf87d220338b6071": "How many cards at the front of the line keep a written brief, so they are ready when you open CEO mode.",
+  "15a094a35f7c07a5": "Reset read-ahead to default",
+  "a906916f173a4353": "Cards read ahead",
+  "bb45f1f3e73b1a88": "Blandat",
+  "f25c654c14b8b060": "A text file on this machine that every brief writer reads before the thread, for context only you have, such as where repositories moved. Leave it empty for none.",
+  "4cbe1fb75ad9e9ac": "Brief writer notes file",
+  "42c1cdacdb71bdef": "Base URL of the realtime voice endpoint CEO mode talks through. Leave it empty to keep voice off.",
+  "e2cc610dca6e1131": "Realtime voice endpoint",
+  "df624927ea83832e": "Sent only to the realtime voice endpoint above. Changing the endpoint clears a saved key.",
+  "f8c58a713f2a7ec0": "Realtime voice API key",
+  "a7b258105ece7bbd": "The voice CEO mode speaks in, as the realtime voice endpoint names it.",
+  "49bbb76af65fb986": "Reset voice to default",
+  "c7443fc5aa915f04": "Realtime voice",
+  "06d01abf1bdd86e4": "Daily dollar limit for voice. Once it is reached, CEO mode answers in text for the rest of the day.",
+  "ea6257851c0ab2ce": "Reset voice daily cap to default",
+  "21796ca19c13ca77": "Voice daily cap in dollars",
+  "c893707203cb6aee": "Anslut en miljö först.",
+  "5fe5a45199fa9c07": "Inga leverantörer för textgenerering tillgängliga.",
   "cfbbe439fd61d6dd": "ChatGPT-konto att ansluta",
   "b0f535667fb1e651": "Återanslut ChatGPT",
   "0060cf3253f851c6": "Logga in hos OpenAI med kontot du väljer här.",
@@ -17181,6 +17359,12 @@
   "81af34b9e2bb4ed7": "Tråd: fäst",
   "8298dd9ebe225f36": "Tråd: generera om titel",
   "e1fd2948276c18e3": "Tråd: ångra",
+  "98ba8cad7152a47a": "CEO mode: Settle",
+  "57f555bfc7f5d4e4": "CEO mode: Snooze to 8 AM",
+  "f4204ff99630190a": "CEO mode: Skip",
+  "17438e516674d507": "CEO mode: Open thread",
+  "98374e5d4e418552": "CEO mode: Reply",
+  "f28ff2b3329c3ebc": "CEO mode: Microphone",
   "a3bcedcc70a86ee9": "Användning: kostnad",
   "b8816b28178657f0": "Användning: token",
   "933f40af3b5876b3": "Användning: gränser",
@@ -17193,6 +17377,7 @@
   "12d674360d35e41c": "Förhandsvisning: sök på sidan",
   "1ff0e38c0910f5b9": ["Tråd: hoppa: ", ["n"]],
   "e4578896f73e2944": ["Modellväljare: hoppa: ", ["n"]],
+  "e51ec5ca695bf7c9": ["CEO mode: Answer ", ["n"]],
   "c173c8bbc749f2b9": ["Kör skript: ", ["name"]],
   "1e7d2b8d44b85e9a": "Sök kortkommandon",
   "780aba71ed14255d": ["Okänt villkor: ", ["condition"]],
@@ -17261,7 +17446,6 @@
   "1740c3938dd7faa9": "Hur många överhoppade körningar varje arbetsflöde behåller i sin historik. Äldre överhoppade körningar tas bort; körningar som gjorde något behålls alltid.",
   "a8db80235fa5f820": "Återställ antal sparade överhoppade körningar till standard",
   "b02798098387a77e": "Sparade överhoppade körningar",
-  "bb45f1f3e73b1a88": "Blandat",
   "9e9ff3e02e60e6df": "After a turn ends, a small model offers your likely next messages as buttons above the composer. Click sends one, Option-click edits it first, ⌥1–⌥4 pick one.",
   "d6554c7c53fd916f": "Next-step pills",
   "9621bfd5a48a5ed8": "Pill model not saved",
@@ -17295,8 +17479,6 @@
     },
     ". När det är av startar inget nytt via en länk; pågående uppgifter slutförs."
   ],
-  "c893707203cb6aee": "Anslut en miljö först.",
-  "5fe5a45199fa9c07": "Inga leverantörer för textgenerering tillgängliga.",
   "ce6a3933a976ac7e": [
     "Låt enhetspanelen hyra simulatorer och emulatorer från din egen",
     " ",
@@ -20824,6 +21006,17 @@
   "803e4265c24a19bd": "Next-step pill model",
   "44df85914df13673": "beta next prompt suggestion buttons small model haiku",
   "01af588a95c917a4": "watch_command pull request PR babysit monitor 30 minutes misconfigured review sonnet",
+  "980834a3bb7c181c": "beta stalled threads one card at a time brief decide settle snooze skip waiting finished fleet",
+  "de162c5ff5cdf18c": "card brief writer model opus summary",
+  "ddbcc2ad465f4097": "CEO mode read-ahead",
+  "220a7810eb6b972e": "cards ahead briefs written in advance background depth prefetch",
+  "cb8e6e19ed7e82bd": "CEO mode brief notes",
+  "c893a36a66187fbe": "brief writer notes file instructions context prompt",
+  "973934131f6276a5": "CEO mode voice talk speak realtime base url",
+  "6b19d0401c5533e2": "CEO mode voice talk speak realtime secret token credential",
+  "17a53caae154d0a6": "CEO mode voice speaker sound name cedar",
+  "597d2a17c8a44fc4": "Voice daily cap",
+  "72416c8d87d4fea9": "CEO mode voice cost limit dollars budget spend per day",
   "6c09c8eca7fa5da8": "Simlock-enhetsvärdar (alfa)",
   "f64cfb78d6194173": "beta alpha simlock callstack simulator emulator ios android pool lån gateway",
   "55f8bc47e7740d46": "beta fast worktree checkout clone apfs copy-on-write cache macos speed disk space storage",
@@ -22266,7 +22459,6 @@
   "9dfd96ff959515b2": "Agent",
   "994e0d1af89fc587": [["step"], " · transkript"],
   "16f1a3f1b6ae2035": "Den här tråden finns inte längre.",
-  "4963c6955bddfb92": "Läser in tråden…",
   "11dd359b78813cb2": "Brödsmulor för arbetsflöden",
   "6dee991a67aeabcf": "Miljö",
   "aef880ea5764d8c4": "Välj en körning först",
@@ -22300,6 +22492,106 @@
   "819c3ca502415a0b": "Den lokala miljön är inaktiverad.",
   "79183ccad52902e4": "Terminalinmatning",
   "44d5235a44eca3e1": "Terminalens rullningshistorik",
+  "140590becbf5d6da": [["name"], " ", ["window"], ": ", ["pace"]],
+  "69e63a80f2a66318": [
+    "Input and output tokens per minute across every thread, over the last ",
+    ["minutes"],
+    " minutes"
+  ],
+  "4370433d29ed2ace": [
+    "Counting started less than ",
+    ["minutes"],
+    " minutes ago, so this reads low for now"
+  ],
+  "02af22526cedffd1": "tokens/min",
+  "15545829563e66cd": "warming up",
+  "29ba2aa8d94c9caf": [["title"], ", starting"],
+  "b36a55814040c4f7": "working",
+  "999cb4c6ee9f4d68": "Working threads",
+  "3c07c4f6f5629371": [
+    "record ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "aac13e88a6b87131": "Fleet",
+  "66759dcc1078e816": "Turn CEO mode sounds on",
+  "b2ce6cd9e21ff35b": "Mute CEO mode sounds",
+  "ab92d0d0077196c0": [["count"], " answers in a row"],
+  "f89b76da6e86c1c4": "Answers in a row, each within a minute of the last. Answer the next card before the ring runs out.",
+  "7253c6e6b8b65f6f": "Today and best days",
+  "76482480611ff80d": "Most working at once",
+  "9d6fd9556ce6e5a9": "Working hours",
+  "534bdd2787eaa4ce": "Best combo",
+  "26918a137078767a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "today"
+    }
+  ],
+  "29464afd32085e46": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        "on",
+        " ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "db046871e24073f1": "Today",
+  "16b54747bdf083a6": "Best day",
+  "c57d3045765eefce": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cards answered today"
+  ],
+  "c21065b7824412ba": "Det som sades",
+  "dcd2c98df454697e": "Skriv till röstläget",
+  "39cd0ab05c41de84": "Skriv till röstläget, till exempel ”välj alternativ två”",
+  "c0c6cc4c43ead4e8": "Skicka till röstläget",
+  "46f322f6c49efd00": ["Röstläget i dag: ", ["spent"], " av ", ["cap"]],
+  "abfc65ee809fe667": "Live · pratar",
+  "4e2e0f47e51f52f4": "Live · arbetar på det",
+  "bf9b67abb92945dc": "Live · hör dig",
+  "d474c62fbe0461fe": "Live · lyssnar",
+  "98d26030e7802050": "Live · läser upp, mikrofonen av",
+  "3492c8da0be32964": "Vilar · prata eller tryck på en tangent för att väcka det",
+  "c8e2cdee7f568093": "Vilar · tryck på en tangent för att väcka det",
+  "b9c1ba5bae52090d": "Röstläget har nått dagens tak",
+  "58fe16531a25f40d": "Röstläget stoppades",
+  "77200693c232c6ff": "Du sa:",
+  "af09545a2e3675f5": "Röstläget sa:",
+  "6a1199fef2eda098": "Röstläget har nått dagens kostnadstak, så CEO-läget går tillbaka till text tills i morgon.",
+  "369f6bb91ee308c4": "Röstläget är inte konfigurerat på den här datorn än: det behöver en röstslutpunkt i realtid och en API-nyckel.",
+  "a1f32a7a4f425a84": "CEO-läget stängdes av på den här datorn.",
+  "4ef3004e59a86c1f": "Den här anslutningen får inte använda röstläget.",
+  "60675e8aa8e925dc": "Röstläget stoppades, så CEO-läget är tillbaka till text.",
+  "9168bff3516684c6": "Mikrofon på",
+  "2f0f72517fe1d5d0": "Mikrofon av",
+  "f600a46487bfd2a9": "(skrivet)",
+  "3c0e045653e7004d": "Mikrofonen är blockerad, så röstläget läser bara upp. Tillåt den för den här appen och slå sedan på mikrofonen.",
+  "80aa0834ac31ee9d": "Ingen mikrofon hittades, så röstläget läser bara upp. Anslut en och slå sedan på mikrofonen.",
+  "5d6242a6181ae6d3": "Mikrofonen slutade fungera, så röstläget läser bara upp. Slå på mikrofonen för att försöka igen.",
+  "0835f9499b3c3e3a": "Öppna Inställningar → Labs",
   "b10c32722fb81062": ["Bild ", ["number"]],
   "d27c0abf15356201": "Den här webbläsaren kan inte rita bilder.",
   "687612b219717474": "Förhandsvisningen är begränsad till presentationer med 1 till 500 bilder.",
@@ -22450,5 +22742,10 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "2bb8f122dc558a0f": "Pausat medan det här fönstret var dolt",
+  "60ecffe57cde70e2": "Hördes inte:",
+  "313f55936dc7b2f2": "Röstläget når inte röstslutpunkten i realtid just nu.",
+  "946e30a12b4a36bf": "Röstläget tappade anslutningen till den här datorn.",
+  "c3465514273194f2": "Datorn avslutade den här röstsessionen."
 }

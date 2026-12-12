@@ -17,6 +17,8 @@ import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
+  defaultCeoBriefModelSelection,
+  defaultCeoVoiceModelSelection,
   defaultNextStepPillsModelSelection,
   fallbackTextGenerationModelSelection,
   modelPreferencesMigrationPatch,
@@ -705,5 +707,57 @@ describe("defaultNextStepPillsModelSelection", () => {
         },
       }),
     ).toEqual(createModelSelection(claude, "claude-sonnet-5-5"));
+  });
+});
+
+describe("defaultCeoBriefModelSelection", () => {
+  it("writes briefs with Claude Opus at extra-high effort through the title model's Claude instance", () => {
+    const pool = ProviderInstanceId.make("claudeAgent_pool");
+    expect(
+      defaultCeoBriefModelSelection({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [pool]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true, config: {} },
+        },
+        textGenerationModelSelection: createModelSelection(pool, "claude-haiku-5-5"),
+      }),
+    ).toEqual(createModelSelection(pool, "claude-opus-5-5", [{ id: "effort", value: "xhigh" }]));
+  });
+
+  it("falls back to the title model, without Claude's effort, when no Claude instance is on", () => {
+    const titles = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna");
+    expect(
+      defaultCeoBriefModelSelection({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {},
+        textGenerationModelSelection: titles,
+      }),
+    ).toEqual(titles);
+  });
+});
+
+describe("defaultCeoVoiceModelSelection", () => {
+  it("answers spoken requests with Claude Sonnet at low effort on an enabled Claude instance", () => {
+    const claude = ProviderInstanceId.make("claude_work");
+    expect(
+      defaultCeoVoiceModelSelection({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true, config: {} },
+        },
+        textGenerationModelSelection: createModelSelection(
+          ProviderInstanceId.make("codex"),
+          "gpt-6-luna",
+        ),
+      }),
+    ).toEqual(createModelSelection(claude, "claude-sonnet-5-5", [{ id: "effort", value: "low" }]));
+  });
+
+  it("uses the built-in Claude instance on a fresh install, never another provider's title model", () => {
+    expect(defaultCeoVoiceModelSelection(DEFAULT_SERVER_SETTINGS)).toEqual(
+      createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-sonnet-5-5", [
+        { id: "effort", value: "low" },
+      ]),
+    );
   });
 });

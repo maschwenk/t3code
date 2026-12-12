@@ -6,11 +6,17 @@ import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./no
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 let deepLinkOnScreen: string | null = null;
+let ceoEnvironmentOnScreen: string | null = null;
 
 /** Called with the workspace pathname on every root navigation state change. */
 export function setAgentNotificationPathname(pathname: string): void {
   deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
   setAndroidThreadOnScreen(deepLinkOnScreen);
+}
+
+/** The environment whose CEO mode card view is open, or null once it closes. */
+export function setCeoModeEnvironmentOnScreen(environmentId: string | null): void {
+  ceoEnvironmentOnScreen = environmentId;
 }
 
 /**
@@ -22,7 +28,9 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
   const handledResponseIds = new Set<string>();
   Notifications.setNotificationHandler({
     handleNotification: (notification) =>
-      Promise.resolve(foregroundNotificationBehavior(notification, deepLinkOnScreen)),
+      Promise.resolve(
+        foregroundNotificationBehavior(notification, deepLinkOnScreen, ceoEnvironmentOnScreen),
+      ),
   });
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {

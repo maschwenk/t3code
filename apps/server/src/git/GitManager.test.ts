@@ -321,6 +321,7 @@ function createTextGeneration(
     checkSettlementReply: () => Effect.succeed({ needsUser: false }),
     suggestNextPrompt: () => Effect.succeed({ pills: [] }),
     summarizeNextStepProfile: () => Effect.succeed({ learned: "" }),
+    ceoVoiceTurn: () => Effect.succeed({ say: "", toolCalls: [] }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
     ...overrides,
@@ -378,6 +379,7 @@ function createTextGeneration(
     checkSettlementReply: (input) => implementation.checkSettlementReply(input),
     suggestNextPrompt: (input) => implementation.suggestNextPrompt(input),
     summarizeNextStepProfile: (input) => implementation.summarizeNextStepProfile(input),
+    ceoVoiceTurn: (input) => implementation.ceoVoiceTurn(input),
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
   };

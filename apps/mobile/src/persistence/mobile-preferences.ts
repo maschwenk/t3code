@@ -27,6 +27,7 @@ import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
+import { CEO_VIEW_MODES, type CeoViewMode } from "../lib/ceoViewMode";
 import type { OnDeviceVoiceEngine } from "../native/voiceTranscription";
 import { DICTATION_STYLES, type DictationStyle } from "../lib/dictationStyle";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
@@ -158,6 +159,8 @@ export interface Preferences {
   readonly themeMode?: MobileThemeMode;
   /** Bufos stand in for the T3 Code wordmark in the header. */
   readonly bufoMode?: boolean;
+  /** CEO mode plays no sounds on this device; haptics stay on. */
+  readonly ceoSoundsMuted?: boolean;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
@@ -180,6 +183,8 @@ export interface Preferences {
   /** Hardware-keyboard Return behavior in the composer. */
   readonly composerEnterBehavior?: ComposerEnterBehavior;
   readonly followUpBehavior?: FollowUpBehavior;
+  /** The mode CEO mode's card view last ran in on this device. */
+  readonly ceoModeLastMode?: CeoViewMode;
   /** The client `language` setting: a locale code or "system". Unset means English. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -271,6 +276,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
     bufoMode?: boolean;
+    ceoSoundsMuted?: boolean;
     androidNavigationStyle?: AndroidNavigationStyle;
     baseFontSize?: number;
     fontId?: MobileFontId;
@@ -289,6 +295,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     hostPressureDismissals?: HostPressureDismissals;
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
+    ceoModeLastMode?: CeoViewMode;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     onDeviceVoiceEngine?: OnDeviceVoiceEngine;
@@ -435,6 +442,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (parsed.followUpBehavior === "queue" || parsed.followUpBehavior === "steer") {
     preferences.followUpBehavior = parsed.followUpBehavior;
   }
+  const ceoModeLastMode = CEO_VIEW_MODES.find((mode) => mode === parsed.ceoModeLastMode);
+  if (ceoModeLastMode !== undefined) preferences.ceoModeLastMode = ceoModeLastMode;
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (Array.isArray(parsed.microphones)) {
     preferences.microphones = parsed.microphones.flatMap((entry): MicrophoneEntry[] => {
@@ -468,6 +477,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.bufoMode === "boolean") {
     preferences.bufoMode = parsed.bufoMode;
+  }
+  if (typeof parsed.ceoSoundsMuted === "boolean") {
+    preferences.ceoSoundsMuted = parsed.ceoSoundsMuted;
   }
   if (typeof parsed.threadRowLayout === "object" && parsed.threadRowLayout !== null) {
     preferences.threadRowLayout = Object.fromEntries(

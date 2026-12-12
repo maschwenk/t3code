@@ -8,3 +8,9 @@ export const BackgroundThreadContext = createContext(false);
 
 /** True only for a thread kept mounted out of sight under Settings or Usage. */
 export const HiddenThreadContext = createContext(false);
+
+/**
+ * False where a thread shows without the user going to it, as beside a CEO mode card: its chat
+ * view records no visit, and the host records one once the user does look.
+ */
+export const CountsAsVisitContext = createContext(true);

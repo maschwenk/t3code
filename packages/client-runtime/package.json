@@ -231,6 +231,14 @@
       "types": "./src/providerSubProviders.ts",
       "default": "./src/providerSubProviders.ts"
     },
+    "./ceo-voice": {
+      "types": "./src/ceoVoice.ts",
+      "default": "./src/ceoVoice.ts"
+    },
+    "./ceo-voice-transport": {
+      "types": "./src/ceoVoiceTransport.ts",
+      "default": "./src/ceoVoiceTransport.ts"
+    },
     "./voice-input": {
       "types": "./src/voice-input/index.ts",
       "default": "./src/voice-input/index.ts"
@@ -278,6 +286,14 @@
     "./clock": {
       "types": "./src/clock.ts",
       "default": "./src/clock.ts"
+    },
+    "./ceo-motivators": {
+      "types": "./src/ceoMotivators.ts",
+      "default": "./src/ceoMotivators.ts"
+    },
+    "./ceo-motivator-sounds": {
+      "types": "./src/ceoMotivatorSounds.ts",
+      "default": "./src/ceoMotivatorSounds.ts"
     },
     "./delayed-status": {
       "types": "./src/delayedStatus.ts",
@@ -406,6 +422,10 @@
     "./state/server": {
       "types": "./src/state/server.ts",
       "default": "./src/state/server.ts"
+    },
+    "./state/ceo-mode": {
+      "types": "./src/state/ceoMode.ts",
+      "default": "./src/state/ceoMode.ts"
     },
     "./state/outdatedServerUpdate": {
       "types": "./src/state/outdatedServerUpdate.ts",
