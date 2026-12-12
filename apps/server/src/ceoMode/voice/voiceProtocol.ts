@@ -175,7 +175,8 @@ export function nextOutputState(
 export const outputBargeIn = (state: OutputState, nowMs: number): OutputState => ({
   playbackEnd: nowMs,
   speechEnd: nowMs,
-  droppingSince: nowMs,
+  // A cut already drops everything until the voice is quiet; a drop on top would outlast it.
+  droppingSince: state.cut ? null : nowMs,
   clientPlayingUntil: nowMs,
   heldSince: state.heldSince,
   cut: state.cut,

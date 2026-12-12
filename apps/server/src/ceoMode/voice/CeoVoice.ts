@@ -537,8 +537,8 @@ const make = Effect.gen(function* () {
     };
 
     /** A cut ends once the voice has been quiet long enough, by its audio and its transcript. */
-    const endCut = (nowMs: number) => {
-      output = outputCutOver(output, relay.quietFor(nowMs), speech.speaking);
+    const endCut = () => {
+      output = outputCutOver(output, relay.quietFor(), speech.speaking);
     };
 
     /** Sends Claude's result the way cards go in: quiet context asking for a word-for-word read. */
@@ -665,7 +665,7 @@ const make = Effect.gen(function* () {
       !relay.matching &&
       // Dropped and held words never advance the output's timing, so the voice's own count
       // decides, as long as a cut takes to end, and a word counts from its transcript on.
-      (!outputDropping(output) || relay.quietFor(nowMs) >= CUT_QUIET_MS) &&
+      (!outputDropping(output) || relay.quietFor() >= CUT_QUIET_MS) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -1119,9 +1119,12 @@ const make = Effect.gen(function* () {
         case "typed": {
           lastActivity = nowMs;
           yield* addTranscript("user", "typed", event.text);
+          // Held words after a result count too: the voice may still be saying them.
           if (
             phase === "live" &&
-            (relay.matching || nowMs < outputTalkingUntil(output) + QUIET_GAP_MS)
+            (relay.matching ||
+              (answerHeld && relay.quietFor() < CUT_QUIET_MS) ||
+              nowMs < outputTalkingUntil(output) + QUIET_GAP_MS)
           ) {
             yield* typedOver(nowMs);
           }
@@ -1151,7 +1154,7 @@ const make = Effect.gen(function* () {
             durationMs: pcmDurationMs(bytes.length),
             level: pcmLevel(bytes),
           };
-          endCut(nowMs);
+          endCut();
           const checked = relay.audio(chunk, nowMs);
           if (checked !== null) return yield* relayStep(checked, nowMs);
           const step = nextOutputState(output, chunk, nowMs, speech.speaking);
@@ -1166,10 +1169,10 @@ const make = Effect.gen(function* () {
           return;
         }
         case "session.output_transcript.delta": {
-          endCut(nowMs);
+          endCut();
           if (event.start_ms === undefined || event.end_ms === undefined) {
             timedTranscript = false;
-            relay.untimedText(event.delta, nowMs);
+            relay.untimedText(event.delta);
             if (relay.matching) {
               // Without a timeline the result cannot be checked: what the voice says now is cut.
               relay.stop();
@@ -1276,12 +1279,12 @@ const make = Effect.gen(function* () {
       ) {
         return yield* hangUp(nowMs, "asleep");
       }
-      if (phase === "live" && relay.matching) yield* relayStep(relay.tick(nowMs), nowMs);
+      if (phase === "live" && relay.matching) yield* relayStep(relay.tick(), nowMs);
       const started = relay.matching ? relay.saying(nowMs) : answer?.said === true;
       if (HOLD_VOICE_UNTIL_RESULT && answer !== null && !started && !answer.read) {
         const waited = nowMs - answer.since;
         const talking = relay.matching
-          ? relay.quietFor(nowMs) < QUIET_GAP_MS
+          ? relay.quietFor() < QUIET_GAP_MS
           : outputTalkingUntil(output) > nowMs;
         if (
           phase === "live" &&
@@ -1318,13 +1321,13 @@ const make = Effect.gen(function* () {
           answer.reads < 2 &&
           phase === "live" &&
           nowMs - answer.readAt >= RESULT_ASK_AGAIN_MS &&
-          relay.quietFor(nowMs) >= RESULT_ASK_QUIET_MS
+          relay.quietFor() >= RESULT_ASK_QUIET_MS
         ) {
           yield* readAnswer(nowMs);
         }
       }
       if (phase === "live" && muted) yield* feedSilence(nowMs);
-      endCut(nowMs);
+      endCut();
       yield* present(nowMs);
       if (phase === "live" && nowMs - lastUsageEmit >= USAGE_EVERY_MS) yield* emitUsage(nowMs);
     });

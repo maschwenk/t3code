@@ -1,14 +1,20 @@
 import { OUTPUT_SILENCE_LEVEL } from "./voiceProtocol.ts";
 
-/** Silence that ends a stretch of the voice's speech; shorter gaps fall between words. */
+/** Silence in the audio that ends a stretch of the voice's speech; shorter gaps fall between words. */
 const STRETCH_PAUSE_MS = 300;
-/** No audio at all for this long also ends a stretch (audio stalled up to 550 ms in testing). */
+/**
+ * No audio at all for this long: the stream stalled or stopped. It only stops a saying from counting
+ * as under way; a stall is never a pause, since the audio after it may go on with the same word.
+ */
 const AUDIO_GONE_MS = 1_000;
 /** A gap this long between two words on the transcript's timeline (200 ms steps) is a pause. */
 const TIMELINE_PAUSE_MS = 200;
-/** A word's audio started up to 612 ms after its transcript arrived in testing... */
+/**
+ * A word's audio began up to 612 ms after its transcript in testing, where the audio kept pace with
+ * the clock; by the audio itself, 100 to 500 ms for the words that began a stretch in the probes...
+ */
 const WORD_AHEAD_MS = 700;
-/** ...and is taken to start at most this long before it. */
+/** ...and is taken to begin at most this much audio before it. */
 const WORD_BEHIND_MS = 300;
 /**
  * A stretch's audio ran 0 to 500 ms longer than its words' span on the timeline in testing, which
@@ -16,7 +22,7 @@ const WORD_BEHIND_MS = 300;
  */
 const SPAN_SHORT_MS = 200;
 const SPAN_LONG_MS = 700;
-/** A word can come in pieces ("Snooz", "ing"); with no new piece this long, it is complete. */
+/** A word can come in pieces ("Snooz", "ing"); once this much audio came with no new piece, it is complete. */
 const WORD_OPEN_MS = 300;
 /** The voice stops counting as saying the result when no word of it came this long. */
 const SAYING_STALE_MS = 1_500;
@@ -24,6 +30,8 @@ const MAX_WORDS = 400;
 const MAX_STRETCHES = 100;
 /** The voice's audio kept while one result is checked. */
 const MAX_BUFFER_MS = 30_000;
+/** A sign or "#" the transcript sends apart from the number it belongs to ("- 5", "# 192"). */
+const NUMBER_MARK = /^[-−#]$/;
 
 const UNITS: Readonly<Record<string, number>> = {
   zero: 0,
@@ -71,40 +79,46 @@ const CONTRACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(it|that|there|here|what|where|who|he|she)'s\b/g, "$1 is"],
 ];
 
-/** Number words as digits: "twenty-three" is 23, "one hundred" is 100, "two forty-five" is 2 45. */
+/**
+ * Number words as digits: "twenty-three" is 23, "one thousand two hundred" is 1200, and "two
+ * forty-five" is 2 45.
+ */
 function numbersAsDigits(tokens: ReadonlyArray<string>): Array<string> {
   const out: Array<string> = [];
-  let value: number | null = null;
-  let last: "unit" | "tens" | "scale" | null = null;
+  let thousands = 0;
+  let group: number | null = null;
+  let last: "unit" | "tens" | "hundred" | "thousand" | null = null;
   const flush = () => {
-    if (value !== null) out.push(String(value));
-    value = null;
+    if (group !== null) out.push(String(thousands + group));
+    thousands = 0;
+    group = null;
     last = null;
   };
   for (const token of tokens) {
     const unit = UNITS[token];
     const tens = TENS[token];
+    const scaled = last === "hundred" || last === "thousand";
     if (tens !== undefined) {
-      if (value !== null && last === "scale") value += tens;
+      if (group !== null && scaled) group += tens;
       else {
         flush();
-        value = tens;
+        group = tens;
       }
       last = "tens";
     } else if (unit !== undefined) {
-      if (value !== null && ((last === "tens" && unit < 10) || last === "scale")) value += unit;
+      if (group !== null && ((last === "tens" && unit < 10) || scaled)) group += unit;
       else {
         flush();
-        value = unit;
+        group = unit;
       }
       last = "unit";
-    } else if (
-      (token === "hundred" || token === "thousand") &&
-      value !== null &&
-      last !== "scale"
-    ) {
-      value *= token === "hundred" ? 100 : 1_000;
-      last = "scale";
+    } else if (token === "hundred" && group !== null && (last === "unit" || last === "tens")) {
+      group *= 100;
+      last = "hundred";
+    } else if (token === "thousand" && group !== null && thousands === 0 && last !== "thousand") {
+      thousands = group * 1_000;
+      group = 0;
+      last = "thousand";
     } else {
       flush();
       out.push(token);
@@ -117,7 +131,7 @@ function numbersAsDigits(tokens: ReadonlyArray<string>): Array<string> {
 /**
  * A text's words as the relay compares them: lower case, no punctuation, contractions spelled
  * out, numbers and times as digits ("8:00 a.m." is 8 am), "#" as "number", and a sign kept, even
- * one apart from its number ("- 5" is -5).
+ * one apart from its number ("- 5" is -5), but not a hyphen in a name ("PR-192" is pr 192).
  */
 function matchWords(text: string): Array<string> {
   let spelled = text
@@ -132,7 +146,8 @@ function matchWords(text: string): Array<string> {
     .replace(/#\s?(\d)/g, "number $1");
   for (const [pattern, replacement] of CONTRACTIONS)
     spelled = spelled.replace(pattern, replacement);
-  const tokens = spelled.match(/(?<!\d)-\d+(?:\.\d+)?|\d+(?:\.\d+)?|[a-z]+(?:'[a-z]+)*/g) ?? [];
+  const tokens =
+    spelled.match(/(?<![a-z0-9])-\d+(?:\.\d+)?|\d+(?:\.\d+)?|[a-z]+(?:'[a-z]+)*/g) ?? [];
   return numbersAsDigits(tokens);
 }
 
@@ -160,20 +175,21 @@ interface Word {
   /** Its span on the endpoint's timeline. */
   readonly start: number;
   end: number;
-  /** When its first and its last piece came. */
+  /** Where in the audio its first and its last piece came: how much audio had come by then. */
+  readonly firstPos: number;
+  atPos: number;
+  /** When its first and its last piece came, for their order and liveness; never to place it. */
   readonly firstAt: number;
   at: number;
   /** No more pieces can join it. */
   closed: boolean;
 }
 
-/** Speech between two pauses, placed in the voice's audio, which carries no timestamps. */
+/** Speech between two pauses in the voice's audio, which carries no timestamps. */
 interface Stretch {
-  /** When its first loud chunk came. */
-  readonly firstAt: number;
   readonly startPos: number;
-  endPos: number;
-  lastLoudAt: number;
+  /** Where its last loud chunk ends. */
+  loudEnd: number;
   closed: boolean;
 }
 
@@ -203,8 +219,11 @@ export interface ResultRelay {
   saying(nowMs: number): boolean;
   /** Whether the result played. */
   said(): boolean;
-  /** How long the voice has been quiet; a word counts as speech from its transcript on. */
-  quietFor(nowMs: number): number;
+  /**
+   * How much of the voice's audio has been quiet; a word counts as speech from its transcript on.
+   * A stall adds nothing: the voice may go on where it left off.
+   */
+  quietFor(): number;
   /** What the voice said since the result went in, what played, and why it did not. */
   heard(): Readonly<Record<string, string | number | boolean | null>>;
   /** Plays only `result`, once the voice said all of it; false for a result without words. */
@@ -215,14 +234,14 @@ export interface ResultRelay {
   /** One chunk of the voice's audio; null when no result is being checked. */
   audio(chunk: RelayChunk, nowMs: number): RelayStep | null;
   /** A transcript fragment with no timeline: the voice is talking, though it cannot be placed. */
-  untimedText(text: string, nowMs: number): void;
+  untimedText(text: string): void;
   /** One transcript fragment and its span on the timeline; null when no result is being checked. */
   text(
     fragment: { readonly text: string; readonly start: number; readonly end: number },
     nowMs: number,
   ): RelayStep | null;
-  /** Completes words and stretches that time has ended, and plays the result once it may. */
-  tick(nowMs: number): RelayStep;
+  /** Plays the result once it may. */
+  tick(): RelayStep;
 }
 
 const NOTHING: RelayStep = { play: [], shown: "" };
@@ -234,10 +253,13 @@ const NOTHING: RelayStep = { play: [], shown: "" };
  * all said.
  */
 export function makeResultRelay(): ResultRelay {
+  // Every place is how much of the voice's audio came before it, by its samples. One socket keeps a
+  // word's transcript ahead of its audio however the network bunches or stalls the stream; arrival
+  // times keep neither, so they never place a word or end a stretch.
   let pos = 0;
-  let quietMs = STRETCH_PAUSE_MS;
+  let quietMs = Number.POSITIVE_INFINITY;
   let lastChunkAt = Number.NEGATIVE_INFINITY;
-  let wordAt = Number.NEGATIVE_INFINITY;
+  let wordPos = Number.NEGATIVE_INFINITY;
   let words: Array<Word> = [];
   let base = 0;
   let stretches: Array<Stretch> = [];
@@ -278,16 +300,16 @@ export function makeResultRelay(): ResultRelay {
       for (let index = after + 1; index < end(); index += 1) {
         const candidate = word(index);
         if (candidate === undefined || !startsUtterance(index)) continue;
-        const lead = stretch.firstAt - candidate.firstAt;
+        const lead = stretch.startPos - candidate.firstPos;
         if (lead <= WORD_AHEAD_MS && lead >= -WORD_BEHIND_MS) candidates.push(index);
       }
       const first = candidates[0];
       // The timeline breaks between words, so two can come as a stretch starts; any after the
       // first are in it once the first's audio started after the stretch before had ended.
-      const firstAt = first === undefined ? undefined : word(first)?.firstAt;
+      const firstPos = first === undefined ? undefined : word(first)?.firstPos;
       const clear =
-        firstAt !== undefined &&
-        (previous === undefined || firstAt - WORD_BEHIND_MS > previous.lastLoudAt);
+        firstPos !== undefined &&
+        (previous === undefined || firstPos - WORD_BEHIND_MS > previous.loudEnd);
       previous = stretch;
       // Whichever it is, the next stretch begins later than the first of them.
       after = first ?? after;
@@ -343,11 +365,10 @@ export function makeResultRelay(): ResultRelay {
     from: number,
     to: number,
     current: Match,
-    nowMs: number,
   ): { readonly startPos: number; readonly endPos: number } | string | null => {
     const last = word(to);
     // Every stretch that may hold its last word has begun.
-    if (last === undefined || nowMs - last.firstAt < WORD_AHEAD_MS) return null;
+    if (last === undefined || pos - last.atPos < WORD_AHEAD_MS) return null;
     const paired = pairAll();
     const firstIndex = paired.findIndex(({ utterance }) => utterance === from);
     const lastIndex = paired.findLastIndex(
@@ -357,11 +378,12 @@ export function makeResultRelay(): ResultRelay {
     const closing = paired[lastIndex];
     if (opening === undefined || closing === undefined) return "no stretch of audio starts with it";
     if (opening.stretch.startPos < current.fromPos) return "it started before the result went in";
-    // The word before began at most WORD_AHEAD_MS after its transcript, so before this audio did.
+    // The word before, even its last piece, began at most WORD_AHEAD_MS after it came, so before
+    // this audio did.
     const before = from === 0 ? null : word(from - 1);
     if (
       before === undefined ||
-      (before !== null && before.firstAt + WORD_AHEAD_MS >= opening.stretch.firstAt)
+      (before !== null && before.atPos + WORD_AHEAD_MS >= opening.stretch.startPos)
     ) {
       return "the word before it may be in its audio";
     }
@@ -377,7 +399,7 @@ export function makeResultRelay(): ResultRelay {
       const opens = word(entry.utterance);
       const ends = word(lastWord);
       if (opens === undefined || ends === undefined) return "its words are gone";
-      const extra = entry.stretch.endPos - entry.stretch.startPos - (ends.end - opens.start);
+      const extra = entry.stretch.loudEnd - entry.stretch.startPos - (ends.end - opens.start);
       if (extra > SPAN_LONG_MS) return `its audio runs ${Math.round(extra)} ms past its words`;
       // A stretch still under way may yet grow to its words.
       if (extra < -SPAN_SHORT_MS && entry.stretch.closed) {
@@ -385,23 +407,23 @@ export function makeResultRelay(): ResultRelay {
       }
     }
     const closed = closing.stretch;
-    // Once closed this long, every word in it was transcribed.
-    if (!closed.closed || nowMs - closed.lastLoudAt < WORD_BEHIND_MS) return null;
+    // Closed by silence in the audio itself, by when every word in it was transcribed.
+    if (!closed.closed) return null;
     const next = paired[lastIndex + 1]?.stretch;
-    if (next !== undefined && next.firstAt <= last.firstAt + WORD_AHEAD_MS) {
+    if (next !== undefined && next.startPos <= last.atPos + WORD_AHEAD_MS) {
       return "its last word may be in the audio after it";
     }
     const after = word(to + 1);
-    if (after !== undefined && after.firstAt <= closed.lastLoudAt + WORD_BEHIND_MS) {
+    if (after !== undefined && after.firstPos <= closed.loudEnd + WORD_BEHIND_MS) {
       return "the word after it may be in its audio";
     }
     const startPos = opening.stretch.startPos;
     if ((chunks[0]?.pos ?? Number.POSITIVE_INFINITY) > startPos) return "its audio is gone";
-    return { startPos, endPos: closed.endPos };
+    return { startPos, endPos: closed.loudEnd };
   };
 
   /** Plays the result once a window of words says it and its audio checks out. */
-  const settle = (nowMs: number): RelayStep => {
+  const settle = (): RelayStep => {
     const current = match;
     if (current === null || current.played) return NOTHING;
     current.judging = false;
@@ -410,7 +432,7 @@ export function makeResultRelay(): ResultRelay {
       if (
         heard === undefined ||
         heard.firstAt < current.startedAt ||
-        heard.norms.length === 0 ||
+        (heard.norms.length === 0 && !NUMBER_MARK.test(heard.raw)) ||
         !startsUtterance(from)
       ) {
         continue;
@@ -424,7 +446,7 @@ export function makeResultRelay(): ResultRelay {
       const found =
         after !== undefined && !startsUtterance(to + 1)
           ? "the voice ran on into more words"
-          : audioFor(from, to, current, nowMs);
+          : audioFor(from, to, current);
       if (found === null) {
         current.judging = true;
         continue;
@@ -451,15 +473,10 @@ export function makeResultRelay(): ResultRelay {
     return NOTHING;
   };
 
-  const closeStretch = () => {
-    const open = stretches.at(-1);
-    if (open !== undefined) open.closed = true;
-  };
-
-  /** Completes the newest word once no more pieces of it can come. */
-  const closeNewest = (nowMs: number) => {
+  /** Completes the newest word once enough audio came with no more pieces of it. */
+  const closeNewest = () => {
     const newest = word(end() - 1);
-    if (newest !== undefined && !newest.closed && nowMs - newest.at >= WORD_OPEN_MS) {
+    if (newest !== undefined && !newest.closed && pos - newest.atPos >= WORD_OPEN_MS) {
       newest.closed = true;
     }
   };
@@ -471,7 +488,8 @@ export function makeResultRelay(): ResultRelay {
     saying(nowMs) {
       const current = match;
       if (current === null || current.played) return false;
-      if (current.judging) return true;
+      // Its audio is judged as soon as it pauses; stalled, the judgment waits on nothing.
+      if (current.judging && nowMs - lastChunkAt < AUDIO_GONE_MS) return true;
       const newest = word(end() - 1);
       if (newest === undefined || nowMs - newest.at > SAYING_STALE_MS) return false;
       for (let from = end() - 1; from >= base; from -= 1) {
@@ -484,31 +502,31 @@ export function makeResultRelay(): ResultRelay {
     said() {
       return match !== null && match.played;
     },
-    quietFor(nowMs) {
-      const audioQuiet = nowMs - lastChunkAt >= AUDIO_GONE_MS ? nowMs - lastChunkAt : quietMs;
-      return Math.min(audioQuiet, nowMs - wordAt - WORD_AHEAD_MS);
+    quietFor() {
+      return Math.min(quietMs, pos - wordPos - WORD_AHEAD_MS);
     },
     heard() {
       const current = match;
       const since =
         current === null ? [] : words.filter((said) => said.firstAt >= current.startedAt);
       const span = current?.span ?? null;
-      // When each stretch of audio and each utterance came, from the result going in, and which
-      // utterance each stretch paired with: what a refusal in a live run is judged on.
-      const from = (current?.startedAt ?? 0) - 2_000;
-      const at = (ms: number) => `${((ms - from - 2_000) / 1_000).toFixed(2)} s`;
+      // Where each stretch of audio and each utterance came, in the audio from where the result
+      // went in, and which utterance each stretch paired with: what a refusal in a live run is
+      // judged on.
+      const from = current?.fromPos ?? 0;
+      const at = (place: number) => `${((place - from) / 1_000).toFixed(2)} s`;
       const timing = {
         stretches: pairAll()
-          .filter(({ stretch }) => stretch.lastLoudAt >= from)
+          .filter(({ stretch }) => stretch.loudEnd >= from - 2_000)
           .map(
             ({ stretch, utterance }) =>
-              `${at(stretch.firstAt)} ${stretch.endPos - stretch.startPos} ms ${utterance === null ? "-" : (word(utterance)?.raw ?? "?")}`,
+              `${at(stretch.startPos)} ${stretch.loudEnd - stretch.startPos} ms ${utterance === null ? "-" : (word(utterance)?.raw ?? "?")}`,
           )
           .join(", "),
         starts: words
           .flatMap((said, index) =>
-            said.firstAt >= from && startsUtterance(base + index)
-              ? [`${said.raw} ${at(said.firstAt)}`]
+            said.firstPos >= from - 2_000 && startsUtterance(base + index)
+              ? [`${said.raw} ${at(said.firstPos)}`]
               : [],
           )
           .join(", "),
@@ -524,7 +542,7 @@ export function makeResultRelay(): ResultRelay {
                 .map((said) => said.raw)
                 .join(" "),
         notPlayed: current === null ? null : current.whys.join("; "),
-        quietMs,
+        quietMs: Number.isFinite(quietMs) ? quietMs : null,
       };
     },
     start(result, nowMs) {
@@ -553,9 +571,9 @@ export function makeResultRelay(): ResultRelay {
     },
     reset() {
       pos = 0;
-      quietMs = STRETCH_PAUSE_MS;
+      quietMs = Number.POSITIVE_INFINITY;
       lastChunkAt = Number.NEGATIVE_INFINITY;
-      wordAt = Number.NEGATIVE_INFINITY;
+      wordPos = Number.NEGATIVE_INFINITY;
       words = [];
       base = 0;
       stretches = [];
@@ -566,43 +584,35 @@ export function makeResultRelay(): ResultRelay {
     audio(chunk, nowMs) {
       const at = pos;
       pos += chunk.durationMs;
-      // Audio back after a gap: what follows is a stretch of its own, ticked or not.
-      if (nowMs - lastChunkAt >= AUDIO_GONE_MS) closeStretch();
       lastChunkAt = nowMs;
       if (chunk.level >= OUTPUT_SILENCE_LEVEL) {
         const open = stretches.at(-1);
         if (open === undefined || open.closed) {
-          stretches.push({
-            firstAt: nowMs,
-            startPos: at,
-            endPos: at + chunk.durationMs,
-            lastLoudAt: nowMs,
-            closed: false,
-          });
+          stretches.push({ startPos: at, loudEnd: pos, closed: false });
           if (stretches.length > MAX_STRETCHES) stretches.shift();
         } else {
-          open.endPos = at + chunk.durationMs;
-          open.lastLoudAt = nowMs;
+          open.loudEnd = pos;
         }
         quietMs = 0;
       } else {
         quietMs += chunk.durationMs;
-        if (quietMs >= STRETCH_PAUSE_MS) closeStretch();
+        const open = stretches.at(-1);
+        if (open !== undefined && quietMs >= STRETCH_PAUSE_MS) open.closed = true;
       }
+      closeNewest();
       if (match === null) return null;
       if (!match.played) {
         chunks.push({ pcm: chunk.pcm, durationMs: chunk.durationMs, level: chunk.level, pos: at });
         bufferedMs += chunk.durationMs;
         while (bufferedMs > MAX_BUFFER_MS) bufferedMs -= chunks.shift()?.durationMs ?? bufferedMs;
       }
-      closeNewest(nowMs);
-      return settle(nowMs);
+      return settle();
     },
-    untimedText(text, nowMs) {
-      if (text.trim() !== "") wordAt = nowMs;
+    untimedText(text) {
+      if (text.trim() !== "") wordPos = pos;
     },
     text(fragment, nowMs) {
-      if (fragment.text.trim() !== "") wordAt = nowMs;
+      if (fragment.text.trim() !== "") wordPos = pos;
       const continues = !/^\s/.test(fragment.text);
       for (const [index, raw] of fragment.text.split(/\s+/).entries()) {
         if (raw === "") continue;
@@ -618,6 +628,7 @@ export function makeResultRelay(): ResultRelay {
           newest.raw += raw;
           newest.norms = matchWords(newest.raw);
           newest.end = Math.max(newest.end, fragment.end);
+          newest.atPos = pos;
           newest.at = nowMs;
         } else {
           if (newest !== undefined) newest.closed = true;
@@ -626,6 +637,8 @@ export function makeResultRelay(): ResultRelay {
             norms,
             start: fragment.start,
             end: fragment.end,
+            firstPos: pos,
+            atPos: pos,
             firstAt: nowMs,
             at: nowMs,
             closed: false,
@@ -645,15 +658,10 @@ export function makeResultRelay(): ResultRelay {
         words.shift();
         base += 1;
       }
-      return match === null ? null : settle(nowMs);
+      return match === null ? null : settle();
     },
-    tick(nowMs) {
-      closeNewest(nowMs);
-      const open = stretches.at(-1);
-      if (open !== undefined && !open.closed && nowMs - lastChunkAt >= AUDIO_GONE_MS) {
-        open.closed = true;
-      }
-      return settle(nowMs);
+    tick() {
+      return settle();
     },
   };
 }
