@@ -10,7 +10,9 @@ import {
   spokenCard,
   startedSaying,
 } from "./voicePrompts.ts";
-import { DATABASE_QUESTION, voiceBrief, voiceCard } from "./voiceTestCards.ts";
+import { DATABASE_QUESTION, SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
+
+const POSTS = 'Posts "Release 1.4 is out" to #eng in Slack as you.';
 
 describe("followLine", () => {
   const login = voiceCard();
@@ -91,6 +93,41 @@ describe("spokenCard", () => {
     assert.isAtMost(long.length, 1_400);
     assert.isTrue(
       long.endsWith(`The checks passed. ${CEO_QUESTION_UNREAD_REASON} Or say skip to move on.`),
+    );
+  });
+
+  it("says what an option does outside the thread right after offering it, and nothing for the rest", () => {
+    const slack = voiceCard({ brief: { status: "ready", brief: voiceBrief(SLACK_OPTIONS) } });
+    assert.strictEqual(
+      spokenCard(slack),
+      `Fix the flaky login test. The login test fix is pushed and its checks passed. Option one: Merge it. Option two: Post the update. ${POSTS}`,
+    );
+  });
+
+  it("says once, after the options, what every option shares, as when the writer couldn't check", () => {
+    const unchecked =
+      "Not checked: written from the run summary, so what this does outside the thread is unknown.";
+    const options = voiceBrief().options.map((option) => ({ ...option, outsideEffect: unchecked }));
+    assert.strictEqual(
+      spokenCard(voiceCard({ brief: { status: "ready", brief: voiceBrief(options) } })),
+      `Fix the flaky login test. The login test fix is pushed and its checks passed. Option one: Merge it. Option two: Merge, check tomorrow. Option three: Done here. For every option: ${unchecked}`,
+    );
+  });
+
+  it("cuts a long brief, never an option or what it does outside the thread", () => {
+    const long = spokenCard(
+      voiceCard({
+        brief: {
+          status: "ready",
+          brief: voiceBrief(SLACK_OPTIONS, "The checks passed. ".repeat(100)),
+        },
+      }),
+    );
+    assert.isAtMost(long.length, 1_400);
+    assert.isTrue(
+      long.endsWith(
+        `The checks passed. Option one: Merge it. Option two: Post the update. ${POSTS}`,
+      ),
     );
   });
 
