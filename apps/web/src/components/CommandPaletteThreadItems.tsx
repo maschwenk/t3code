@@ -34,6 +34,7 @@ import { useThreadSearch } from "../state/queries";
 import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { ThreadIcon } from "./ThreadIcon";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "../timestampFormat";
@@ -139,7 +140,13 @@ function useThreadActionItems(input: {
         : {}),
       ...(activeThread ? { activeThread } : {}),
       projectByKey,
-      icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+      icon: (thread) => (
+        <ThreadIcon
+          environmentId={thread.environmentId}
+          icon={thread.icon}
+          fallback={<MessageSquareIcon className={ITEM_ICON_CLASS} />}
+        />
+      ),
       renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} />,
       renderTrailingContent: (thread) => (
         <>

@@ -96,6 +96,22 @@ export interface CompletionTriageResult {
   notify: boolean;
 }
 
+export interface ThreadIconPickInput {
+  cwd: string;
+  title: string;
+  /** `icons` answers with one of `candidates`; `emoji` with one emoji not in `avoid`. */
+  mode: "icons" | "emoji";
+  candidates: ReadonlyArray<string>;
+  avoid: ReadonlyArray<string>;
+  /** Set on a retry after the first answer repeated an icon another thread uses. */
+  rejected?: string;
+  modelSelection: ModelSelection;
+}
+
+export interface ThreadIconPickResult {
+  icon: string;
+}
+
 export interface CompletionSummaryInput {
   cwd: string;
   /** The thread's title, which the alert already shows above the summary. */
@@ -329,6 +345,11 @@ export interface ProviderTextGeneration {
   readonly summarizeCompletion: (
     input: CompletionSummaryInput,
   ) => Effect.Effect<CompletionSummaryResult, TextGenerationError>;
+
+  /** One icon for a thread's title, from the candidates or as an emoji. */
+  readonly pickThreadIcon: (
+    input: ThreadIconPickInput,
+  ) => Effect.Effect<ThreadIconPickResult, TextGenerationError>;
 
   /** Whether an armed watch is checking the thing its thread is waiting for. */
   readonly reviewWatch: (

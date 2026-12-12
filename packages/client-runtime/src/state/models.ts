@@ -237,6 +237,8 @@ export interface EnvironmentThreadShell {
   readonly pinnedAt: string | null;
   readonly autoSettleDisabledAt?: string | null;
   readonly autoRenameDisabledAt?: string | null;
+  /** Shown before the title; absent from servers without thread icons. */
+  readonly icon?: OrchestrationV2ThreadShell["icon"];
   /** The latest run was quiet; read state and inbox order use `shownRun` instead. */
   readonly quietRun?: OrchestrationV2QuietRun | null;
   readonly pinOrderKey: string | null;
@@ -414,6 +416,7 @@ export function presentThreadShell(
     quietRun: thread.quietRun ?? null,
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
+    ...(thread.icon == null ? {} : { icon: thread.icon }),
     ...(thread.tags === undefined ? {} : { tags: thread.tags }),
     ...(thread.lastVisitedAt === undefined
       ? {}

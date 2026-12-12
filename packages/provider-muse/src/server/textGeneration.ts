@@ -32,6 +32,7 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildCompletionSummaryPrompt,
+  buildThreadIconPrompt,
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
   buildSettlementReplyPrompt,
@@ -419,6 +420,15 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       modelSelection: input.modelSelection,
     });
   });
+  const pickThreadIcon: ProviderTextGeneration["pickThreadIcon"] = Effect.fn(
+    "MuseTextGeneration.pickThreadIcon",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "pickThreadIcon",
+      ...buildThreadIconPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+  });
   const reviewWatch: ProviderTextGeneration["reviewWatch"] = Effect.fn(
     "MuseTextGeneration.reviewWatch",
   )(function* (input) {
@@ -472,6 +482,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateReviewGuide,
     triageCompletion,
     summarizeCompletion,
+    pickThreadIcon,
     reviewWatch,
     checkSettlementReply,
     suggestNextPrompt,

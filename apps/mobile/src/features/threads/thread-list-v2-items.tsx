@@ -30,6 +30,7 @@ import {
 import {
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ThreadIcon,
   type ThreadLoadEntry,
 } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -56,6 +57,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { ThreadIconMark } from "../../components/ThreadIcon";
+import { serverEnvironment } from "../../state/server";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -1046,6 +1049,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     (threads) => threads.has(thread.id),
   );
   const isRegeneratingTitle = thread.titleRegeneration != null;
+  const threadIconsShown = useAtomValue(
+    serverEnvironment.threadIconsShownAtom(thread.environmentId),
+  );
+  const titleIcon = threadIconsShown ? (thread.icon ?? null) : null;
   const timeLabel = pendingSync ? gt`Waiting to sync` : props.timeLabel;
   const { snoozeWakeLabelText } = props;
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
@@ -1612,6 +1619,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
+    titleIcon,
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
@@ -1814,18 +1822,23 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             </View>
           ) : null}
           <View className="min-w-0 flex-1">
-            <Text
-              className={cn(
-                "text-base",
-                selected
-                  ? selectedThreadRowColors.foregroundClassName
-                  : rowAppearance.mutedForegroundClassName,
-                isRegeneratingTitle && "opacity-55",
-              )}
-              numberOfLines={1}
-            >
-              {thread.title}
-            </Text>
+            <View className="min-w-0 flex-row items-center gap-1.5">
+              {titleIcon ? (
+                <ThreadIconMark icon={titleIcon} size={metrics.projectIconSize} />
+              ) : null}
+              <Text
+                className={cn(
+                  "min-w-0 shrink text-base",
+                  selected
+                    ? selectedThreadRowColors.foregroundClassName
+                    : rowAppearance.mutedForegroundClassName,
+                  isRegeneratingTitle && "opacity-55",
+                )}
+                numberOfLines={1}
+              >
+                {thread.title}
+              </Text>
+            </View>
             {providerNameLabel ? (
               <Text
                 className={cn(
@@ -1947,6 +1960,8 @@ export function useThreadRowMetrics() {
 export interface ThreadRowItemContent {
   readonly environmentId: EnvironmentId;
   readonly title: string;
+  /** Drawn before the title; null when the thread has none or icons are off. */
+  readonly titleIcon?: ThreadIcon | null;
   readonly titleClassName: string;
   readonly project:
     | (Pick<
@@ -1997,8 +2012,8 @@ export function threadRowItemNode(
 ): ReactNode {
   const { metrics, tone, project, pr, agents } = content;
   switch (token.id) {
-    case "title":
-      return (
+    case "title": {
+      const title = (
         <Text
           className={content.titleClassName}
           numberOfLines={token.form === "truncate" ? 1 : 2}
@@ -2007,6 +2022,17 @@ export function threadRowItemNode(
           {content.title}
         </Text>
       );
+      return content.titleIcon ? (
+        <View className="min-w-0 flex-row items-start gap-1.5">
+          <View className="justify-center" style={{ height: metrics.titleLineHeight }}>
+            <ThreadIconMark icon={content.titleIcon} size={metrics.projectIconSize} />
+          </View>
+          <View className="min-w-0 shrink">{title}</View>
+        </View>
+      ) : (
+        title
+      );
+    }
     case "projectIcon":
       return project ? (
         <View className="justify-center" style={{ height: metrics.titleLineHeight }}>

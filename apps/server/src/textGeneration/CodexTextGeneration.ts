@@ -77,6 +77,7 @@ const CODEX_THREAD_SOURCE = {
   generateTranscriptionPostProcessing: "transcription_post_processing",
   triageCompletion: "triage_completion",
   summarizeCompletion: "summarize_completion",
+  pickThreadIcon: "pick_thread_icon",
   reviewWatch: "review_watch",
   checkSettlementReply: "check_settlement_reply",
   suggestNextPrompt: "suggest_next_prompt",
