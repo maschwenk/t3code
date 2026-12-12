@@ -36,7 +36,8 @@ export function CeoVisitAfterDwell(props: {
 
 /**
  * An answer, settle or snooze the voice takes on a card counts as acting on it, as a click does, so
- * its thread counts as visited at once. A skip or open (`done`) and a `stale` action change nothing.
+ * its thread counts as visited at once, even with the window in the back. A skip or open (`done`)
+ * and a `stale` action change nothing.
  */
 export function useCeoVoiceActionVisit(
   environmentId: EnvironmentId,

@@ -1340,7 +1340,7 @@ function VoiceVisitingPage(props: { readonly voice: FakeVoiceActions }) {
 }
 
 describe("CEO mode voice actions", () => {
-  it("visit a thread at once when the voice answers its card, but not when the voice skips it or changes nothing", async () => {
+  it("visit a thread at once when the voice answers its card, even with the window in the back, but not when the voice skips it or changes nothing", async () => {
     const lastVisit = "2026-12-11T14:00:00.000Z";
     const finished = "2026-12-11T14:30:00.000Z";
     const ids = ["thread-voice-answered", "thread-voice-skipped", "thread-voice-stale"];
@@ -1369,12 +1369,16 @@ describe("CEO mode voice actions", () => {
         }
       }),
     );
+    // The user talks to the voice from another app: this window is visible but not in front.
+    using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    using _visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const voice = new FakeVoiceActions();
     await using _screen = await render(
       <AppAtomRegistryProvider>
         <VoiceVisitingPage voice={voice} />
       </AppAtomRegistryProvider>,
     );
+    await act(() => window.dispatchEvent(new Event("blur")));
 
     await act(() => {
       voice.report("thread-voice-skipped", "done");
