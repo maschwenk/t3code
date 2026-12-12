@@ -464,6 +464,12 @@ export async function pickComposerMedia(input: {
   let result: Awaited<ReturnType<typeof imagePicker.launchImageLibraryAsync>>;
   try {
     if (fromCamera) {
+      // iOS ends the app, instead of rejecting, when it opens a camera the device lacks
+      // (the simulator). Android emulators have a virtual camera.
+      const device = await import("expo-device");
+      if (!device.isDevice && device.osName !== "Android") {
+        return { attachments: [], error: m(msg("This device has no camera.")) };
+      }
       // launchCameraAsync rejects instead of prompting when camera access hasn't been granted.
       const permission = await imagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
