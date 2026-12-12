@@ -668,6 +668,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("cards ahead briefs written in advance background depth prefetch")],
   },
   {
+    id: "ceo-brief-notes",
+    title: msg("CEO mode brief notes"),
+    fork: true,
+    ceoModeOnly: true,
+    to: "/settings/labs",
+    targetId: "ceo-mode",
+    scope: "environment",
+    searchTerms: [msg("brief writer notes file instructions context prompt")],
+  },
+  {
     id: "ceo-voice-endpoint",
     title: msg("Realtime voice endpoint"),
     fork: true,

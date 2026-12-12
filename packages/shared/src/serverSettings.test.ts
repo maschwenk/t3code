@@ -18,6 +18,7 @@ import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
   defaultCeoBriefModelSelection,
+  defaultCeoVoiceModelSelection,
   defaultNextStepPillsModelSelection,
   fallbackTextGenerationModelSelection,
   modelPreferencesMigrationPatch,
@@ -732,5 +733,31 @@ describe("defaultCeoBriefModelSelection", () => {
         textGenerationModelSelection: titles,
       }),
     ).toEqual(titles);
+  });
+});
+
+describe("defaultCeoVoiceModelSelection", () => {
+  it("answers spoken requests with Claude Sonnet at low effort on an enabled Claude instance", () => {
+    const claude = ProviderInstanceId.make("claude_work");
+    expect(
+      defaultCeoVoiceModelSelection({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true, config: {} },
+        },
+        textGenerationModelSelection: createModelSelection(
+          ProviderInstanceId.make("codex"),
+          "gpt-6-luna",
+        ),
+      }),
+    ).toEqual(createModelSelection(claude, "claude-sonnet-5-5", [{ id: "effort", value: "low" }]));
+  });
+
+  it("uses the built-in Claude instance on a fresh install, never another provider's title model", () => {
+    expect(defaultCeoVoiceModelSelection(DEFAULT_SERVER_SETTINGS)).toEqual(
+      createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-sonnet-5-5", [
+        { id: "effort", value: "low" },
+      ]),
+    );
   });
 });

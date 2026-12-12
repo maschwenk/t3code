@@ -61,6 +61,7 @@ import {
 import { ReviewCommentComposerSheet } from "./features/review/ReviewCommentComposerSheet";
 import { ReviewSheet } from "./features/review/ReviewSheet";
 import { ThreadTerminalRouteScreen } from "./features/terminal/ThreadTerminalRouteScreen";
+import { CeoModeRouteScreen } from "./features/ceoMode/CeoModeRouteScreen";
 import { DevicePreviewRouteScreen } from "./features/devices/DevicePreviewRouteScreen";
 import { BrowserPreviewRouteScreen } from "./features/browser/BrowserPreviewRouteScreen";
 import { LocalPreviewRouteScreen } from "./features/browser/LocalPreviewRouteScreen";
@@ -757,6 +758,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: LocalPreviewRouteScreen,
       linking: "environments/:environmentId/local-preview",
       options: immersiveRoute({ fullWidth: true }),
+    }),
+    // Full screen; the card view leaves on its own swipe down, since its card takes the drag.
+    CeoMode: createNativeStackScreen({
+      screen: CeoModeRouteScreen,
+      options: immersiveRoute(),
     }),
     ThreadReview: createNativeStackScreen({
       screen: ReviewSheet,

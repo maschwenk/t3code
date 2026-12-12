@@ -1,4 +1,11 @@
 {
+  "6bd765154b2ec517": ["New record: ", ["count"], " threads working at once"],
+  "ad52ab194b9a3dd3": ["New record: ", ["hours"], " working hours in a day"],
+  "d487dd1bd46c111f": ["New best combo: ", ["count"], " answers in a row"],
+  "0f31682a17c49180": [["used"], "% used"],
+  "de441bdbd02652f1": ["On pace for ", ["projected"], "%, runs out before the reset"],
+  "450eb8b556757a1d": ["On pace for ", ["projected"], "%, ", ["unused"], "% left unused"],
+  "569024f077ac0034": ["On pace for ", ["projected"], "%"],
   "58340a699c9ec941": "Side chat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],
@@ -9040,6 +9047,157 @@
   "984c25ffcae69300": "Add backend",
   "08570ee0982df89d": "Pairing...",
   "3bbae7c96b6cbfc3": "Open app",
+  "31a2fd03ea34ffed": ["Too late to undo: ", ["summary"]],
+  "5d1809c5ca117a35": "Leave settled",
+  "3ab9b1e0de1bc985": "Settle",
+  "1717208a2a27a3ca": "Snooze to 8 AM",
+  "73e57d4ff318c633": "Skip",
+  "9748d5db7dbcc99c": "Reply",
+  "5a05ba662c84ec16": "Current card",
+  "e22d59ae7c4c035b": ["Every answer, outside this thread: ", ["effect"]],
+  "c9f6fab93f8e9c38": "Answers",
+  "4d4bd3bc09094be8": ["Message for ", ["label"]],
+  "81a8067b4922e7f8": "Card actions",
+  "3c5bd60cebed6cdb": ["Reply to ", ["title"]],
+  "290a918d8580600d": "Type the answer to its question",
+  "7aa90723137be652": "Type a message for the thread",
+  "df86d0973b334280": "Needs your approval",
+  "26ea1bc60a71e117": "Waiting on you",
+  "f10dbc76fdde629f": "Finished",
+  "fad8eaf1d6cdd800": "Idle",
+  "2d11c63f9cf063f6": "Settled too early?",
+  "2a1adc374948a52f": "Nothing needs you",
+  "5a5df7abd63f7b55": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 working",
+        "other": ["All ", ["count"], " working"]
+      }
+    ]
+  ],
+  "d4761b92972a173d": "No threads are working. A chime plays when one needs you.",
+  "478c59b5f914cf19": "A chime plays when one needs you.",
+  "fffffb43e4bafe59": [
+    "This session: ",
+    [
+      "count",
+      "plural",
+      {
+        "=1": "1 card",
+        "other": [["count"], " cards"]
+      }
+    ],
+    ", ",
+    ["sent"],
+    " sent, ",
+    ["settled"],
+    " settled, ",
+    ["snoozed"],
+    " snoozed"
+  ],
+  "d284233b9dd26708": "Voice: nothing changed",
+  "167792fb9ddcd680": "Voice did this",
+  "608c411bd4deccc2": ["Undo: ", ["summary"]],
+  "cec1859d46cb47dd": "Actions you can still undo",
+  "77dae62885d7e0db": "Loading the line…",
+  "b6626bd79c0b1dda": "skipped once",
+  "42bb0b6edbdaca04": "Approve or decline it in the thread.",
+  "fe1b835373279a05": "Answer it in the thread.",
+  "74e6e02f784faf53": "It can be settled once its question has an answer.",
+  "ed67535e47a195ec": [
+    "Outside this thread: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8a29faafd61683ed": "Send",
+  "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
+  "5e3f9ee19609aeaf": [
+    "Up next: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1abb8d0133c082c1": "This card is next to be written.",
+  "6306dc0a6252a65d": [
+    "Writing this card, started ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a37effd042fe068a": [
+    "Could not write this card: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "905e209aa6a9fab0": "Needs nothing from you.",
+  "343dc88bd431f42e": [
+    "Needs: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
+  "9b20b0b34432a10a": "Loose ends",
+  "682862bcd066aaa5": "No owner",
+  "fb87e88574564615": [
+    "Covered by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9f92be237b05e194": "Costs money",
+  "a0d21e8610f40e42": "Undo",
+  "52bdb093e5c65ba2": "CEO mode breadcrumb",
+  "d3edc56f71df546b": "The card action did not reach the machine.",
+  "c973afd5fbb78529": [["toGo"], " to go"],
+  "aa164dcadddaa3f7": [["working"], " working"],
+  "64d54798c74b2b04": ["Lost touch with CEO mode, so this is the last line it sent: ", ["error"]],
+  "559d9ab427e7e56d": "Card",
+  "65b85cbbcd9394f9": "The undo did not reach the machine.",
+  "1c96eb582a1d7534": "Text",
+  "e8390228d598643b": "Read aloud",
+  "6d0e30f2ed8ef3cc": "Voice",
+  "416842b3691f2186": "How CEO mode talks to you",
+  "0d47b93f15ba00f4": [["mode"], " needs a newer version on this machine"],
+  "33059c5f551d678f": "CEO mode",
+  "a9a2220a7676e90e": "No environment connected",
+  "159106deb5fe0897": "CEO mode shows up once this app is connected to the machine running your threads.",
+  "18a9957c94d6f880": "CEO mode is off",
+  "4f17ff31b510742a": [
+    "Turn it on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "caeebd097e78db7c": "CEO mode was turned off",
+  "34c10a33cf85a12a": [
+    "Turn it back on in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Labs"
+    },
+    "."
+  ],
+  "843db77785cda4c1": "CEO mode",
+  "b6de299df2defd7e": ["CEO mode, ", ["count"], " to go"],
+  "4963c6955bddfb92": "Loading the thread…",
   "4ece402ab42212cd": [["seconds"], "s"],
   "8e4c1631604e90ae": [["minutes"], "m ", ["seconds"], "s"],
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
@@ -10417,7 +10575,6 @@
   "4dd4656ecbf1e048": "Set up",
   "f70dcd91536eb023": "Context window",
   "000eb0d8ff801e9b": "Context",
-  "0f31682a17c49180": [["used"], "% used"],
   "dd447f5d45485234": [["usedTokens"], " tokens used"],
   "a082cfba804653ff": ["Context: ", ["used"], "% used"],
   "c881c77ced4aa81e": ["Context: ", ["usedTokens"], " tokens used"],
@@ -12052,7 +12209,6 @@
   "8fb4451717425201": "Video preview",
   "2d65ecab1d4b2e9e": "Audio preview",
   "6b15826a94660c9d": "Pause narration",
-  "e8390228d598643b": "Read aloud",
   "db2ceba8607de735": "Could not play narration.",
   "23bbde5000dbfcac": ["Chapter ", ["number"]],
   "2eadad21918d4f2e": "Previous chapter",
@@ -15815,7 +15971,6 @@
   ],
   "4bf700ad94c0c486": "I've added the shortcut",
   "9a371bc5b204c437": "Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CEO mode closed.",
-  "843db77785cda4c1": "CEO mode",
   "8a656a5dc0891e97": "Brief model not saved",
   "446952bf3a278872": "The model and effort that read a stalled thread and write its card. Higher effort writes better briefs but takes longer. Each brief is kept until its thread changes.",
   "5ba95f54dcb81e12": "CEO mode brief model",
@@ -15823,6 +15978,8 @@
   "15a094a35f7c07a5": "Reset read-ahead to default",
   "a906916f173a4353": "Cards read ahead",
   "bb45f1f3e73b1a88": "Mixed",
+  "f25c654c14b8b060": "A text file on this machine that every brief writer reads before the thread, for context only you have, such as where repositories moved. Leave it empty for none.",
+  "4cbe1fb75ad9e9ac": "Brief writer notes file",
   "42c1cdacdb71bdef": "Base URL of the realtime voice endpoint CEO mode talks through. Leave it empty to keep voice off.",
   "e2cc610dca6e1131": "Realtime voice endpoint",
   "df624927ea83832e": "Sent only to the realtime voice endpoint above. Changing the endpoint clears a saved key.",
@@ -17076,6 +17233,12 @@
   "81af34b9e2bb4ed7": "Thread: Pin",
   "8298dd9ebe225f36": "Thread: Regenerate Title",
   "e1fd2948276c18e3": "Thread: Undo",
+  "98ba8cad7152a47a": "CEO mode: Settle",
+  "57f555bfc7f5d4e4": "CEO mode: Snooze to 8 AM",
+  "f4204ff99630190a": "CEO mode: Skip",
+  "17438e516674d507": "CEO mode: Open thread",
+  "98374e5d4e418552": "CEO mode: Reply",
+  "f28ff2b3329c3ebc": "CEO mode: Microphone",
   "a3bcedcc70a86ee9": "Usage: Cost",
   "b8816b28178657f0": "Usage: Tokens",
   "933f40af3b5876b3": "Usage: Limits",
@@ -17088,6 +17251,7 @@
   "12d674360d35e41c": "Preview: Find on Page",
   "1ff0e38c0910f5b9": ["Thread: Jump: ", ["n"]],
   "e4578896f73e2944": ["Model Picker: Jump: ", ["n"]],
+  "e51ec5ca695bf7c9": ["CEO mode: Answer ", ["n"]],
   "c173c8bbc749f2b9": ["Run Script: ", ["name"]],
   "1e7d2b8d44b85e9a": "Search keybindings",
   "780aba71ed14255d": ["Unknown condition: ", ["condition"]],
@@ -20681,6 +20845,8 @@
   "de162c5ff5cdf18c": "card brief writer model opus summary",
   "ddbcc2ad465f4097": "CEO mode read-ahead",
   "220a7810eb6b972e": "cards ahead briefs written in advance background depth prefetch",
+  "cb8e6e19ed7e82bd": "CEO mode brief notes",
+  "c893a36a66187fbe": "brief writer notes file instructions context prompt",
   "973934131f6276a5": "CEO mode voice talk speak realtime base url",
   "6b19d0401c5533e2": "CEO mode voice talk speak realtime secret token credential",
   "17a53caae154d0a6": "CEO mode voice speaker sound name cedar",
@@ -22112,7 +22278,6 @@
   "9dfd96ff959515b2": "Agent",
   "994e0d1af89fc587": [["step"], " · transcript"],
   "16f1a3f1b6ae2035": "This thread is no longer there.",
-  "4963c6955bddfb92": "Loading the thread…",
   "11dd359b78813cb2": "Workflows breadcrumb",
   "6dee991a67aeabcf": "Environment",
   "aef880ea5764d8c4": "Select a run first",
@@ -22146,6 +22311,111 @@
   "819c3ca502415a0b": "The local environment is disabled.",
   "79183ccad52902e4": "Terminal input",
   "44d5235a44eca3e1": "Terminal scrollback",
+  "140590becbf5d6da": [["name"], " ", ["window"], ": ", ["pace"]],
+  "69e63a80f2a66318": [
+    "Input and output tokens per minute across every thread, over the last ",
+    ["minutes"],
+    " minutes"
+  ],
+  "4370433d29ed2ace": [
+    "Counting started less than ",
+    ["minutes"],
+    " minutes ago, so this reads low for now"
+  ],
+  "02af22526cedffd1": "tokens/min",
+  "15545829563e66cd": "warming up",
+  "29ba2aa8d94c9caf": [["title"], ", starting"],
+  "b36a55814040c4f7": "working",
+  "999cb4c6ee9f4d68": "Working threads",
+  "3c07c4f6f5629371": [
+    "record ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "aac13e88a6b87131": "Fleet",
+  "66759dcc1078e816": "Turn CEO mode sounds on",
+  "b2ce6cd9e21ff35b": "Mute CEO mode sounds",
+  "ab92d0d0077196c0": [["count"], " answers in a row"],
+  "f89b76da6e86c1c4": "Answers in a row, each within a minute of the last. Answer the next card before the ring runs out.",
+  "7253c6e6b8b65f6f": "Today and best days",
+  "76482480611ff80d": "Most working at once",
+  "9d6fd9556ce6e5a9": "Working hours",
+  "534bdd2787eaa4ce": "Best combo",
+  "26918a137078767a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "today"
+    }
+  ],
+  "29464afd32085e46": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        "on",
+        " ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "db046871e24073f1": "Today",
+  "16b54747bdf083a6": "Best day",
+  "c57d3045765eefce": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cards answered today"
+  ],
+  "c21065b7824412ba": "What was said",
+  "dcd2c98df454697e": "Type to the voice",
+  "39cd0ab05c41de84": "Type to the voice, such as \"go with option two\"",
+  "c0c6cc4c43ead4e8": "Send to the voice",
+  "46f322f6c49efd00": ["Voice today: ", ["spent"], " of ", ["cap"]],
+  "2bb8f122dc558a0f": "Paused while this window was hidden",
+  "abfc65ee809fe667": "Live · speaking",
+  "4e2e0f47e51f52f4": "Live · working on it",
+  "bf9b67abb92945dc": "Live · hearing you",
+  "d474c62fbe0461fe": "Live · listening",
+  "98d26030e7802050": "Live · reading aloud, mic off",
+  "3492c8da0be32964": "Asleep · talk or press a key to wake it",
+  "c8e2cdee7f568093": "Asleep · press a key to wake it",
+  "b9c1ba5bae52090d": "Voice reached today's cap",
+  "58fe16531a25f40d": "Voice stopped",
+  "77200693c232c6ff": "You said:",
+  "af09545a2e3675f5": "Voice said:",
+  "60ecffe57cde70e2": "Not heard:",
+  "6a1199fef2eda098": "Voice reached today's spending cap, so CEO mode is back to text until tomorrow.",
+  "369f6bb91ee308c4": "Voice isn't set up on this machine yet: it needs a realtime voice endpoint and an API key.",
+  "a1f32a7a4f425a84": "CEO mode was switched off on this machine.",
+  "4ef3004e59a86c1f": "This connection isn't allowed to use voice.",
+  "60675e8aa8e925dc": "Voice stopped, so CEO mode is back to text.",
+  "9168bff3516684c6": "Mic on",
+  "2f0f72517fe1d5d0": "Mic off",
+  "f600a46487bfd2a9": "(typed)",
+  "313f55936dc7b2f2": "Voice can't reach the realtime voice endpoint right now.",
+  "946e30a12b4a36bf": "Voice lost its connection to this machine.",
+  "c3465514273194f2": "The machine ended this voice session.",
+  "3c0e045653e7004d": "The microphone is blocked, so voice reads aloud. Allow it for this app, then turn the mic on.",
+  "80aa0834ac31ee9d": "No microphone found, so voice reads aloud. Plug one in, then turn the mic on.",
+  "5d6242a6181ae6d3": "The microphone stopped working, so voice reads aloud. Turn the mic on to retry.",
+  "0835f9499b3c3e3a": "Open Settings → Labs",
   "b10c32722fb81062": ["Slide ", ["number"]],
   "d27c0abf15356201": "This browser cannot draw slides.",
   "687612b219717474": "Preview limited to presentations with 1 to 500 slides.",

@@ -259,10 +259,14 @@ import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
 import * as NextStepProfile from "./orchestration-v2/NextStepProfile.ts";
 import * as NextStepOffers from "./persistence/NextStepOffers.ts";
-import * as BriefWriter from "./ceoMode/BriefWriter.ts";
+import * as BriefAgent from "./ceoMode/BriefAgent.ts";
 import * as CeoMode from "./ceoMode/CeoMode.ts";
 import * as CeoStore from "./ceoMode/CeoStore.ts";
 import * as CeoThreadSource from "./ceoMode/CeoThreadSource.ts";
+import * as CeoVoice from "./ceoMode/voice/CeoVoice.ts";
+import * as CeoVoiceClaude from "./ceoMode/voice/CeoVoiceClaude.ts";
+import * as CeoVoiceStore from "./ceoMode/voice/CeoVoiceStore.ts";
+import * as LiveVoiceLink from "./ceoMode/voice/LiveVoiceLink.ts";
 import * as QuietRunRecorder from "./orchestration-v2/QuietRunRecorder.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
@@ -721,11 +725,25 @@ const layerAlertText = AlertText.layer.pipe(Layer.provide(ProjectionStoreV2.laye
 
 const layerCeoMode = CeoMode.layer.pipe(
   Layer.provide(
-    BriefWriter.layerSummary.pipe(Layer.provide(layerAlertText), Layer.provide(layerNextStepPills)),
+    BriefAgent.layerAgent.pipe(
+      Layer.provide(BriefAgent.layerThreadTools),
+      Layer.provide(layerAlertText),
+      Layer.provide(layerNextStepPills),
+    ),
   ),
   Layer.provide(CeoThreadSource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   Layer.provide(CeoStore.layer),
   Layer.provide(NextStepOffers.layer),
+);
+
+// The same CEO mode value as the WebSocket's, so voice acts on the line every client sees.
+const layerCeoVoice = CeoVoice.layer.pipe(
+  Layer.provide(layerCeoMode),
+  Layer.provide(CeoVoiceStore.layer),
+  Layer.provide(CeoVoiceClaude.layer.pipe(Layer.provide(SecretResolver.layer))),
+  Layer.provide(LiveVoiceLink.layer),
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(SecretResolver.layer),
 );
 
 const layerNextStepProfileWorker = Layer.effectDiscard(
@@ -802,6 +820,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(layerNextStepPills),
   ),
   layerCeoMode,
+  layerCeoVoice,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,

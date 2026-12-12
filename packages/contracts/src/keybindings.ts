@@ -34,6 +34,25 @@ export const MODEL_PICKER_JUMP_KEYBINDING_COMMANDS = [
 export type ModelPickerJumpKeybindingCommand =
   (typeof MODEL_PICKER_JUMP_KEYBINDING_COMMANDS)[number];
 
+/** Picks one of the current CEO mode card's numbered answers. */
+export const CEO_OPTION_KEYBINDING_COMMANDS = [
+  "ceo.option.1",
+  "ceo.option.2",
+  "ceo.option.3",
+  "ceo.option.4",
+] as const;
+export type CeoOptionKeybindingCommand = (typeof CEO_OPTION_KEYBINDING_COMMANDS)[number];
+
+const CEO_KEYBINDING_COMMANDS = [
+  ...CEO_OPTION_KEYBINDING_COMMANDS,
+  "ceo.settle",
+  "ceo.snooze",
+  "ceo.skip",
+  "ceo.open",
+  "ceo.reply",
+  "ceo.mic",
+] as const;
+
 const THREAD_KEYBINDING_COMMANDS = [
   "thread.stop",
   "thread.steerQueuedMessage",
@@ -118,6 +137,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "usage.period.week",
   "usage.period.month",
   "usage.period.quarter",
+  ...CEO_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
 ] as const;

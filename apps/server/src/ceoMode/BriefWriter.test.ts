@@ -6,7 +6,7 @@ import * as Stream from "effect/Stream";
 
 import * as NextStepPills from "../orchestration-v2/NextStepPills.ts";
 import * as AlertText from "../push/alertText.ts";
-import { BriefWriter, clipOptionLabel, layerSummary } from "./BriefWriter.ts";
+import { BriefWriter, clipOptionLabel, makeSummaryWriter } from "./BriefWriter.ts";
 import { threadShell } from "./testkit.ts";
 
 describe("option labels from next-step pills", () => {
@@ -30,7 +30,10 @@ describe("option labels from next-step pills", () => {
 });
 
 describe("the built-in summary writer", () => {
-  const layer = layerSummary.pipe(
+  const layer = Layer.effect(
+    BriefWriter,
+    makeSummaryWriter.pipe(Effect.map((write) => BriefWriter.of({ write }))),
+  ).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(

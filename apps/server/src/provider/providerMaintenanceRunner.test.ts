@@ -622,6 +622,7 @@ describe("providerMaintenanceRunner", () => {
           checkSettlementReply: () => Effect.die("unused"),
           suggestNextPrompt: () => Effect.die("unused"),
           summarizeNextStepProfile: () => Effect.die("unused"),
+          ceoVoiceTurn: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generateThreadTitle: () =>
             Effect.sync(() => {

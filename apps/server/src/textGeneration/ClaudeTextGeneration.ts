@@ -41,6 +41,7 @@ import { readClaudeUserSettings } from "../provider/Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { installReadOnlyGh, READ_ONLY_GH } from "./readOnlyGh.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 /** `--tools` takes bare names; patterns go in the allow list. */
@@ -56,6 +57,67 @@ const CLAUDE_INVESTIGATION_ALLOWED = [
 ].join(",");
 // Denies override allows; block git --output/-o because allowed trailing args can otherwise write anywhere.
 const CLAUDE_INVESTIGATION_DENIED = ["Bash(git * --output*)", "Bash(git * -o *)"].join(",");
+
+/** The name a brief agent's T3 MCP server goes by, so its tools are `mcp__t3-code__<tool>`. */
+const CLAUDE_BRIEF_MCP_SERVER = "t3-code";
+/**
+ * Everything a brief agent may call: five T3 reads and read commands of `./gh`, which also checks
+ * them itself. The GitHub CLI under any other name is refused.
+ */
+const CLAUDE_BRIEF_ALLOWED: ReadonlyArray<string> = [
+  ...[
+    "t3_thread_read",
+    "t3_thread_list",
+    "list_thread_pull_requests",
+    "t3_thread_search",
+    "list_scheduled_tasks",
+  ].map((tool) => `mcp__${CLAUDE_BRIEF_MCP_SERVER}__${tool}`),
+  ...["pr view", "pr checks", "pr list", "repo view", "run view", "run list", "api"].map(
+    (command) => `Bash(${READ_ONLY_GH} ${command} *)`,
+  ),
+];
+/**
+ * Denies override allows, and back up `./gh`'s own checks: `gh api` writes when given a field,
+ * input or method, `--web` opens a browser and `--watch` never returns, `GH_HOST` and `GH_REPO`
+ * pick the server, a redirect or substitution would let an allowed command write, a changed
+ * directory would give `./gh` another meaning, and `~user` tells whether a user exists.
+ */
+const CLAUDE_BRIEF_DENIED: ReadonlyArray<string> = [
+  ...[
+    "api* -X*",
+    "api* --method*",
+    "api* -f*",
+    "api* -F*",
+    "api* --field*",
+    "api* --raw-field*",
+    "api* --input*",
+    "api* -H*",
+    "api* --header*",
+    "api graphql*",
+    "api*'-*",
+    'api*"-*',
+    "*--web*",
+    "* -w*",
+    "*--watch*",
+  ].map((pattern) => `Bash(${READ_ONLY_GH} ${pattern})`),
+  "Bash(*GH_HOST*)",
+  "Bash(*GH_REPO*)",
+  "Bash(*>*)",
+  "Bash(*$(*)",
+  "Bash(*`*)",
+  "Bash(*<(*)",
+  "Bash(*~*)",
+  ...["cd", "pushd", "popd", "env"].flatMap((command) => [
+    `Bash(${command})`,
+    `Bash(${command} *)`,
+  ]),
+];
+/**
+ * The shell a brief agent's commands run in. Bash passes a pattern that matches nothing, or
+ * `=name`, to `./gh` as written, which refuses it like any other value; zsh fails or expands it
+ * first, which would tell what exists on this machine.
+ */
+const CLAUDE_BRIEF_SHELL = "/bin/bash";
 
 /**
  * Settings for an investigation, which runs with `--setting-sources ""`: the user's settings file
@@ -92,6 +154,36 @@ const ClaudeOutputMessage = Schema.Struct({
   structured_output: Schema.optionalKey(Schema.Unknown),
 });
 const isClaudeOutputEnvelope = Schema.is(ClaudeOutputEnvelope);
+
+// What a result message says about the run, for the log line of an agent that read threads.
+const ClaudeTokenCount = Schema.optionalKey(Schema.Number);
+const decodeClaudeRunStats = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      num_turns: Schema.optionalKey(Schema.Number),
+      duration_ms: Schema.optionalKey(Schema.Number),
+      usage: Schema.optionalKey(
+        Schema.Struct({
+          input_tokens: ClaudeTokenCount,
+          output_tokens: ClaudeTokenCount,
+          cache_read_input_tokens: ClaudeTokenCount,
+          cache_creation_input_tokens: ClaudeTokenCount,
+        }),
+      ),
+      total_cost_usd: Schema.optionalKey(Schema.Number),
+      permission_denials: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            tool_name: Schema.String,
+            tool_input: Schema.optionalKey(
+              Schema.Struct({ command: Schema.optionalKey(Schema.String) }),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+);
 
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeClaudeOutput = Schema.decodeEffect(
@@ -213,23 +305,31 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     outputSchema: outputSchemaJson,
     modelSelection,
     investigate,
+    readThreads,
     attachments,
   }: TextGenerationOperations.Request<S>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
     S["DecodingServices"] | Scope.Scope
   > {
-    // One fixed folder: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
-    const titleDirectory = path.join(serverConfig.providerStatusCacheDir, "claude-title");
-    const workingDirectory =
+    // One fixed folder each: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
+    const fixedDirectory =
       operation === "generateThreadTitle"
-        ? yield* fileSystem.makeDirectory(titleDirectory, { recursive: true }).pipe(
-            Effect.as(titleDirectory),
+        ? path.join(serverConfig.providerStatusCacheDir, "claude-title")
+        : readThreads
+          ? path.join(serverConfig.providerStatusCacheDir, "claude-brief")
+          : undefined;
+    const workingDirectory =
+      fixedDirectory === undefined
+        ? cwd
+        : yield* fileSystem.makeDirectory(fixedDirectory, { recursive: true }).pipe(
+            Effect.as(fixedDirectory),
             Effect.mapError((cause) =>
-              normalizeCliError("claude", operation, cause, "Failed to create title directory"),
+              normalizeCliError("claude", operation, cause, "Failed to create working directory"),
             ),
-          )
-        : cwd;
+          );
+    // Both run with `--setting-sources ""`, so allow rules in the user's files cannot add tools.
+    const readOnlyAgent = investigate !== undefined || readThreads !== undefined;
     const catalog = yield* routeModelCatalog(yield* scopedModelCatalog, workingDirectory);
     const resolvedModelSelection = {
       ...modelSelection,
@@ -279,7 +379,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ),
     );
     const settings = {
-      ...(investigate
+      ...(readOnlyAgent
         ? investigationSettings(
             yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -298,17 +398,64 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       settings,
       "Failed to encode Claude CLI settings.",
     );
-    // The user's settings can hold credentials; a file keeps them out of the process list.
-    const settingsArgument = investigate
-      ? yield* fileSystem
-          .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
-          .pipe(
-            Effect.tap((filePath) => fileSystem.writeFileString(filePath, settingsJson)),
-            Effect.mapError((cause) =>
-              normalizeCliError("claude", operation, cause, "Failed to write Claude CLI settings"),
-            ),
-          )
+    // The user's settings and the thread tools' session can hold credentials; files keep them out
+    // of the process list.
+    const writeScopedJson = (prefix: string, json: string, detail: string) =>
+      fileSystem.makeTempFileScoped({ prefix, suffix: ".json" }).pipe(
+        Effect.tap((filePath) => fileSystem.writeFileString(filePath, json)),
+        Effect.mapError((cause) => normalizeCliError("claude", operation, cause, detail)),
+      );
+    const settingsArgument = readOnlyAgent
+      ? yield* writeScopedJson(
+          "t3code-claude-settings-",
+          settingsJson,
+          "Failed to write Claude CLI settings",
+        )
       : settingsJson;
+    const githubHosts = readThreads
+      ? yield* installReadOnlyGh({ directory: workingDirectory, env: claudeEnvironment }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+        )
+      : [];
+    const readOnlyAgentTools = readThreads
+      ? [
+          "--tools",
+          "Bash",
+          "--allowedTools",
+          CLAUDE_BRIEF_ALLOWED.join(","),
+          "--disallowedTools",
+          CLAUDE_BRIEF_DENIED.join(","),
+          "--mcp-config",
+          yield* writeScopedJson(
+            "t3code-claude-mcp-",
+            yield* encodeJsonForOperation(
+              operation,
+              {
+                mcpServers: {
+                  [CLAUDE_BRIEF_MCP_SERVER]: {
+                    type: "http",
+                    url: readThreads.threadTools.url,
+                    headers: { Authorization: readThreads.threadTools.authorization },
+                  },
+                },
+              },
+              "Failed to encode the thread tools' MCP config.",
+            ),
+            "Failed to write the thread tools' MCP config",
+          ),
+        ]
+      : investigate
+        ? [
+            "--tools",
+            CLAUDE_INVESTIGATION_TOOLS,
+            "--allowedTools",
+            CLAUDE_INVESTIGATION_ALLOWED,
+            "--disallowedTools",
+            CLAUDE_INVESTIGATION_DENIED,
+          ]
+        : ["--tools", ""];
 
     // `claude -p` accepts images only as content blocks of a stream-json user message.
     const apiModelId = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);
@@ -325,6 +472,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           )}\n`
         : undefined;
 
+    const agentEnvironment = readThreads
+      ? { ...claudeEnvironment, CLAUDE_CODE_SHELL: CLAUDE_BRIEF_SHELL }
+      : claudeEnvironment;
+
     const runClaudeCommand = Effect.fn("runClaudeJson.runClaudeCommand")(function* (
       noSessionPersistence: boolean,
       withImages: boolean,
@@ -332,6 +483,13 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       const streamJson = withImages && imageStdin !== undefined;
       const stdin = streamJson ? imageStdin : prompt;
       const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+      if (managedMcpConfig && readThreads) {
+        return yield* new TextGenerationError({
+          operation,
+          detail:
+            "A managed MCP configuration on this machine keeps Claude from loading T3 Code's thread tools.",
+        });
+      }
       const spawnCommand = yield* resolveSpawnCommand(
         claudeSettings.binaryPath || "claude",
         [
@@ -346,17 +504,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           ...(cliEffort ? ["--effort", cliEffort] : []),
           "--settings",
           settingsArgument,
-          ...(investigate
-            ? [
-                "--tools",
-                CLAUDE_INVESTIGATION_TOOLS,
-                "--allowedTools",
-                CLAUDE_INVESTIGATION_ALLOWED,
-                "--disallowedTools",
-                CLAUDE_INVESTIGATION_DENIED,
-              ]
-            : ["--tools", ""]),
-          ...(investigate ? ["--setting-sources", ""] : []),
+          ...readOnlyAgentTools,
+          ...(readOnlyAgent ? ["--setting-sources", ""] : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.
@@ -364,10 +513,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           "--permission-mode",
           "dontAsk",
         ],
-        { env: claudeEnvironment },
+        { env: agentEnvironment },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env: agentEnvironment,
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {
@@ -448,7 +597,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         );
       }),
       Effect.scoped,
-      Effect.timeoutOption(investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
+      Effect.timeoutOption(readThreads?.timeoutMs ?? investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
       Effect.flatMap(
         Option.match({
           onNone: () =>
@@ -459,6 +608,24 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         }),
       ),
     );
+
+    if (readThreads) {
+      const stats = Option.getOrUndefined(decodeClaudeRunStats(rawStdout));
+      yield* Effect.logInfo("Claude agent read threads", {
+        operation,
+        turns: stats?.num_turns,
+        durationMs: stats?.duration_ms,
+        usage: stats?.usage,
+        costUsd: stats?.total_cost_usd,
+        githubHosts,
+        // A refused shell command is named, so a read the allow list blocks can be told apart.
+        refused: stats?.permission_denials?.map(({ tool_name, tool_input }) =>
+          tool_input?.command === undefined
+            ? tool_name
+            : `${tool_name}: ${tool_input.command.slice(0, 200)}`,
+        ),
+      });
+    }
 
     const output = yield* decodeClaudeOutput(rawStdout).pipe(
       Effect.catchTags({

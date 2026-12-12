@@ -127,6 +127,11 @@ export function observeServerTime(
   serverClockOffsets.set(environmentId, serverTimeMs - receivedAtMs);
 }
 
+/** The environment's clock minus this one's, or undefined before a reply carried its time. */
+export function serverClockOffset(environmentId: EnvironmentId): number | undefined {
+  return serverClockOffsets.get(environmentId);
+}
+
 /** Converts client epoch milliseconds to the environment's clock. */
 export function toServerClock(environmentId: EnvironmentId, clientMs: number): number {
   return clientMs + (serverClockOffsets.get(environmentId) ?? 0);

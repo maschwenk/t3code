@@ -1,5 +1,6 @@
 import type {
   BranchNamingOptions,
+  CeoBriefCardJson,
   ChatAttachment,
   ModelSelection,
   NextStepPill,
@@ -224,6 +225,20 @@ export interface NextStepProfileResult {
   learned: string;
 }
 
+export interface CeoVoiceTurnInput {
+  cwd: string;
+  /** One spoken request as a single prompt: the instructions, the tools and the conversation. */
+  prompt: string;
+  modelSelection: ModelSelection;
+}
+
+export interface CeoVoiceTurnResult {
+  /** A spoken answer when no tool is called; empty otherwise. */
+  say: string;
+  /** Each tool to call, with its input written as a JSON object in a string. */
+  toolCalls: ReadonlyArray<{ readonly name: string; readonly input: string }>;
+}
+
 export interface ReviewGuideStackLayer {
   readonly number: number;
   readonly title: string | null;
@@ -261,6 +276,24 @@ export interface TranscriptionPostProcessingInput {
 
 export interface TranscriptionPostProcessingResult {
   transcription: string;
+}
+
+/** A session on this server's MCP endpoint that can only read. */
+export interface ReadOnlyThreadTools {
+  readonly url: string;
+  /** The `Authorization` header value. */
+  readonly authorization: string;
+}
+
+export interface CeoBriefInput {
+  cwd: string;
+  /** The writer's instructions, any notes of the user's, and the thread to read. */
+  prompt: string;
+  /** The only T3 tools the agent gets: thread reads through a read-only session. */
+  threadTools: ReadOnlyThreadTools;
+  /** The agent is stopped after this long. */
+  timeoutMs: number;
+  modelSelection: ModelSelection;
 }
 
 export interface ProviderTextGeneration {
@@ -316,4 +349,18 @@ export interface ProviderTextGeneration {
   readonly summarizeNextStepProfile: (
     input: NextStepProfileInput,
   ) => Effect.Effect<NextStepProfileResult, TextGenerationError>;
+
+  /**
+   * Runs an agent that reads one thread through `threadTools` and checks pull requests with
+   * read-only commands, and returns its CEO mode card. Fails when the provider cannot hold the
+   * agent to read-only tools.
+   */
+  readonly writeCeoBrief?: (
+    input: CeoBriefInput,
+  ) => Effect.Effect<CeoBriefCardJson, TextGenerationError>;
+
+  /** Answers one request in CEO mode's voice with the tools to call, which the server checks. */
+  readonly ceoVoiceTurn: (
+    input: CeoVoiceTurnInput,
+  ) => Effect.Effect<CeoVoiceTurnResult, TextGenerationError>;
 }

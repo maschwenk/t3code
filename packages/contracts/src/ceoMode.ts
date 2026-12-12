@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import {
   IsoDateTime,
@@ -124,6 +125,32 @@ export const CeoBriefContent = Schema.Struct({
 });
 export type CeoBriefContent = typeof CeoBriefContent.Type;
 
+/**
+ * The card JSON as a writer agent returns it, with `then` and without the label limit, so labels
+ * can be clipped before it is decoded with `CeoBriefContent`. The JSON schema made from it marks
+ * optional keys nullable, so a field with a default also accepts `null` here, meaning the default.
+ */
+export const CeoBriefCardJson = Schema.toEncoded(
+  CeoBriefContent.mapFields(
+    Struct.assign({
+      looseEnds: Schema.NullOr(Schema.Array(CeoLooseEnd)).pipe(
+        Schema.withDecodingDefault(Effect.succeed(null)),
+      ),
+      factsDigest: Schema.NullOr(Schema.String).pipe(
+        Schema.withDecodingDefault(Effect.succeed(null)),
+      ),
+      unverified: Schema.NullOr(Schema.Array(Schema.String)).pipe(
+        Schema.withDecodingDefault(Effect.succeed(null)),
+      ),
+    }),
+  ),
+);
+export type CeoBriefCardJson = typeof CeoBriefCardJson.Type;
+
+/** Why a brief is the quick summary instead of the agent's: the agent failed or ran out of time. */
+export const CeoBriefFallbackReason = Schema.Literals(["failed", "timed_out"]);
+export type CeoBriefFallbackReason = typeof CeoBriefFallbackReason.Type;
+
 /** A brief, with the thread state it was written for, when, and by which writer. */
 export const CeoBrief = Schema.Struct({
   ...CeoBriefContent.fields,
@@ -138,6 +165,8 @@ export const CeoBrief = Schema.Struct({
     kind: TrimmedNonEmptyString,
     modelSelection: Schema.NullOr(ModelSelection),
     durationMs: NonNegativeInt,
+    /** Set when the agent writer failed or ran out of time and this brief is the quick summary. */
+    fallback: Schema.optionalKey(Schema.Struct({ reason: CeoBriefFallbackReason })),
   }),
 });
 export type CeoBrief = typeof CeoBrief.Type;
@@ -318,13 +347,29 @@ export const CeoStreamItem = Schema.Union([
 ]);
 export type CeoStreamItem = typeof CeoStreamItem.Type;
 
+/**
+ * Snooze the thread once the message has been sent, as an option with `after: "snooze"` does.
+ * Without `until`, to 8 AM tomorrow on the server. One spoken request can then send and snooze:
+ * a second action on the same card is refused while the first is pending.
+ */
+export const CeoSnoozeAfter = Schema.Struct({ until: Schema.optional(IsoDateTime) });
+export type CeoSnoozeAfter = typeof CeoSnoozeAfter.Type;
+
 export const CeoCardAction = Schema.Union([
   /** Pick brief option `index`. */
-  Schema.Struct({ kind: Schema.Literal("option"), index: NonNegativeInt }),
+  Schema.Struct({
+    kind: Schema.Literal("option"),
+    index: NonNegativeInt,
+    snoozeAfter: Schema.optional(CeoSnoozeAfter),
+  }),
   /** Answer the pending question with its choice `index`. */
   Schema.Struct({ kind: Schema.Literal("choice"), index: NonNegativeInt }),
   /** A typed or spoken reply: it answers an open question, or is sent as a message. */
-  Schema.Struct({ kind: Schema.Literal("reply"), text: TrimmedNonEmptyString }),
+  Schema.Struct({
+    kind: Schema.Literal("reply"),
+    text: TrimmedNonEmptyString,
+    snoozeAfter: Schema.optional(CeoSnoozeAfter),
+  }),
   Schema.Struct({ kind: Schema.Literal("settle") }),
   /** Without `until`, snoozes to 8 AM tomorrow on the server. */
   Schema.Struct({ kind: Schema.Literal("snooze"), until: Schema.optional(IsoDateTime) }),
