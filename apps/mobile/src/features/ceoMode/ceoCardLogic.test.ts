@@ -39,7 +39,7 @@ import {
   EMPTY_CEO_SESSION,
   NO_CEO_CHIMES,
 } from "./ceoCardLogic";
-import { ceoViewModeToOpen } from "../../lib/ceoViewMode";
+import { ceoReadyViewModes, ceoViewModeToOpen } from "../../lib/ceoViewMode";
 
 const T0 = Date.parse("2026-12-11T15:00:00.000Z");
 const at = (secondsAfterT0: number) => new Date(T0 + secondsAfterT0 * 1000).toISOString();
@@ -821,8 +821,14 @@ describe("the visit's wrap-up", () => {
   });
 
   it("opens in the device's last mode only while that mode is available", () => {
-    expect(ceoViewModeToOpen(undefined)).toBe("text");
-    expect(ceoViewModeToOpen("text")).toBe("text");
-    expect(ceoViewModeToOpen("voice")).toBe("text");
+    const textOnly = ceoReadyViewModes(false);
+    const withVoice = ceoReadyViewModes(true);
+    expect(ceoViewModeToOpen(undefined, withVoice)).toBe("text");
+    expect(ceoViewModeToOpen("text", textOnly)).toBe("text");
+    // A phone without the voice build, or a machine without voice, opens in text.
+    expect(ceoViewModeToOpen("voice", textOnly)).toBe("text");
+    expect(ceoViewModeToOpen("readAloud", textOnly)).toBe("text");
+    expect(ceoViewModeToOpen("voice", withVoice)).toBe("voice");
+    expect(ceoViewModeToOpen("readAloud", withVoice)).toBe("readAloud");
   });
 });

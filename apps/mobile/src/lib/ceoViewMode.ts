@@ -2,10 +2,18 @@
 export const CEO_VIEW_MODES = ["text", "readAloud", "voice"] as const;
 export type CeoViewMode = (typeof CEO_VIEW_MODES)[number];
 
-/** Read aloud and voice are placeholders until their lanes ship. */
-export const CEO_READY_VIEW_MODES: ReadonlySet<CeoViewMode> = new Set(["text"]);
+const TEXT_ONLY: ReadonlySet<CeoViewMode> = new Set(["text"]);
+const EVERY_MODE: ReadonlySet<CeoViewMode> = new Set(CEO_VIEW_MODES);
+
+/** Read aloud and voice need the machine's voice and this app build's voice audio. */
+export function ceoReadyViewModes(voice: boolean): ReadonlySet<CeoViewMode> {
+  return voice ? EVERY_MODE : TEXT_ONLY;
+}
 
 /** The mode the card view opens in: the device's last mode while it is available, else text. */
-export function ceoViewModeToOpen(remembered: CeoViewMode | undefined): CeoViewMode {
-  return remembered !== undefined && CEO_READY_VIEW_MODES.has(remembered) ? remembered : "text";
+export function ceoViewModeToOpen(
+  remembered: CeoViewMode | undefined,
+  ready: ReadonlySet<CeoViewMode>,
+): CeoViewMode {
+  return remembered !== undefined && ready.has(remembered) ? remembered : "text";
 }

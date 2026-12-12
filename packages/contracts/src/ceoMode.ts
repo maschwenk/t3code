@@ -318,13 +318,29 @@ export const CeoStreamItem = Schema.Union([
 ]);
 export type CeoStreamItem = typeof CeoStreamItem.Type;
 
+/**
+ * Snooze the thread once the message has been sent, as an option with `after: "snooze"` does.
+ * Without `until`, to 8 AM tomorrow on the server. One spoken request can then send and snooze:
+ * a second action on the same card is refused while the first is pending.
+ */
+export const CeoSnoozeAfter = Schema.Struct({ until: Schema.optional(IsoDateTime) });
+export type CeoSnoozeAfter = typeof CeoSnoozeAfter.Type;
+
 export const CeoCardAction = Schema.Union([
   /** Pick brief option `index`. */
-  Schema.Struct({ kind: Schema.Literal("option"), index: NonNegativeInt }),
+  Schema.Struct({
+    kind: Schema.Literal("option"),
+    index: NonNegativeInt,
+    snoozeAfter: Schema.optional(CeoSnoozeAfter),
+  }),
   /** Answer the pending question with its choice `index`. */
   Schema.Struct({ kind: Schema.Literal("choice"), index: NonNegativeInt }),
   /** A typed or spoken reply: it answers an open question, or is sent as a message. */
-  Schema.Struct({ kind: Schema.Literal("reply"), text: TrimmedNonEmptyString }),
+  Schema.Struct({
+    kind: Schema.Literal("reply"),
+    text: TrimmedNonEmptyString,
+    snoozeAfter: Schema.optional(CeoSnoozeAfter),
+  }),
   Schema.Struct({ kind: Schema.Literal("settle") }),
   /** Without `until`, snoozes to 8 AM tomorrow on the server. */
   Schema.Struct({ kind: Schema.Literal("snooze"), until: Schema.optional(IsoDateTime) }),

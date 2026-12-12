@@ -887,3 +887,21 @@ export function buildNextStepProfilePrompt(input: NextStepProfilePromptInput) {
 
   return { prompt, outputSchema: Schema.Struct({ learned: Schema.String }) };
 }
+
+/** Tool inputs travel as JSON strings so a strict output schema can still carry any tool. */
+const CeoVoiceTurnOutput = Schema.Struct({
+  say: Schema.String,
+  toolCalls: Schema.Array(Schema.Struct({ name: Schema.String, input: Schema.String })),
+});
+
+export function buildCeoVoiceTurnPrompt(input: { readonly prompt: string }) {
+  const prompt = [
+    input.prompt,
+    "",
+    "Return a JSON object with keys: toolCalls (array of objects with keys name and input) and say (string).",
+    "- To call a tool, add it to toolCalls with its name, and its input written as a JSON object inside a string.",
+    "- Put a spoken answer in say only when you call no tool; otherwise leave say empty.",
+  ].join("\n");
+
+  return { prompt, outputSchema: CeoVoiceTurnOutput };
+}

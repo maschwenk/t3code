@@ -84,6 +84,30 @@ export function useCeoViewResubscribes(
 export interface CeoModeEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  /** The machine holds voice sessions (read aloud and voice). */
+  readonly voice: boolean;
+}
+
+/**
+ * One machine for CEO mode voice: whether it is connected now, and whether its last-known config
+ * offers voice with CEO mode on (null before any config arrived).
+ */
+export function useCeoVoiceMachine(environmentId: EnvironmentId): {
+  readonly connected: boolean;
+  readonly voice: boolean | null;
+} {
+  const { environments } = useEnvironments();
+  const environment = environments.find((entry) => entry.environmentId === environmentId);
+  const config = environment?.serverConfig ?? null;
+  return {
+    connected: environment?.connection.phase === "connected",
+    voice:
+      config === null
+        ? null
+        : config.environment.capabilities.ceoMode === true &&
+          config.environment.capabilities.ceoVoice === true &&
+          config.settings.ceoModeEnabled === true,
+  };
 }
 
 /**
@@ -96,7 +120,13 @@ export function useCeoModeEnvironments(): ReadonlyArray<CeoModeEnvironment> {
     environment.connection.phase === "connected" &&
     environment.serverConfig?.environment.capabilities.ceoMode === true &&
     environment.serverConfig.settings.ceoModeEnabled === true
-      ? [{ environmentId: environment.environmentId, label: environment.label }]
+      ? [
+          {
+            environmentId: environment.environmentId,
+            label: environment.label,
+            voice: environment.serverConfig.environment.capabilities.ceoVoice === true,
+          },
+        ]
       : [],
   );
 }
