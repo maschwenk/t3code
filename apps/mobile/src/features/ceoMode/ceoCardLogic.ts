@@ -3,6 +3,7 @@ import type {
   CeoCard,
   CeoCardAction,
   CeoLine,
+  CeoLooseEnd,
   CeoPendingAction,
 } from "@t3tools/contracts";
 
@@ -95,6 +96,13 @@ export interface CeoCardChoice {
   readonly label: string;
   readonly action: Extract<CeoCardAction, { readonly kind: "option" | "choice" }>;
   readonly recommended: boolean;
+  /** What picking it sends to the thread's agent; null when it sends nothing beyond the label. */
+  readonly message: string | null;
+  /**
+   * What picking it does outside the thread in the user's name, quoting any text it will post;
+   * null when it stays inside the thread.
+   */
+  readonly outsideEffect: string | null;
 }
 
 /**
@@ -152,13 +160,16 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
       label: choice.label,
       action: { kind: "choice", index },
       recommended: false,
+      message: null,
+      outsideEffect: null,
     }));
   }
   if (card.brief.status !== "ready") return [];
   const allows = ceoCardAllows(card);
   const { options, recommended } = card.brief.brief;
   return options.flatMap((option, index): ReadonlyArray<CeoCardChoice> => {
-    const sends = (option.messageToThread?.trim() ?? "") !== "";
+    const message = option.messageToThread?.trim() ?? "";
+    const sends = message !== "";
     const taken = sends
       ? allows.reply
       : option.after === "settle"
@@ -167,14 +178,48 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
           ? allows.snooze
           : true;
     if (!taken) return [];
+    const outsideEffect = option.outsideEffect?.trim() ?? "";
     return [
       {
         label: option.label,
         action: { kind: "option", index },
         recommended: index === recommended,
+        message: sends ? message : null,
+        outsideEffect: outsideEffect === "" ? null : outsideEffect,
       },
     ];
   });
+}
+
+/**
+ * What every answer does outside the thread when two or more answers all say the same thing,
+ * such as the summary writer's note that it could not check, so the card says it once above them
+ * instead of under each one. Null when the answers differ, or there are fewer than two.
+ */
+export function ceoSharedOutsideEffect(choices: ReadonlyArray<CeoCardChoice>): string | null {
+  const [first, ...rest] = choices;
+  if (first === undefined || first.outsideEffect === null || rest.length === 0) return null;
+  const shared = first.outsideEffect;
+  return rest.every((choice) => choice.outsideEffect === shared) ? shared : null;
+}
+
+/**
+ * The brief's loose ends, the ones nobody owns and the ones left running (rented machines,
+ * sandboxes, background jobs, which cost money) first, each group in the writer's order.
+ */
+export function ceoLooseEnds(card: CeoCard): ReadonlyArray<CeoLooseEnd> {
+  if (card.brief.status !== "ready") return [];
+  const weight = (end: CeoLooseEnd) =>
+    (ceoLooseEndUnowned(end) ? 2 : 0) + (end.kind === "resource" ? 1 : 0);
+  return card.brief.brief.looseEnds
+    .map((end, index) => ({ end, index }))
+    .sort((left, right) => weight(right.end) - weight(left.end) || left.index - right.index)
+    .map(({ end }) => end);
+}
+
+/** No schedule or other thread already owns it. */
+export function ceoLooseEndUnowned(end: CeoLooseEnd): boolean {
+  return (end.coveredBy?.trim() ?? "") === "";
 }
 
 export interface CeoCardText {
@@ -326,6 +371,15 @@ export interface CeoSession {
   readonly flashCount: number;
   /** Counts actions, so a card that comes back to the top after one is drawn afresh. */
   readonly acts: number;
+  /**
+   * The thread whose card is on screen. It stays in front when the line reorders, such as when
+   * its brief says to leave it settled or another thread lands ahead of it, so the card doesn't
+   * change under the user's finger. It goes when the user acts on it, the line skips it, or it
+   * leaves the line.
+   */
+  readonly shown: CeoCard["threadId"] | null;
+  /** A thread the user is bringing back with undo; its card takes the front once it is back. */
+  readonly returning: CeoCard["threadId"] | null;
 }
 
 export const EMPTY_CEO_SESSION: CeoSession = {
@@ -336,6 +390,8 @@ export const EMPTY_CEO_SESSION: CeoSession = {
   flash: null,
   flashCount: 0,
   acts: 0,
+  shown: null,
+  returning: null,
 };
 
 export type CeoSessionEvent =
@@ -413,7 +469,42 @@ function movedCard(state: CeoSession, cardKey: string, clientActionId: string): 
   return hidden?.phase === "acting" && hidden.clientActionId === clientActionId;
 }
 
+/** A card whose action was turned down or failed comes back to the front, where it was. */
+function backInFront(state: CeoSession, cardKey: string): CeoCard["threadId"] | null {
+  return state.line?.cards.find((card) => ceoCardKey(card) === cardKey)?.threadId ?? state.shown;
+}
+
+/**
+ * Keeps the card on screen in front, or shows the line's first card once it has gone. A card the
+ * user brings back with undo takes the front as soon as the line has it again.
+ */
+function keepShown(state: CeoSession): CeoSession {
+  const line = state.line;
+  if (line === null) return state;
+  let returning = state.returning;
+  let shown = state.shown;
+  if (returning !== null) {
+    const back = returning;
+    if (line.cards.some((card) => card.threadId === back)) {
+      shown = back;
+      returning = null;
+    } else if (!line.pending.some((action) => action.threadId === back)) {
+      // The undo came too late, or the thread moved on: nothing comes back.
+      returning = null;
+    }
+  }
+  shown = ceoVisibleCards(line, { ...state, shown })[0]?.threadId ?? null;
+  return shown === state.shown && returning === state.returning
+    ? state
+    : { ...state, shown, returning };
+}
+
 export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): CeoSession {
+  const next = ceoSessionStep(state, event);
+  return next === state ? state : keepShown(next);
+}
+
+function ceoSessionStep(state: CeoSession, event: CeoSessionEvent): CeoSession {
   switch (event.type) {
     case "line": {
       if (event.line === state.line) return state;
@@ -452,7 +543,11 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
       if (!moved) return tallied;
       if (result.outcome === "stale") {
         return withFlash(
-          { ...tallied, hidden: withoutKey(state.hidden, event.cardKey) },
+          {
+            ...tallied,
+            hidden: withoutKey(state.hidden, event.cardKey),
+            shown: backInFront(state, event.cardKey),
+          },
           { kind: "stale", reason: result.reason },
         );
       }
@@ -470,13 +565,18 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
     case "actFailed":
       if (!movedCard(state, event.cardKey, event.clientActionId)) return state;
       return withFlash(
-        { ...state, hidden: withoutKey(state.hidden, event.cardKey) },
+        {
+          ...state,
+          hidden: withoutKey(state.hidden, event.cardKey),
+          shown: backInFront(state, event.cardKey),
+        },
         { kind: "failed", message: event.message },
       );
     case "undoing": {
       const undoing = new Set(state.undoing);
       undoing.add(event.actionId);
-      return { ...state, undoing };
+      const undone = state.line?.pending.find((action) => action.actionId === event.actionId);
+      return { ...state, undoing, returning: undone?.threadId ?? state.returning };
     }
     case "undoAnswered": {
       const answered = {
@@ -498,10 +598,10 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
 
 /**
  * The line's cards as this visit shows them: the ones whose action the line hasn't caught up with
- * are left out, and skipped ones wait at the back.
+ * are left out, skipped ones wait at the back, and the card on screen stays in front unless the
+ * line has skipped it.
  */
 export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArray<CeoCard> {
-  if (session.hidden.size === 0) return line.cards;
   const front: CeoCard[] = [];
   const back: CeoCard[] = [];
   for (const card of line.cards) {
@@ -511,6 +611,8 @@ export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArr
       back.push(card);
     }
   }
+  const shown = front.findIndex((card) => card.threadId === session.shown && !card.skipped);
+  if (shown > 0) front.unshift(...front.splice(shown, 1));
   return back.length === 0 ? front : [...front, ...back];
 }
 

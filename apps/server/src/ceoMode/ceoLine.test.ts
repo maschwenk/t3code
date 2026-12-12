@@ -1,4 +1,7 @@
 import {
+  type CeoBriefContent,
+  type CeoBriefOption,
+  type CeoBriefVerdict,
   EnvironmentId,
   type OrchestrationV2ThreadShell,
   RunId,
@@ -13,6 +16,7 @@ import {
   ceoBriefKey,
   interleaveBacklog,
   isWaitingOnUser,
+  recommendsLeavingSettled,
   replySignal,
   SETTLED_TOO_EARLY_DAYS,
   settledTooEarlySignal,
@@ -22,6 +26,7 @@ import { minutesAgo, NOW_MS, runningShell, threadShell } from "./testkit.ts";
 
 const NONE = new Set<ThreadId>();
 const NO_SKIPS = new Map<ThreadId, string>();
+const NO_BRIEFS = new Map<ThreadId, string>();
 
 const line = (
   threads: Parameters<typeof buildLine>[0]["threads"],
@@ -33,6 +38,7 @@ const line = (
     settledTooEarly: options.settledTooEarly ?? NONE,
     skipped: options.skipped ?? NO_SKIPS,
     held: options.held ?? NONE,
+    leaveSettled: options.leaveSettled ?? NO_BRIEFS,
   });
 
 const ids = (cards: ReturnType<typeof buildLine>) => cards.map((card) => card.shell.id);
@@ -153,6 +159,45 @@ describe("the line", () => {
       latestRunCompletedAt: minutesAgo(1),
     });
     assert.deepStrictEqual(ids(line([aRanAgain, b, c], { skipped })), ["a", "c", "b"]);
+  });
+
+  it("puts a settled-too-early card whose brief says to leave it settled behind the idle cards, until its thread changes", () => {
+    const fresh = finished("fresh", 1);
+    const looked = threadShell("looked", {
+      latestRunCompletedAt: minutesAgo(300),
+      updatedAt: minutesAgo(300),
+      lastVisitedAt: minutesAgo(200),
+    });
+    const kept = agentSettled("kept", 0, { latestRunCompletedAt: minutesAgo(120) });
+    const passed = finished("passed", 2);
+    const threads = [fresh, looked, kept, passed];
+    const settledTooEarly = new Set([kept.id]);
+    const skipped = new Map([[passed.id, ceoBriefKey(passed)]]);
+    assert.deepStrictEqual(ids(line(threads, { settledTooEarly, skipped })), [
+      "fresh",
+      "kept",
+      "looked",
+      "passed",
+    ]);
+
+    // Only a settled-too-early card moves; settling a finished one is still a decision.
+    const leaveSettled = new Map([
+      [kept.id, ceoBriefKey(kept)],
+      [fresh.id, ceoBriefKey(fresh)],
+    ]);
+    assert.deepStrictEqual(ids(line(threads, { settledTooEarly, skipped, leaveSettled })), [
+      "fresh",
+      "looked",
+      "kept",
+      "passed",
+    ]);
+
+    // A brief written for an earlier state of the thread no longer counts.
+    const ranAgain = { ...kept, latestRunId: RunId.make("run:kept2") };
+    assert.deepStrictEqual(
+      ids(line([fresh, looked, ranAgain, passed], { settledTooEarly, skipped, leaveSettled })),
+      ["fresh", "kept", "looked", "passed"],
+    );
   });
 
   it("keeps a thread with an action in its undo window off the line", () => {
@@ -304,6 +349,67 @@ describe("settled too early", () => {
       settledTooEarlySignal({ shell, nowMs: NOW_MS, reply: replySignal("All done, tests pass.") }),
       null,
     );
+  });
+
+  it("hears a promise only in the agent's own words about more work, not in a finished report", () => {
+    assert.strictEqual(
+      replySignal("Merged and released. Production looked healthy after the deploy."),
+      null,
+    );
+    assert.strictEqual(
+      replySignal("Done. The follow-up notes and next steps are in the PR."),
+      null,
+    );
+    assert.strictEqual(
+      replySignal("Merged. I'll check the dashboard after the deploy."),
+      "promises",
+    );
+    assert.strictEqual(
+      replySignal("Tests pass. Next, I will rerun the nightly suite."),
+      "promises",
+    );
+    assert.strictEqual(replySignal("Rolled back. I will not retry it."), null);
+  });
+
+  it("reads a brief as leaving the thread settled only when its pick settles and sends nothing", () => {
+    const option = (
+      after: CeoBriefOption["after"],
+      messageToThread: string | null,
+    ): CeoBriefOption => ({
+      label: "Pick",
+      messageToThread,
+      after,
+      snoozeUntil: null,
+      outsideEffect: null,
+    });
+    const brief = (
+      options: ReadonlyArray<CeoBriefOption>,
+      recommended: number | null,
+      verdict: CeoBriefVerdict,
+    ): CeoBriefContent => ({
+      verdict,
+      confidence: "high",
+      headline: "Merged and released.",
+      needs: "nothing",
+      pendingQuestion: null,
+      options,
+      recommended,
+      spokenText: "Merged and released.",
+      snoozeUntil: null,
+      wakeReason: null,
+      looseEnds: [],
+      factsDigest: "",
+      unverified: [],
+    });
+    assert.isTrue(recommendsLeavingSettled(brief([option("settle", null)], 0, "settle")));
+    // The pick decides, even when the verdict disagrees with it.
+    assert.isTrue(recommendsLeavingSettled(brief([option("settle", null)], 0, "unsettle")));
+    assert.isFalse(
+      recommendsLeavingSettled(brief([option("settle", "Close the pull request.")], 0, "settle")),
+    );
+    assert.isFalse(recommendsLeavingSettled(brief([option("keep", null)], 0, "settle")));
+    assert.isTrue(recommendsLeavingSettled(brief([], null, "settle")));
+    assert.isFalse(recommendsLeavingSettled(brief([], null, "unsettle")));
   });
 
   it("ignores question marks inside code and links", () => {

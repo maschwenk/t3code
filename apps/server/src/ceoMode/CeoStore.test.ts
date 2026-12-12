@@ -4,6 +4,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CeoStore from "./CeoStore.ts";
 
@@ -20,7 +21,13 @@ const brief = (briefKey: string, headline: string): CeoBrief => ({
   needs: "Pick the next step.",
   pendingQuestion: null,
   options: [
-    { label: "Merge it", messageToThread: "merge the PR", after: "keep", snoozeUntil: null },
+    {
+      label: "Merge it",
+      messageToThread: "merge the PR",
+      after: "keep",
+      snoozeUntil: null,
+      outsideEffect: null,
+    },
   ],
   recommended: 0,
   spokenText: headline,
@@ -53,6 +60,28 @@ describe("CeoStore", () => {
         "CI failed after the merge.",
       );
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "reads back a brief cached before options said what they do outside the thread, so it is not written again",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* CeoStore.CeoStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* store.putBrief(brief("run:a|-|-|active", "The fix is ready to merge."));
+        // The row as a server from before the field cached it.
+        yield* sql`UPDATE ceo_briefs SET brief_json = replace(brief_json, ',"outsideEffect":null', '')`;
+        const [row] = yield* sql<{
+          readonly brief_json: string;
+        }>`SELECT brief_json FROM ceo_briefs`;
+        assert.notInclude(row?.brief_json ?? "", "outsideEffect");
+
+        const cached = yield* store.getBrief(THREAD, "run:a|-|-|active");
+        assert.deepStrictEqual(
+          Option.getOrNull(cached)?.options.map((option) => option.outsideEffect),
+          [null],
+        );
+      }).pipe(Effect.provide(layer)),
   );
 
   it.effect("remembers settled threads the user chose to leave settled", () =>
