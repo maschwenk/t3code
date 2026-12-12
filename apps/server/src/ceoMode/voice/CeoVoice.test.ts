@@ -1195,6 +1195,36 @@ describe("CEO mode voice while Claude's result is read", () => {
   );
 
   it.effect(
+    "shows the next card's first word after a spoken pick, though its transcript comes before its audio",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const lines = yield* Queue.unbounded<CeoStreamItem>();
+        yield* Effect.gen(function* () {
+          const { user, live } = yield* pickUntilRead(world, "voice-next-word", MERGE);
+          yield* speak(live, 10_000, [MERGE, 800]);
+          // The picked card leaves the line; the endpoint streams silence until the next read.
+          yield* Queue.offer(lines, NEXT_LINE);
+          for (let waited = 0; sentOf(live, "card").length < 2; waited += 100) {
+            if (waited >= 10_000) return yield* Effect.die("the next card was never read");
+            yield* live.push({ type: "session.output_audio.delta", delta: voicePcm(null) });
+            yield* advance(100);
+          }
+
+          // As from the endpoint: the read's first word is transcribed before its audio comes.
+          const readAt = user.events().length;
+          yield* speak(live, 20_000, ["Run the billing migration?", 1_000], { leadMs: 600 });
+
+          const read = user.events().slice(readAt);
+          const { words, text } = heard(read);
+          assert.strictEqual(text, " Run the billing migration?");
+          assert.strictEqual(words, "Run the billing migration?");
+        }).pipe(Effect.provide(layerVoice(world, 20, lines)));
+      });
+    },
+  );
+
+  it.effect(
     "streams silence to the endpoint while the mic is muted, since a session without input audio never starts",
     () => {
       const world = makeWorld();
