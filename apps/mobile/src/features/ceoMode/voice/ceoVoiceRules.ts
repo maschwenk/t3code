@@ -27,16 +27,17 @@ export function ceoHeadsetAction(
 }
 
 /**
- * Whether the card view offers voice on a machine. A machine has to be connected and offer it
- * to start voice, but once voice ran on this visit it stays through a dropped connection: the
- * voice loop reconnects on its own, and a locked phone that stopped its audio can't start it
- * again. Only the machine saying it has no voice turns it off then.
+ * Whether the card view offers voice on a machine: a connected machine that offers it. Once voice
+ * ran on this visit it stays through a dropped connection and while a reconnected machine's
+ * settings load, since the voice loop reconnects on its own and a locked phone can't start audio
+ * again; only the machine saying it has no voice turns it off then.
  */
 export function ceoVoiceOffered(
   machine: { readonly connected: boolean; readonly voice: boolean | null },
   usedThisVisit: boolean,
 ): boolean {
-  return machine.connected ? machine.voice === true : usedThisVisit && machine.voice !== false;
+  if (usedThisVisit) return machine.voice !== false;
+  return machine.connected && machine.voice === true;
 }
 
 /** A tap that acts on a card wakes a sleeping voice; opening the thread leaves the view instead. */
