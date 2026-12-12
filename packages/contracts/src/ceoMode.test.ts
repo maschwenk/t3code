@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
-import { CeoBriefContent } from "./ceoMode.ts";
+import { CEO_OPTION_OUTSIDE_EFFECT_MAX_LENGTH, CeoBriefContent } from "./ceoMode.ts";
 import sampleCards from "./ceoMode.sampleCards.json" with { type: "json" };
 
 const decodeContent = Schema.decodeUnknownEffect(CeoBriefContent);
@@ -42,6 +42,12 @@ const mergeLater = `{
   "snoozeUntil": "2026-12-12T13:00:00.000Z"
 }`;
 const done = `{ "label": "Done here", "messageToThread": null, "then": "settle" }`;
+const announce = `{
+  "label": "Post the release note",
+  "messageToThread": "Post the release note in the team channel.",
+  "then": "keep",
+  "outsideEffect": "Posts in the team channel as you: “The upload fix is out in 1.4.2.”"
+}`;
 
 it.effect("reads a writer's card JSON as is and writes `then` back out under the same name", () =>
   Effect.gen(function* () {
@@ -83,5 +89,29 @@ it.effect("takes up to four options with labels up to 48 characters, and rejects
     assert.isTrue(yield* fits([labelled(48), mergeLater, done, merge]));
     assert.isFalse(yield* fits([labelled(49)]));
     assert.isFalse(yield* fits([merge, mergeLater, done, merge, done]));
+
+    const effectOf = (length: number) =>
+      announce.replace(/"outsideEffect": "[^"]*"/, `"outsideEffect": "${"x".repeat(length)}"`);
+    assert.isTrue(yield* fits([effectOf(CEO_OPTION_OUTSIDE_EFFECT_MAX_LENGTH)]));
+    assert.isFalse(yield* fits([effectOf(CEO_OPTION_OUTSIDE_EFFECT_MAX_LENGTH + 1)]));
   }),
+);
+
+it.effect(
+  "reads what an option does outside the thread, and null from cards stored before options said",
+  () =>
+    Effect.gen(function* () {
+      const content = yield* decodeCard(cardText([announce, done]));
+      assert.deepStrictEqual(
+        content.options.map((option) => option.outsideEffect),
+        ["Posts in the team channel as you: “The upload fix is out in 1.4.2.”", null],
+      );
+      assert.include(yield* encodeCard(content), `"outsideEffect":null`);
+
+      const stored = yield* Effect.forEach(sampleCards, (card) => decodeContent(card));
+      assert.deepStrictEqual(
+        [...new Set(stored.flatMap((card) => card.options.map((option) => option.outsideEffect)))],
+        [null],
+      );
+    }),
 );

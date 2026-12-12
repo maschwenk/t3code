@@ -208,12 +208,14 @@ const ship: CeoBriefOption = {
   messageToThread: "ship it",
   after: "keep",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 const notNow: CeoBriefOption = {
   label: "Not now",
   messageToThread: null,
   after: "keep",
   snoozeUntil: null,
+  outsideEffect: null,
 };
 
 /**
@@ -230,8 +232,15 @@ function optionsFor(title: string): Array<CeoBriefOption> {
         messageToThread: "merge it",
         after: "snooze",
         snoozeUntil: passed,
+        outsideEffect: null,
       },
-      { label: "Check at 2", messageToThread: null, after: "snooze", snoozeUntil: passed },
+      {
+        label: "Check at 2",
+        messageToThread: null,
+        after: "snooze",
+        snoozeUntil: passed,
+        outsideEffect: null,
+      },
     ];
   }
   if (title === "Thread busy") {
@@ -241,6 +250,7 @@ function optionsFor(title: string): Array<CeoBriefOption> {
         messageToThread: "merge it",
         after: "snooze",
         snoozeUntil: DateTime.formatIso(minutesAgo(-24 * 60)),
+        outsideEffect: null,
       },
     ];
   }
