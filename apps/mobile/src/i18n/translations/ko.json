@@ -6476,6 +6476,7 @@
   "2c878befdce067da": "Asks",
   "211a69f76d8e9d77": "Approvals are answered in the thread. Open it to approve or deny.",
   "08c99f293349aaa7": "This question can only be answered in the thread. Open it to answer.",
+  "e22d59ae7c4c035b": ["Every answer, outside this thread: ", ["effect"]],
   "22deac923bf08d9a": "Writing the brief. You don't have to wait for it.",
   "9dccab179d6b9290": "The brief could not be written. You can still act on the card.",
   "db4796f940d70fa0": "Quick brief from the run summary; nothing was checked.",

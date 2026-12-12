@@ -192,6 +192,18 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
 }
 
 /**
+ * What every answer does outside the thread when two or more answers all say the same thing,
+ * such as the summary writer's note that it could not check, so the card says it once above them
+ * instead of under each one. Null when the answers differ, or there are fewer than two.
+ */
+export function ceoSharedOutsideEffect(choices: ReadonlyArray<CeoCardChoice>): string | null {
+  const [first, ...rest] = choices;
+  if (first === undefined || first.outsideEffect === null || rest.length === 0) return null;
+  const shared = first.outsideEffect;
+  return rest.every((choice) => choice.outsideEffect === shared) ? shared : null;
+}
+
+/**
  * The brief's loose ends, the ones nobody owns and the ones left running (rented machines,
  * sandboxes, background jobs, which cost money) first, each group in the writer's order.
  */
