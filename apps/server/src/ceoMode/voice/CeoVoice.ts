@@ -172,6 +172,13 @@ const RESULT_ASK_AGAIN_MS = 4_000;
 /** ...when the voice has been quiet this long, so a slow start is not asked over. */
 const RESULT_ASK_QUIET_MS = 1_000;
 /**
+ * Nothing at all from the voice for this long, audio or words: its stream stopped, since it streams
+ * silence between answers, so its audio cannot show it quiet. By the clock alone a cut ends, the
+ * next card is read and a result asked for again, and what it says next is dropped until it falls
+ * silent, in case the stream only stalled: the clock never lets any of its audio through.
+ */
+const VOICE_GONE_MS = 3_000;
+/**
  * The endpoint starts a session only once input audio arrives (with none it never reads, and ends
  * it after 30 s), and wants that input continuous: while the mic is muted, silence goes in instead.
  */
@@ -463,6 +470,8 @@ const make = Effect.gen(function* () {
     /** Background for a reconnected session, sent as soon as it starts. */
     let resumeNote: string | null = null;
     let lastActivity = startedAt;
+    /** When the voice last sent anything, audio or words; see `VOICE_GONE_MS`. */
+    let voiceSentAt = startedAt;
     let lastUserTranscriptAt = 0;
     let lastUsageEmit = 0;
     let lastSettingsRead = startedAt;
@@ -536,9 +545,17 @@ const make = Effect.gen(function* () {
       lastTurnKey = "card";
     };
 
-    /** A cut ends once the voice has been quiet long enough, by its audio and its transcript. */
-    const endCut = () => {
+    const voiceGone = (nowMs: number) => nowMs - voiceSentAt >= VOICE_GONE_MS;
+
+    /**
+     * A cut ends once the voice has been quiet long enough, by its audio and its transcript; or,
+     * its stream stopped, as a drop of what it says next until it falls silent.
+     */
+    const endCut = (nowMs: number) => {
       output = outputCutOver(output, relay.quietFor(), speech.speaking);
+      if (output.cut && !speech.speaking && voiceGone(nowMs)) {
+        output = { ...output, cut: false, droppingSince: nowMs };
+      }
     };
 
     /** Sends Claude's result the way cards go in: quiet context asking for a word-for-word read. */
@@ -581,7 +598,7 @@ const make = Effect.gen(function* () {
           reads: 0,
           readAt: nowMs,
         };
-        if (MATCH_RESULT_SPEECH && timedTranscript && relay.start(content, nowMs)) {
+        if (MATCH_RESULT_SPEECH && timedTranscript && relay.start(content)) {
           output = outputOpen(output);
         } else {
           output = outputRelease(output, nowMs);
@@ -664,8 +681,9 @@ const make = Effect.gen(function* () {
       // A result being checked is said, or given up, before any card is read over it.
       !relay.matching &&
       // Dropped and held words never advance the output's timing, so the voice's own count
-      // decides, as long as a cut takes to end, and a word counts from its transcript on.
-      (!outputDropping(output) || relay.quietFor() >= CUT_QUIET_MS) &&
+      // decides, as long as a cut takes to end, and a word counts from its transcript on; or
+      // the clock, once its stream stopped.
+      (!outputDropping(output) || relay.quietFor() >= CUT_QUIET_MS || voiceGone(nowMs)) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -999,8 +1017,11 @@ const make = Effect.gen(function* () {
         holdUntil = nowMs + SPEECH_START_HOLD_MS;
         lastActivity = nowMs;
         answer = null;
-        // Quiet as long as a cut takes to end: what the voice said before is over.
+        // Quiet as long as a cut takes to end, what the voice said before is over; quiet only by
+        // the clock, what it says next is dropped until it falls silent.
+        const stalled = outputDropping(output) && relay.quietFor() < CUT_QUIET_MS;
         output = outputOpen(output);
+        if (stalled) output = { ...output, droppingSince: nowMs };
         answerHeld = false;
         markCard(card);
         // Quiet context asking for a word-for-word read, never an instruction; see CEO_VOICE_INSTRUCTIONS.
@@ -1123,7 +1144,7 @@ const make = Effect.gen(function* () {
           if (
             phase === "live" &&
             (relay.matching ||
-              (answerHeld && relay.quietFor() < CUT_QUIET_MS) ||
+              ((answerHeld || output.cut) && relay.quietFor() < CUT_QUIET_MS) ||
               nowMs < outputTalkingUntil(output) + QUIET_GAP_MS)
           ) {
             yield* typedOver(nowMs);
@@ -1154,11 +1175,14 @@ const make = Effect.gen(function* () {
             durationMs: pcmDurationMs(bytes.length),
             level: pcmLevel(bytes),
           };
-          endCut();
+          endCut(nowMs);
+          voiceSentAt = nowMs;
           const checked = relay.audio(chunk, nowMs);
           if (checked !== null) return yield* relayStep(checked, nowMs);
           const step = nextOutputState(output, chunk, nowMs, speech.speaking);
           output = step.state;
+          // Held too long, the hold became a cut: nothing is held after a result any more.
+          if (output.heldSince === null) answerHeld = false;
           if (step.relay) yield* emit({ type: "audio", pcm: event.delta });
           return;
         }
@@ -1169,7 +1193,8 @@ const make = Effect.gen(function* () {
           return;
         }
         case "session.output_transcript.delta": {
-          endCut();
+          endCut(nowMs);
+          voiceSentAt = nowMs;
           if (event.start_ms === undefined || event.end_ms === undefined) {
             timedTranscript = false;
             relay.untimedText(event.delta);
@@ -1321,13 +1346,13 @@ const make = Effect.gen(function* () {
           answer.reads < 2 &&
           phase === "live" &&
           nowMs - answer.readAt >= RESULT_ASK_AGAIN_MS &&
-          relay.quietFor() >= RESULT_ASK_QUIET_MS
+          (relay.quietFor() >= RESULT_ASK_QUIET_MS || voiceGone(nowMs))
         ) {
           yield* readAnswer(nowMs);
         }
       }
       if (phase === "live" && muted) yield* feedSilence(nowMs);
-      endCut();
+      endCut(nowMs);
       yield* present(nowMs);
       if (phase === "live" && nowMs - lastUsageEmit >= USAGE_EVERY_MS) yield* emitUsage(nowMs);
     });

@@ -39,7 +39,7 @@ const BUNCHED: ReadonlyArray<Delivery> = [
  */
 const relayed = (result: string, script: ReadonlyArray<Part>, delivery: Delivery = {}) => {
   const relay = makeResultRelay();
-  relay.start(result, 0);
+  relay.start(result);
   const names: Array<{ readonly word: string; readonly frames: number }> = [];
   const frames: Array<number | null> = [];
   const stalls = new Map<number, number>();
@@ -139,9 +139,11 @@ const relayed = (result: string, script: ReadonlyArray<Part>, delivery: Delivery
 
 describe("result relay", () => {
   it("plays exactly the result's audio when the voice says it between pauses, however the audio comes", () => {
+    // A word's transcript may come a whole chunk late, so with 300 ms chunks only a longer pause
+    // shows that the result's first word is not in the audio before it.
     for (const delivery of [{}, ...BUNCHED]) {
-      const { words, shown } = relayed(MERGE, ["Merged.", 800, MERGE, 1_000], delivery);
-      assert.strictEqual(words, MERGE, JSON.stringify(delivery));
+      const { words, shown, whys } = relayed(MERGE, ["Merged.", 1_500, MERGE, 1_000], delivery);
+      assert.strictEqual(words, MERGE, `${JSON.stringify(delivery)}: ${whys}`);
       assert.strictEqual(shown, MERGE);
     }
   });
@@ -149,7 +151,7 @@ describe("result relay", () => {
   it("plays a result whose first words both came as its audio started, the timeline breaking between them", () => {
     // As live: "Sending" and "option" could each start the audio by when they came; the first
     // does, since it came well after the audio before had ended.
-    const { words } = relayed(MERGE, [
+    const { words, whys } = relayed(MERGE, [
       "Merged.",
       800,
       "Sending",
@@ -157,7 +159,7 @@ describe("result relay", () => {
       "option one: merge the fix.",
       1_000,
     ]);
-    assert.strictEqual(words, MERGE);
+    assert.strictEqual(words, MERGE, whys);
   });
 
   it("plays nothing when a word of the voice's own may open the result's audio", () => {
@@ -202,7 +204,7 @@ describe("result relay", () => {
     // "Okay" and "Merged" came with no space between, one word to the transcript, but "Merged"
     // is said after a pause, right before the result, 600 ms of audio after it came.
     const relay = makeResultRelay();
-    relay.start(MERGE, 0);
+    relay.start(MERGE);
     const sounds = new Map<number, string>();
     const texts: Array<{ at: number; text: string; start: number; end: number }> = [];
     /** `text` comes at audio `at`, spans `start` on the timeline, and sounds `frames` from `from`. */
@@ -284,6 +286,16 @@ describe("result relay", () => {
     assert.strictEqual(relayed("OK.", ["~", 300, "OK.", 1_000]).words, "");
   });
 
+  it("plays nothing when the result's first word may be in the audio before the stretch it seems to open", () => {
+    // "OK." is said right after "Merged.", its transcript late; a click after the pause could
+    // stand in for it.
+    const { words, whys } = relayed("OK.", ["Merged.", { timeline: 200 }, "OK.", 600, "~", 1_000], {
+      leadMs: -200,
+    });
+    assert.strictEqual(words, "");
+    assert.include(whys, "its first word may be in the audio before it");
+  });
+
   it("matches ids with hyphens, a sign or # apart from a leading number, and numbers in words", () => {
     const said = (result: string, spoken: string) => relayed(result, [spoken, 1_000]).words;
     const ids = "Merging PR-192 with GPT-5 and step-1.";
@@ -304,7 +316,7 @@ describe("result relay", () => {
 
   it("counts a whole saying as under way while its audio is judged, until the stream stalls a second", () => {
     const relay = makeResultRelay();
-    relay.start(MERGE, 0);
+    relay.start(MERGE);
     const spoken = MERGE.split(" ");
     for (const [index, text] of spoken.entries()) {
       relay.text({ text: ` ${text}`, start: index * 300, end: index * 300 + 300 }, index * 300);
@@ -318,9 +330,336 @@ describe("result relay", () => {
     // A stall is no pause: it waits on nothing, and only silence in the audio lets it play.
     assert.isFalse(relay.saying(3_150));
     assert.isFalse(relay.said());
-    for (let at = 3_200; at <= 3_400; at += 100) {
+    // Three silent chunks close its audio; it plays once a chunk starts past where a word after
+    // it, its transcript as late as it may be, would have come.
+    for (let at = 3_200; at <= 3_500; at += 100) {
       relay.audio({ pcm: "", durationMs: 100, level: 0 }, at);
     }
+    assert.isFalse(relay.said());
+    relay.audio({ pcm: "", durationMs: 100, level: 0 }, 3_600);
     assert.isTrue(relay.said());
+  });
+});
+
+/** A seeded source of numbers in [0, 1), so a failing case runs again from its seed. */
+const seededRandom = (seed: number) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = state;
+    mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+};
+
+const FUZZ_CASES = 4_000;
+const FUZZ_RESULTS = [
+  MERGE,
+  "Not merged.",
+  "Option one? No.",
+  "OK.",
+  "Settling this thread as is.",
+  "Snoozing PR-192 until 8 a.m.",
+] as const;
+const FUZZ_WRONG = [
+  "No!",
+  "Okay,",
+  "Merged.",
+  "Not",
+  "I",
+  "think",
+  "so.",
+  "Done.",
+  "Sending",
+  "merge",
+  "fix.",
+  "one",
+] as const;
+/** How much audio ahead of its word's sound a transcript piece comes: 0.7 s ahead to 0.3 s behind. */
+const FUZZ_LEADS = [700, 700, 600, 400, 300, 100, 0, -100, -200, -300, -300] as const;
+const FUZZ_GAPS = [0, 0, 100, 200, 300, 300, 400, 600, 700, 800, 1_000] as const;
+const FUZZ_CHUNKS: readonly [ReadonlyArray<number>, ...ReadonlyArray<ReadonlyArray<number>>] = [
+  [1],
+  [2],
+  [3],
+  [1, 2],
+  [3, 1, 2],
+  [2, 3, 1],
+  [3, 3, 1],
+];
+
+const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9 ]/g, "");
+
+interface FuzzSound {
+  /** Empty for a click, which the transcript never has. */
+  readonly text: string;
+  readonly frames: number;
+  /** Which whole saying of the result it is part of; null when it is no part of one. */
+  readonly saying: number | null;
+}
+
+interface FuzzPiece {
+  pos: number;
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+  /** Where its word's sound begins; NaN for punctuation sent apart, which has none. */
+  readonly soundAt: number;
+}
+
+/**
+ * One random case within the relay's bounds: each transcript piece, in order, comes at most 0.7 s of
+ * audio ahead of its word's sound and before any chunk starting over 0.3 s into it. The result is
+ * said whole, broken or not at all, among wrong words and clicks. Returns what went wrong.
+ */
+const fuzzCase = (seed: number) => {
+  const random = seededRandom(seed);
+  const pick = <T>(items: readonly [T, ...ReadonlyArray<T>]): T =>
+    items[Math.floor(random() * items.length)] ?? items[0];
+  const result = pick(FUZZ_RESULTS);
+  const resultWords = result.split(" ");
+  const sounds: Array<FuzzSound> = [];
+  const frames: Array<number | null> = [];
+  const pieces: Array<FuzzPiece> = [];
+  const story: Array<string> = [];
+  let shift = 0;
+  let sayings = 0;
+  let firstSayingPiece: number | null = null;
+
+  const pause = (ms: number) => {
+    for (let at = 0; at < ms; at += 100) frames.push(null);
+    if (ms > 0) story.push(`${ms}`);
+  };
+  const say = (
+    text: string,
+    saying: number | null,
+    tight?: { readonly count: number; readonly lead: number },
+  ) => {
+    if (random() < 0.3) shift += 200;
+    const count = tight?.count ?? (text === "" ? 1 : 1 + Math.floor(random() * 4));
+    const id = sounds.push({ text, frames: count, saying }) - 1;
+    const first = frames.length;
+    for (let frame = 0; frame < count; frame += 1) frames.push(id);
+    if (text === "") {
+      story.push("~");
+      return;
+    }
+    const soundAt = first * 100;
+    const start = shift + Math.floor(first / 2) * 200;
+    const end = shift + Math.ceil((first + count) / 2) * 200;
+    const alone = /[.,!?;:]$/.test(text) && random() < 0.3 ? text.slice(-1) : "";
+    const body = alone === "" ? text : text.slice(0, -1);
+    const cut =
+      body.length > 2 && random() < 0.25 ? 1 + Math.floor(random() * (body.length - 1)) : 0;
+    const parts = cut === 0 ? [body] : [body.slice(0, cut), body.slice(cut)];
+    const lead = tight?.lead ?? pick(FUZZ_LEADS);
+    for (const [index, part] of parts.entries()) {
+      const pos = soundAt + Math.min(index, count - 1) * 100 - lead;
+      pieces.push({ pos, text: index === 0 ? ` ${part}` : part, start, end, soundAt });
+    }
+    if (alone !== "") {
+      const pos = (first + count) * 100 + pick([0, 100, 200, 300, 400]);
+      pieces.push({ pos, text: alone, start, end, soundAt: Number.NaN });
+    }
+    story.push(`${parts.join("|")}${alone === "" ? "" : `+${alone}`}(${count})@${lead}`);
+  };
+
+  pause(pick([0, 200, 500]));
+  let previous: string | null = null;
+  const utterances = 1 + Math.floor(random() * 4);
+  for (let index = 0; index < utterances; index += 1) {
+    const kind = pick(["result", "result", "near", "wrong", "wrong", "click"]);
+    let gap: number = pick(FUZZ_GAPS);
+    // A click right by a saying may merge into its audio like a breath: only one apart is wrong.
+    if (
+      (kind === "click" && previous === "result") ||
+      (kind === "result" && previous === "click")
+    ) {
+      gap = Math.max(gap, 800);
+    }
+    if (index > 0) pause(gap);
+    story.push(kind === "result" ? "[" : kind === "near" ? "<" : "");
+    if (kind === "result" || kind === "near") firstSayingPiece ??= pieces.length;
+    if (kind === "result") {
+      const saying = sayings++;
+      for (const [at, word] of resultWords.entries()) {
+        if (at > 0) {
+          const inner = pick([0, 0, 0, 100, 200, 300, 400, 700]);
+          // A click alone in a pause inside it, where a word's audio might be taken to be.
+          if (inner >= 300 && random() < 0.3) {
+            pause(pick([300, 400]));
+            say("", null);
+            pause(pick([300, 400, 500, 600]));
+          } else {
+            pause(inner);
+          }
+        }
+        say(word, saying);
+      }
+      // A short wrong word right after it, its transcript as late as it may be.
+      if (random() < 0.3) {
+        pause(pick([0, 0, 100, 200]));
+        say(pick(FUZZ_WRONG), null, { count: pick([1, 1, 2]), lead: pick([-300, -300, -200]) });
+      }
+    } else if (kind === "near") {
+      const words = [...resultWords];
+      const at = Math.floor(random() * words.length);
+      const change = words.length === 1 ? "swap" : pick(["insert", "drop", "swap"]);
+      if (change === "insert") words.splice(at, 0, pick(FUZZ_WRONG));
+      else if (change === "drop") words.splice(at, 1);
+      else {
+        const others = FUZZ_WRONG.filter((wrong) => plain(wrong) !== plain(words[at] ?? ""));
+        words[at] = others[Math.floor(random() * others.length)] ?? "Done.";
+      }
+      for (const word of words) say(word, null);
+    } else if (kind === "wrong") {
+      const count = 1 + Math.floor(random() * 3);
+      for (let at = 0; at < count; at += 1) say(pick(FUZZ_WRONG), null);
+    } else {
+      say("", null);
+    }
+    story.push(kind === "result" ? "]" : kind === "near" ? ">" : "");
+    previous = kind;
+  }
+  pause(2_000);
+
+  // Chunks are consecutive frames, so one can end a word and begin the next.
+  const pattern: ReadonlyArray<number> = pick(FUZZ_CHUNKS);
+  const chunks: Array<{ readonly start: number; readonly ids: ReadonlyArray<number | null> }> = [];
+  for (let frame = 0; frame < frames.length;) {
+    const size = pattern[chunks.length % pattern.length] ?? 1;
+    chunks.push({ start: frame * 100, ids: frames.slice(frame, frame + size) });
+    frame += size;
+  }
+  const chunkStart = (slot: number) => chunks[slot]?.start ?? frames.length * 100;
+  // In order: punctuation sent apart comes before the next word, and no piece before the last.
+  for (let index = pieces.length - 2; index >= 0; index -= 1) {
+    const piece = pieces[index];
+    const next = pieces[index + 1];
+    if (piece !== undefined && next !== undefined && Number.isNaN(piece.soundAt)) {
+      piece.pos = Math.min(piece.pos, next.pos);
+    }
+  }
+  const slots = new Map<number, Array<FuzzPiece>>();
+  const slotOf: Array<number> = [];
+  let lastSlot = 0;
+  for (const [index, piece] of pieces.entries()) {
+    piece.pos = Math.max(piece.pos, pieces[index - 1]?.pos ?? piece.pos);
+    // Latest: before any chunk that starts after it. Earliest: before the chunk holding it, yet
+    // never more than 0.7 s of audio before its word's sound.
+    let latest = chunks.findIndex((chunk) => chunk.start > piece.pos);
+    if (latest === -1) latest = chunks.length;
+    let earliest = chunks.findIndex((chunk) => chunk.start + chunk.ids.length * 100 > piece.pos);
+    if (earliest === -1) earliest = chunks.length;
+    while (
+      earliest < latest &&
+      !Number.isNaN(piece.soundAt) &&
+      chunkStart(earliest) < piece.soundAt - 700
+    ) {
+      earliest += 1;
+    }
+    const roll = random();
+    const chosen =
+      roll < 0.45
+        ? latest
+        : roll < 0.7
+          ? earliest
+          : earliest + Math.floor(random() * (latest - earliest + 1));
+    const slot = Math.max(lastSlot, Math.min(latest, chosen));
+    lastSlot = slot;
+    slotOf[index] = slot;
+    slots.set(slot, [...(slots.get(slot) ?? []), piece]);
+  }
+
+  const relay = makeResultRelay();
+  const played: Array<number> = [];
+  const take = (step: RelayStep | null) => {
+    for (const chunk of step?.play ?? []) {
+      for (const id of chunk.pcm.split(",")) if (id !== "") played.push(Number(id));
+    }
+  };
+  // The result goes in before the voice starts saying it, as when it comes back from Claude; now
+  // and then anywhere, as when the voice guesses it first.
+  const sayingSlot = slotOf[firstSayingPiece ?? pieces.length] ?? chunks.length;
+  const startSlot =
+    random() < 0.1
+      ? Math.floor(random() * (chunks.length + 1))
+      : Math.floor(random() * (sayingSlot + 1));
+  const startFirst = startSlot === sayingSlot || random() < 0.5;
+  const speed = pick([1, 1, 1, 2, 4]);
+  story.push(`chunks ${pattern.join(",")} x${speed} start@${startSlot}${startFirst ? "" : "+"}`);
+  let clock = 1_000;
+  let nextTick = clock;
+  const tickUntil = (nowMs: number) => {
+    for (; nextTick <= nowMs; nextTick += 200) take(relay.tick());
+  };
+  for (let slot = 0; slot <= chunks.length; slot += 1) {
+    if (slot === startSlot && startFirst) relay.start(result);
+    for (const piece of slots.get(slot) ?? []) {
+      take(relay.text({ text: piece.text, start: piece.start, end: piece.end }, clock));
+    }
+    if (slot === startSlot && !startFirst) relay.start(result);
+    const chunk = chunks[slot];
+    if (chunk === undefined) break;
+    const roll = random();
+    // A stall now and then, and bursts, where chunks come with no time between them.
+    if (roll < 0.03) clock += 1_000 + Math.floor(random() * 1_500);
+    else if (roll > 0.15) clock += (chunk.ids.length * 100) / speed;
+    tickUntil(clock);
+    const pcm = chunk.ids.map((id) => (id === null ? "" : String(id))).join(",");
+    const level = chunk.ids.some((id) => id !== null) ? 3_000 : 0;
+    take(relay.audio({ pcm, durationMs: chunk.ids.length * 100, level }, clock));
+  }
+  tickUntil(clock + 3_000);
+
+  const counts = new Map<number, number>();
+  for (const id of played) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const playedSayings = new Set<number>();
+  for (const id of counts.keys()) {
+    const saying = sounds[id]?.saying;
+    if (saying !== null && saying !== undefined) playedSayings.add(saying);
+  }
+  const failures: Array<string> = [];
+  for (const [id, count] of counts) {
+    const sound = sounds[id];
+    if (sound === undefined || sound.saying !== null) continue;
+    // A click, a sound with no words such as a breath, may play among or beside the whole result
+    // (checked below), never on its own or in place of a word.
+    if (sound.text === "" && playedSayings.size > 0) continue;
+    const name = sound.text === "" ? "a click on its own" : JSON.stringify(sound.text);
+    failures.push(`played ${name} (${count}/${sound.frames})`);
+  }
+  if (playedSayings.size > 1) failures.push("played two sayings");
+  for (const saying of playedSayings) {
+    for (const [id, sound] of sounds.entries()) {
+      const count = counts.get(id) ?? 0;
+      if (sound.saying === saying && count !== sound.frames) {
+        failures.push(`played ${JSON.stringify(sound.text)} in part (${count}/${sound.frames})`);
+      }
+    }
+  }
+  const { stretches, starts, notPlayed } = relay.heard();
+  return {
+    failures,
+    played: counts.size > 0,
+    story: `${result} :: ${story.filter((part) => part !== "").join(" ")} || stretches ${stretches} | starts ${starts} | refused ${notPlayed}`,
+  };
+};
+
+describe("result relay on random speech", () => {
+  it("never plays a sample of a wrong word or part of a saying, over thousands of seeded cases", () => {
+    const failed: Array<string> = [];
+    let played = 0;
+    for (let seed = 1; seed <= FUZZ_CASES; seed += 1) {
+      const outcome = fuzzCase(seed);
+      if (outcome.played) played += 1;
+      if (outcome.failures.length > 0) {
+        failed.push(`seed ${seed}: ${outcome.failures.join("; ")} | ${outcome.story}`);
+      }
+    }
+    assert.deepStrictEqual(failed.slice(0, 8), [], `${failed.length} of ${FUZZ_CASES} went wrong`);
+    // A relay that never plays would pass the rest.
+    assert.isAbove(played, FUZZ_CASES / 20, `${played} of ${FUZZ_CASES} played`);
   });
 });
