@@ -1377,34 +1377,11 @@ function VoiceVisitingPage(props: { readonly voice: FakeVoiceActions }) {
 
 describe("CEO mode voice actions", () => {
   it("visit a thread at once when the voice answers its card, even with the window in the back, but not when the voice skips it or changes nothing", async () => {
-    const lastVisit = "2026-12-11T14:00:00.000Z";
-    const finished = "2026-12-11T14:30:00.000Z";
-    const ids = ["thread-voice-answered", "thread-voice-skipped", "thread-voice-stale"];
-    // Each run finished after its last visit, so the sidebar marks it finished until a visit.
-    for (const id of ids) {
-      appAtomRegistry.set(shellAtom(shellKey(visitRef(id))), {
-        environmentId: VISITS_ENVIRONMENT,
-        id: ThreadId.make(id),
-        updatedAt: finished,
-        lastVisitedAt: lastVisit,
-        latestRun: { completedAt: finished },
-      });
-    }
-    const lastVisitedAt = () =>
-      ids.map((id) => appAtomRegistry.get(shellAtom(shellKey(visitRef(id))))?.lastVisitedAt);
-    mocks.visitRun.mockReset();
-    // The server moves the thread's watermark to the visit, as its shell then shows.
-    mocks.visitRun.mockImplementation((_registry, call) =>
-      Effect.sync(() => {
-        const atom = shellAtom(
-          shellKey({ environmentId: call.environmentId, threadId: call.input.threadId }),
-        );
-        const shell = appAtomRegistry.get(atom);
-        if (shell !== null) {
-          appAtomRegistry.set(atom, { ...shell, lastVisitedAt: call.input.visitedAt });
-        }
-      }),
-    );
+    const lastVisitedAt = finishedThreads([
+      "thread-voice-answered",
+      "thread-voice-skipped",
+      "thread-voice-stale",
+    ]);
     // The user talks to the voice from another app: this window is visible but not in front.
     using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     using _visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -1421,7 +1398,7 @@ describe("CEO mode voice actions", () => {
       voice.report("thread-voice-stale", "stale");
       voice.report("thread-voice-answered", "pending");
     });
-    await expect.poll(lastVisitedAt).toEqual([finished, lastVisit, lastVisit]);
+    await expect.poll(lastVisitedAt).toEqual([FINISHED, LAST_VISIT, LAST_VISIT]);
     expect(mocks.visitRun).toHaveBeenCalledOnce();
   });
 });
