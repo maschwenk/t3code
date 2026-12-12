@@ -9,6 +9,14 @@ public class T3VoiceTranscriptionModule: Module {
 
     Events("onParakeetModel", "onParakeetV2Model", "onLiveWords", "onCleanupModel")
 
+    Constant("hasDictationPanel") { true }
+    View(DictationPanelView.self) {
+      Events("onCancel", "onFinish")
+      Prop("content") { (view: DictationPanelView, content: [String: String]) in
+        view.apply(content)
+      }
+    }
+
     // A reloaded JS runtime creates a new module before the old one is released, so the newest wins.
     OnCreate { [weak self] in
       ParakeetModel.ultra.setListener { [weak self] status in

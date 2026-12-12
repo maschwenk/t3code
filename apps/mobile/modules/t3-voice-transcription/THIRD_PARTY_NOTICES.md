@@ -6,6 +6,9 @@ Live words while dictation records (`ios/LiveWords.swift`) are adapted from Hex'
 `AppleLiveTranscriber` (`ios/HEXKeyboard/AppleLiveTranscriber.swift`) and
 `LiveTranscriptAccumulator` (`ios/HEXShared/LiveDictation.swift`).
 
+The iOS recording panel adapts the keyboard’s waveform and text animation from
+`ios/HEXShared/DotScope.swift` and `ios/HEXShared/LiveWordsView.swift`.
+
 Dictation cleanup (`ios/HexDictationCleanup/`, a Swift package) is ported from Hex's dictation
 pipeline (`ios/HEXShared/`) and its cleanup tagger V3 (`ios/HEXMobile/CleanupV3/`), with Hex's
 tests. Each ported file names its Hex source in its header; the package carries this license as

@@ -61,7 +61,15 @@ export function ScheduledTaskPromptField(props: {
       </View>
       <ComposerDictationError state={voice.state} onRetry={voice.retry} onDismiss={voice.cancel} />
       {showsDictation ? (
-        <ComposerDictationToolbar showsDictation>
+        <ComposerDictationToolbar
+          panel={{
+            phase: voice.state.phase,
+            presentation: presentation,
+            onCancel: voice.cancel,
+            onFinish: voice.stop,
+          }}
+          showsDictation
+        >
           <View className="h-11 flex-row items-center">
             <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
             <ComposerDictationStatus
