@@ -22,6 +22,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type ScopedThreadRef,
+  type ThreadLoadEntry,
 } from "@t3tools/contracts";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
@@ -42,6 +43,7 @@ import {
   readEnvironmentServerConfigLoaded,
   readThreadShell,
   useProjects,
+  useQuietThreadShell,
   useQuietThreadShells,
   useServerConfigs,
 } from "../state/entities";
@@ -53,6 +55,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { useSidebarThreadLoad } from "./sidebar/SidebarThreadLoad";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
 
@@ -66,6 +69,7 @@ vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
+vi.mock("./sidebar/SidebarThreadLoad", { spy: true });
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
@@ -867,5 +871,87 @@ describe("sidebar thread card layout", () => {
       await userEvent.hover(card);
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
+  });
+});
+
+describe("sidebar thread load", () => {
+  it("shows a heavy thread's use on its card and breaks it down on hover", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const web = project("web");
+    const heavy = threadShell(web.id, 0);
+    // A delegated child: not a sidebar row, but its title is in the store.
+    const child = { ...threadShell(web.id, 1), title: "Delegated review" };
+    const GB = 1024 ** 3;
+    const entry: ThreadLoadEntry = {
+      threadId: heavy.id,
+      cpuCores: 2.5,
+      memoryBytes: 9.2 * GB,
+      usdPerHour: 31.4,
+      own: { cpuCores: 1, memoryBytes: 2 * GB, usdPerHour: 12 },
+      tokens: { input: 12_000, cacheRead: 1_200_000, cacheWrite: 45_000, output: 8_100 },
+      leftRunning: false,
+      reasons: ["cpu", "spend"],
+      children: [{ threadId: child.id, cpuCores: 1.5, memoryBytes: 7.2 * GB, usdPerHour: 19.4 }],
+      topProcesses: [
+        {
+          name: "cohere-worker",
+          threadId: child.id,
+          cpuCores: 1.2,
+          memoryBytes: 6 * GB,
+          leftRunning: true,
+        },
+      ],
+    };
+    vi.mocked(useSidebarThreadLoad).mockImplementation((_environmentId, threadId) =>
+      threadId === heavy.id ? entry : null,
+    );
+    stack.defer(() => vi.mocked(useSidebarThreadLoad).mockRestore());
+    vi.mocked(useQuietThreadShell).mockImplementation((ref) =>
+      ref?.threadId === child.id ? child : null,
+    );
+    stack.defer(() => vi.mocked(useQuietThreadShell).mockRestore());
+    vi.mocked(useProjects).mockReturnValue([web]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([heavy, threadShell(web.id, 2)]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: web.environmentId, projectId: web.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        {/* The app sidebar's width, so the badge has to fit beside the line's other items. */}
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    const badge = screen.getByTestId(`sidebar-thread-load-${heavy.id}`);
+    // Only the parts over a floor show on the row; the rest is in the breakdown.
+    await expect.element(badge).toHaveTextContent("2.5 cores · $31/h");
+    await expect.element(screen.getByText("Thread 2").first()).toBeVisible();
+    expect(screen.container.querySelectorAll("[data-testid^=sidebar-thread-load-]")).toHaveLength(
+      1,
+    );
+    const card = badge.element().closest<HTMLElement>("[data-testid=sidebar-row-card] > div")!;
+    expect(overflowingParts(card)).toEqual([]);
+
+    await userEvent.hover(badge);
+    const breakdown = page.getByTestId("sidebar-thread-load-breakdown");
+    await expect.element(breakdown.getByText("Delegated review")).toBeVisible();
+    await expect.element(breakdown.getByText("cohere-worker")).toBeVisible();
+    await expect.element(breakdown.getByText("1.20M")).toBeVisible();
   });
 });

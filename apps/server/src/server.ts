@@ -228,6 +228,8 @@ import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as ThreadLoad from "./resourceTelemetry/ThreadLoad.ts";
+import * as ThreadSpend from "./resourceTelemetry/ThreadSpend.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -356,8 +358,22 @@ const layerUsage = UsageService.layer.pipe(
   Layer.provide(layerServerSettings),
 );
 
+// One value for the runtime, which records spend as providers report it, and for ThreadLoad,
+// which reads it: layers memoize by reference, so both share one recorder.
+const layerThreadSpend = ThreadSpend.layer.pipe(
+  Layer.provide(layerUsage),
+  Layer.provide(layerBackground),
+  Layer.provide(ProjectionStoreV2.layer.pipe(Layer.provide(SqlitePersistence.layerConfig))),
+);
+
 const layerResourceDiagnostics = Layer.mergeAll(
   HostResources.layer.pipe(Layer.provide(layerNativeTelemetry)),
+  ThreadLoad.layer.pipe(
+    Layer.provide(layerNativeTelemetry),
+    // The same database layer as the runtime's: layers memoize by reference.
+    Layer.provide(ProjectionStoreV2.layer.pipe(Layer.provide(SqlitePersistence.layerConfig))),
+    Layer.provide(layerThreadSpend),
+  ),
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -677,6 +693,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
   Layer.provide(ProviderUsageAnalytics.layer),
+  Layer.provide(layerThreadSpend),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
   Layer.provide(

@@ -1,5 +1,5 @@
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { RuntimeTurnState, TurnTokenUsage } from "@t3tools/contracts";
+import type { RuntimeTurnState, ThreadLoadTokens, TurnTokenUsage } from "@t3tools/contracts";
 
 function finiteNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -49,10 +49,13 @@ function withEarlierSegmentUsage(
   return total;
 }
 
-/** Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process. */
+/**
+ * Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process.
+ * `input` includes cache reads and writes; `tokens` splits them.
+ */
 export type ClaudeModelLedger = ReadonlyMap<
   string,
-  { readonly input: number; readonly output: number }
+  { readonly input: number; readonly output: number; readonly tokens: ThreadLoadTokens }
 >;
 
 export interface ClaudeLedgerUsage {
@@ -64,7 +67,10 @@ export interface ClaudeLedgerUsage {
 export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | undefined {
   if (typeof modelUsage !== "object" || modelUsage === null) return undefined;
   if (Object.keys(modelUsage).length === 0) return undefined;
-  const ledger = new Map<string, { readonly input: number; readonly output: number }>();
+  const ledger = new Map<
+    string,
+    { readonly input: number; readonly output: number; readonly tokens: ThreadLoadTokens }
+  >();
   for (const [model, entry] of Object.entries(modelUsage as Record<string, unknown>)) {
     const fields = (entry ?? {}) as Record<string, unknown>;
     const input = finiteNonNegativeInteger(fields.inputTokens);
@@ -72,9 +78,130 @@ export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | unde
     if (input === undefined || output === undefined) return undefined;
     const cacheRead = finiteNonNegativeInteger(fields.cacheReadInputTokens) ?? 0;
     const cacheWrite = finiteNonNegativeInteger(fields.cacheCreationInputTokens) ?? 0;
-    ledger.set(model, { input: input + cacheRead + cacheWrite, output });
+    ledger.set(model, {
+      input: input + cacheRead + cacheWrite,
+      output,
+      tokens: { input, cacheRead, cacheWrite, output },
+    });
   }
   return ledger;
+}
+
+/** Each model's growth by kind of token, known under the same rules as {@link claudeLedgerDelta}. */
+export function claudeLedgerTokenGrowth(
+  previous: ClaudeModelLedger | undefined,
+  current: ClaudeModelLedger | undefined,
+): ReadonlyMap<string, ThreadLoadTokens> | undefined {
+  if (previous === undefined || current === undefined) return undefined;
+  if (claudeLedgerDelta(previous, current) === undefined) return undefined;
+  const growth = new Map<string, ThreadLoadTokens>();
+  for (const [model, { tokens: after }] of current) {
+    const before = previous.get(model)?.tokens;
+    growth.set(model, {
+      input: Math.max(0, after.input - (before?.input ?? 0)),
+      cacheRead: Math.max(0, after.cacheRead - (before?.cacheRead ?? 0)),
+      cacheWrite: Math.max(0, after.cacheWrite - (before?.cacheWrite ?? 0)),
+      output: Math.max(0, after.output - (before?.output ?? 0)),
+    });
+  }
+  return growth;
+}
+
+const TOKEN_KINDS = ["input", "cacheRead", "cacheWrite", "output"] as const;
+const NO_TOKENS: ThreadLoadTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+// Enough to merge restated snapshots of recent requests without holding a long process's history.
+const MERGED_REQUEST_LIMIT = 4096;
+
+function addTokens(
+  totals: Map<string, ThreadLoadTokens>,
+  model: string,
+  tokens: ThreadLoadTokens,
+): void {
+  const sum = totals.get(model) ?? NO_TOKENS;
+  totals.set(model, {
+    input: sum.input + tokens.input,
+    cacheRead: sum.cacheRead + tokens.cacheRead,
+    cacheWrite: sum.cacheWrite + tokens.cacheWrite,
+    output: sum.output + tokens.output,
+  });
+}
+
+/**
+ * One CLI process's live spend, checked against its model ledger. Reported requests miss work
+ * the ledger records: native subagent output their snapshots understate, compaction, and calls
+ * the CLI makes itself. Totals run from the ledger baseline, so a request reported before or
+ * after the result that bills it is still counted once.
+ */
+export class ClaudeProcessSpend {
+  readonly #requests = new Map<string, ThreadLoadTokens>();
+  readonly #reported = new Map<string, ThreadLoadTokens>();
+  readonly #ledger = new Map<string, ThreadLoadTokens>();
+  readonly #filled = new Map<string, ThreadLoadTokens>();
+
+  /** A request's usage so far, merged with what it reported before: the larger count of each kind. */
+  request(requestId: string, model: string, tokens: ThreadLoadTokens): ThreadLoadTokens {
+    const previous = this.#requests.get(requestId) ?? NO_TOKENS;
+    const merged: ThreadLoadTokens = {
+      input: Math.max(previous.input, tokens.input),
+      cacheRead: Math.max(previous.cacheRead, tokens.cacheRead),
+      cacheWrite: Math.max(previous.cacheWrite, tokens.cacheWrite),
+      output: Math.max(previous.output, tokens.output),
+    };
+    addTokens(this.#reported, model, {
+      input: merged.input - previous.input,
+      cacheRead: merged.cacheRead - previous.cacheRead,
+      cacheWrite: merged.cacheWrite - previous.cacheWrite,
+      output: merged.output - previous.output,
+    });
+    this.#requests.delete(requestId);
+    this.#requests.set(requestId, merged);
+    if (this.#requests.size > MERGED_REQUEST_LIMIT) {
+      const oldest = this.#requests.keys().next();
+      if (!oldest.done) this.#requests.delete(oldest.value);
+    }
+    return merged;
+  }
+
+  /**
+   * Adds a result's ledger growth and returns, per model, what the ledger now shows beyond the
+   * requests and earlier fills. Each kind's fill is capped by the ledger's total, so a model the
+   * ledger names differently from its messages cannot count twice. Unknown growth starts over.
+   */
+  settle(
+    growth: ReadonlyMap<string, ThreadLoadTokens> | undefined,
+  ): ReadonlyMap<string, ThreadLoadTokens> {
+    if (growth === undefined) {
+      this.#reported.clear();
+      this.#ledger.clear();
+      this.#filled.clear();
+      return new Map();
+    }
+    for (const [model, tokens] of growth) addTokens(this.#ledger, model, tokens);
+    const covered = new Map(this.#reported);
+    for (const [model, tokens] of this.#filled) addTokens(covered, model, tokens);
+    const fill = new Map<string, Record<(typeof TOKEN_KINDS)[number], number>>();
+    for (const kind of TOKEN_KINDS) {
+      let missing = 0;
+      let gapTotal = 0;
+      const gaps: Array<readonly [string, number]> = [];
+      for (const [model, tokens] of this.#ledger) {
+        missing += tokens[kind];
+        const gap = tokens[kind] - (covered.get(model)?.[kind] ?? 0);
+        if (gap <= 0) continue;
+        gaps.push([model, gap]);
+        gapTotal += gap;
+      }
+      for (const tokens of covered.values()) missing -= tokens[kind];
+      if (missing <= 0) continue;
+      for (const [model, gap] of gaps) {
+        const entry = fill.get(model) ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        entry[kind] = Math.round((missing * gap) / gapTotal);
+        fill.set(model, entry);
+      }
+    }
+    for (const [model, tokens] of fill) addTokens(this.#filled, model, tokens);
+    return fill;
+  }
 }
 
 /** The window each model in the SDK's `modelUsage` is measured against, as Claude Code resolved it. */

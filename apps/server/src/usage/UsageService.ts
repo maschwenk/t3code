@@ -53,7 +53,9 @@ import {
 import {
   createOverrideRateTable,
   isUnlistedModel,
+  makeListPricer,
   parseRateTable,
+  type ListPricer,
   type RateTable,
 } from "./usagePricing.ts";
 import {
@@ -102,6 +104,13 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
 const providerRateModels = new Map(
   BUILT_IN_USAGE_DRIVERS.flatMap(({ usage }) =>
     usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
+  ),
+);
+
+// Keyed by driver kind, which live spend reports, rather than the usage readers' provider names.
+const driverRateModels = new Map(
+  BUILT_IN_USAGE_DRIVERS.flatMap(({ driverKind, usage }) =>
+    usage?.rateModel === undefined ? [] : [[driverKind as string, usage.rateModel] as const],
   ),
 );
 
@@ -172,6 +181,8 @@ export class UsageService extends Context.Service<
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    /** Prices usage from the rates on hand; a stale or missing table refreshes in the background. */
+    readonly listPricer: Effect.Effect<ListPricer>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -355,6 +366,53 @@ export const make = Effect.gen(function* () {
     Effect.map(pricing),
     Effect.withSpan("UsageService.refreshRates"),
   );
+
+  let refreshingRates = false;
+  let cachedPricer:
+    | {
+        readonly rates: RateTable;
+        readonly overrides: ServerSettingsValue["usagePriceOverrides"];
+        readonly aliases: ServerSettingsValue["usageModelAliases"];
+        readonly pricer: ListPricer;
+      }
+    | undefined;
+  // Live spend asks for every model request, so this stays an in-memory read without its own span.
+  const listPricer = Effect.gen(function* () {
+    yield* loadSavedRates;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      !refreshingRates &&
+      (ratesFetchedAtMs === null || now - ratesFetchedAtMs >= RATES_TTL_MS) &&
+      (ratesLastFailedAtMs === null || now - ratesLastFailedAtMs >= RATES_REFRESH_FLOOR_MS)
+    ) {
+      refreshingRates = true;
+      yield* ensureRates(false).pipe(
+        Effect.ensuring(Effect.sync(() => (refreshingRates = false))),
+        Effect.forkDetach,
+      );
+    }
+    const settings = yield* Effect.option(settingsService.getSettings);
+    const overrides = Option.isSome(settings) ? settings.value.usagePriceOverrides : {};
+    const aliases = Option.isSome(settings) ? settings.value.usageModelAliases : {};
+    if (
+      cachedPricer?.rates !== rates ||
+      cachedPricer.overrides !== overrides ||
+      cachedPricer.aliases !== aliases
+    ) {
+      cachedPricer = {
+        rates,
+        overrides,
+        aliases,
+        pricer: makeListPricer({
+          rates,
+          priceOverrides: createOverrideRateTable(overrides),
+          modelAliases: resolveModelAliases(aliases),
+          rateModel: (driver, model) => driverRateModels.get(driver)?.(model),
+        }),
+      };
+    }
+    return cachedPricer.pricer;
+  });
 
   const readSettings = settingsService.getSettings.pipe(
     Effect.catchCause(
@@ -1349,7 +1407,7 @@ export const make = Effect.gen(function* () {
     return yield* Deferred.await(deferred);
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  return { readSummary, refreshRates, listPricer, awaitPersisted } as const;
 });
 
 export const layer = Layer.effect(UsageService, make);

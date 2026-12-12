@@ -10,7 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
 
-import { readAntigravityUsage } from "./antigravityUsageReader.ts";
+import { antigravityRateModel, readAntigravityUsage } from "./antigravityUsageReader.ts";
 
 const openDatabase = Effect.fn("openDatabase")(function* (filename: string) {
   const context = yield* Layer.build(NodeSqliteClient.layer({ filename }));
@@ -224,6 +224,7 @@ describe("readAntigravityUsage", () => {
       for (const [index, expected] of [7.5e-6, 8.25e-6, 6e-6, 75e-6].entries()) {
         assert.closeTo(priced[index]!.costUsd, expected, 1e-12);
       }
+      assert.strictEqual(antigravityRateModel("gemini-4-neon-xhigh"), "gemini-4-neon");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

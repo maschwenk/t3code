@@ -2819,6 +2819,16 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     assert.sameMembers([...(yield* family(id("root")))], tree);
     assert.sameMembers([...(yield* family(id("grandchild")))], tree);
     assert.deepEqual([...(yield* family(id("missing")))], []);
+    assert.deepEqual(
+      yield* store.getThreadLineages([id("root"), id("grandchild"), id("missing")]),
+      new Map([
+        [id("root"), payloadOf({ name: "root" }).lineage],
+        [
+          id("grandchild"),
+          payloadOf({ name: "grandchild", parent: "child", root: "root" }).lineage,
+        ],
+      ]),
+    );
 
     // Includes another root's idle child on the same path, which a shell may leave out, under any
     // spelling of that path. POSIX paths keep their case.
@@ -3555,12 +3565,39 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId,
         driver,
         occurredAt: now,
-        payload: { ...providerTurn, status: "completed", completedAt: now },
+        payload: {
+          ...providerTurn,
+          status: "completed",
+          completedAt: now,
+          turnTokenUsage: {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            hasSubagents: false,
+            inputTokens: 11_000,
+            outputTokens: 1_000,
+          },
+        },
       });
 
       const reloaded = yield* projectionStore.getThreadProjection(threadId);
       assert.deepEqual(reloaded.providerTurns[0]?.tokenUsage, initialUsage);
       assert.strictEqual(reloaded.providerTurns[0]?.status, "completed");
+      // Live spend seeds from turns that settled in the hour before a restart.
+      const settled = yield* projectionStore.listProviderTurnsCompletedBetween(
+        DateTime.subtract(now, { hours: 1 }),
+        DateTime.add(now, { milliseconds: 1 }),
+      );
+      assert.deepEqual(
+        settled.map((row) => [row.threadId, row.providerTurn.id, row.runModel]),
+        [[threadId, providerTurnId, null]],
+      );
+      assert.lengthOf(
+        yield* projectionStore.listProviderTurnsCompletedBetween(
+          DateTime.subtract(now, { hours: 1 }),
+          now,
+        ),
+        0,
+      );
 
       yield* projectionStore.apply({
         id: EventId.make("event:provider-usage-reload:replacement"),
@@ -7554,6 +7591,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.equal(shell?.status, "running");
       assert.equal(shell?.activeRunId, runId);
+      assert.deepEqual(
+        yield* projectionStore.getThreadsWithLiveAgent([threadId]),
+        new Set([threadId]),
+      );
       assert.equal(
         shell?.latestRunRequestedAt && DateTime.toEpochMillis(shell.latestRunRequestedAt),
         DateTime.toEpochMillis(now),
@@ -8456,6 +8497,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ],
       );
 
+      // A session that ended keeps its bindings but no agent.
+      assert.deepEqual(
+        yield* projectionStore.getThreadsWithLiveAgent([firstThreadId, secondThreadId]),
+        new Set(),
+      );
       yield* projectionStore.apply({
         id: EventId.make("event:projection-shared-provider-session:first-detached"),
         type: "provider-session.detached",
@@ -8465,6 +8511,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         occurredAt: now,
         payload: { providerSessionId, detachedAt: now },
       });
+      yield* projectionStore.apply({
+        id: EventId.make("event:projection-shared-provider-session:ready"),
+        type: "provider-session.updated",
+        threadId: secondThreadId,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: { ...session, status: "ready", lastError: null },
+      });
+      assert.deepEqual(
+        yield* projectionStore.getThreadsWithLiveAgent([firstThreadId, secondThreadId]),
+        new Set([secondThreadId]),
+      );
 
       assert.lengthOf(
         (yield* projectionStore.getThreadProjection(firstThreadId)).providerSessions,

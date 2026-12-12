@@ -139,6 +139,8 @@ function layerProjectionStore(
       getAgentAwarenessSnapshot: () => Effect.die("unused awareness snapshot"),
       getShellSnapshot: () => Effect.die("unused getShellSnapshot"),
       listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),
+      listProviderTurnsCompletedBetween: () =>
+        Effect.die("unused listProviderTurnsCompletedBetween"),
       countThreads: () => Effect.die("unused countThreads"),
       listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
       listActiveThreads: () => Effect.die("unused listActiveThreads"),
@@ -149,6 +151,8 @@ function layerProjectionStore(
       getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
+      getThreadLineages: () => Effect.die("unused getThreadLineages"),
+      getThreadsWithLiveAgent: () => Effect.die("unused getThreadsWithLiveAgent"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
       getThread: () => Effect.die("unused getThread"),
       findThread: () => Effect.die("unused findThread"),

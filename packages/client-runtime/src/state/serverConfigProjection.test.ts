@@ -2,7 +2,11 @@ import { type ServerConfig, type ServerConfigStreamEvent } from "@t3tools/contra
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyServerConfigProjection, reuseUnchanged } from "./serverConfigProjection.ts";
+import {
+  applyServerConfigProjection,
+  reuseUnchanged,
+  type ServerConfigProjection,
+} from "./serverConfigProjection.ts";
 
 describe("reuseUnchanged", () => {
   const provider = (checkedAt: string, skills: ReadonlyArray<string>) => ({
@@ -76,5 +80,50 @@ describe("applyServerConfigProjection provider catalogs", () => {
     });
     expect(legacy.slashCommands).toBe(slashCommands);
     expect(legacy.loadedCatalogDigest).toBeUndefined();
+  });
+});
+
+describe("applyServerConfigProjection thread load", () => {
+  const usage = { cpuCores: 2, memoryBytes: 0, usdPerHour: 0 };
+  const entry = (threadId: string, cpuCores: number) => ({
+    threadId,
+    ...usage,
+    cpuCores,
+    own: usage,
+    tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    leftRunning: false,
+    reasons: ["cpu"],
+    children: [],
+    topProcesses: [],
+  });
+  const loadEvent = (sampledAt: number, threads: ReadonlyArray<unknown>) => ({
+    type: "threadLoadUpdated",
+    payload: { sampledAt, intervalMs: 30_000, floors: usage, threads },
+  });
+  const snapshot = (threadLoad: boolean) => ({
+    type: "snapshot",
+    config: { providers: [], environment: { capabilities: { threadLoad } } },
+  });
+  const apply = (current: Option.Option<ServerConfigProjection>, event: unknown) =>
+    applyServerConfigProjection(current, event as ServerConfigStreamEvent);
+  const load = (projection: Option.Option<ServerConfigProjection>) =>
+    Option.getOrThrow(projection).config.threadLoad;
+
+  it("keeps unchanged rows, carries load across a reconnect, and drops it once nothing is over", () => {
+    const first = apply(
+      apply(Option.none(), snapshot(true)),
+      loadEvent(1, [entry("a", 2), entry("b", 1)]),
+    );
+    const next = apply(first, loadEvent(2, [entry("a", 2), entry("b", 1.5)]));
+    expect(load(next)?.threads[0]).toBe(load(first)?.threads[0]);
+    expect(load(next)?.threads[1]?.cpuCores).toBe(1.5);
+
+    expect(load(apply(next, snapshot(true)))).toBe(load(next));
+    // A server without the event could never clear what a snapshot carried.
+    expect(load(apply(next, snapshot(false)))).toBeUndefined();
+
+    const cleared = apply(next, loadEvent(3, []));
+    expect(Option.getOrThrow(cleared).config).not.toHaveProperty("threadLoad");
+    expect(apply(cleared, loadEvent(4, []))).toBe(cleared);
   });
 });

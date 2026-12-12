@@ -35,6 +35,32 @@ describe("stored thread row layouts", () => {
     expect(layout.keepLines).toEqual([]);
     expect(resolveSidebarRowLayout(storedSidebarRowLayout(layout))).toEqual(layout);
   });
+
+  it("puts an item added later ahead of its default neighbor, last, or hidden on an emptied line", () => {
+    const saved = {
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title"],
+      bottom: [
+        "environment:wide",
+        "spacer",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+      ],
+      hidden: ["branch:wide"],
+    };
+    expect(ids(resolveSidebarRowLayout(saved).bottom)?.slice(-2)).toEqual(["load", "agents"]);
+    const agentsOnTop = {
+      ...saved,
+      top: [...saved.top, "agents"],
+      bottom: saved.bottom.slice(0, -1),
+    };
+    expect(ids(resolveSidebarRowLayout(agentsOnTop).bottom)?.at(-1)).toBe("load");
+    const titleOnly = { ...saved, bottom: [], keep: ["middle", "bottom"] };
+    expect(ids(resolveSidebarRowLayout(titleOnly).hidden)).toContain("load");
+  });
 });
 
 // Mulberry32: seeded, so a failure reproduces from its iteration.

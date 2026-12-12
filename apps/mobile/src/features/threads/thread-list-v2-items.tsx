@@ -27,7 +27,11 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type ThreadLoadEntry,
+} from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -102,6 +106,7 @@ import {
   showThreadHostPressureNote,
   useThreadHostPressureNote,
 } from "./ThreadHostPressureIcon";
+import { ThreadLoadBadge, showThreadLoadBreakdown, useThreadLoadEntry } from "./ThreadLoadBadge";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
@@ -1044,6 +1049,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const timeLabel = pendingSync ? gt`Waiting to sync` : props.timeLabel;
   const { snoozeWakeLabelText } = props;
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
+  const load = useThreadLoadEntry(thread.environmentId, thread.id);
   const baseAccessibilityLabel = threadListV2RowAccessibilityLabel(
     {
       title: thread.title,
@@ -1059,6 +1065,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
       providerNameLabel,
+      load,
       hasQueuedMessages: props.hasQueuedMessages === true,
       regeneratingTitle: isRegeneratingTitle,
     },
@@ -1079,14 +1086,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       input: { threadId: thread.id, visitedAt: props.wokeAt },
     });
   }, [props.wokeAt, thread.environmentId, thread.id, visitThread]);
+  const handleShowLoad = useCallback(() => {
+    if (load) showThreadLoadBreakdown(thread.environmentId, load);
+  }, [load, thread.environmentId]);
   // VoiceOver cannot focus buttons inside the accessible row.
   const rowAccessibilityActions = useMemo(
     () => [
       ...(prBadgeLabel ? [{ name: "openPullRequests", label: prBadgeLabel }] : []),
       ...(showsWoke ? [{ name: "dismissWoke", label: gt`Dismiss Woke notification` }] : []),
       ...(hostPressure ? [{ name: "hostPressure", label: hostPressure.title }] : []),
+      ...(load ? [{ name: "threadLoad", label: gt`Show load and spend` }] : []),
     ],
-    [gt, hostPressure, prBadgeLabel, showsWoke],
+    [gt, hostPressure, load, prBadgeLabel, showsWoke],
   );
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
@@ -1625,6 +1636,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         }
       : null,
     subagents: thread.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length,
+    load: load && {
+      entry: load,
+      emphasisClassName: selected
+        ? selectedThreadRowColors.foregroundClassName
+        : "text-warning-foreground",
+      onPress: handleShowLoad,
+    },
     timeLabel,
     metrics,
     tone: {
@@ -1741,6 +1759,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
             showThreadHostPressureNote(hostPressure);
           }
+          if (event.nativeEvent.actionName === "threadLoad") handleShowLoad();
         }}
         onPress={() => {
           close();
@@ -1953,6 +1972,13 @@ export interface ThreadRowItemContent {
   } | null;
   /** Subagents the thread is running. */
   readonly subagents: number;
+  /** Set while the server flags the thread as heavy; its subagent threads roll up into it. */
+  readonly load: {
+    readonly entry: ThreadLoadEntry;
+    readonly emphasisClassName: string;
+    /** Makes the badge a button; the settings preview leaves it inert. */
+    readonly onPress?: () => void;
+  } | null;
   readonly timeLabel: string;
   readonly metrics: ThreadRowMetrics;
   readonly tone: {
@@ -2135,6 +2161,15 @@ export function threadRowItemNode(
           <Text className={cn("font-mono text-xs", tone.text)}>{content.subagents}</Text>
         </View>
       ) : null;
+    case "load":
+      return content.load ? (
+        <ThreadLoadBadge
+          entry={content.load.entry}
+          textClassName={tone.text}
+          emphasisClassName={content.load.emphasisClassName}
+          onPress={content.load.onPress}
+        />
+      ) : null;
     case "time":
       return content.timeLabel ? (
         <Text className={cn("text-xs tabular-nums", tone.time)}>{content.timeLabel}</Text>
@@ -2215,10 +2250,19 @@ export function ThreadRowLines(props: {
       const grows =
         token.id === "spacer" ||
         (token.id === "title" && !tokens.some((other) => other.id === "spacer"));
+      // The load badge truncates rather than push other items out. On the title's line it
+      // also leaves the title most of the width.
+      const isLoad = token.id === "load";
       return (
         <View
           key={token.key}
-          className={cn("min-w-0", grows ? "flex-1" : isTextItem(token) ? "shrink" : "shrink-0")}
+          className={cn(
+            "min-w-0",
+            grows ? "flex-1" : isTextItem(token) || isLoad ? "shrink" : "shrink-0",
+          )}
+          style={
+            isLoad && tokens.some((other) => other.id === "title") ? { maxWidth: "45%" } : undefined
+          }
         >
           {node}
         </View>

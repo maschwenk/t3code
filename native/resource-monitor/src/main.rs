@@ -8,6 +8,8 @@ use sysinfo::{
     MINIMUM_CPU_UPDATE_INTERVAL, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
 };
 
+mod thread_usage;
+
 const PROTOCOL_VERSION: u32 = 3;
 const MIN_SAMPLE_INTERVAL_MS: u64 = 250;
 const MAX_SAMPLE_INTERVAL_MS: u64 = 60_000;
@@ -87,6 +89,10 @@ enum Command {
         version: u32,
         request_id: String,
     },
+    ThreadUsage {
+        version: u32,
+        request_id: String,
+    },
     Shutdown {
         version: u32,
     },
@@ -103,6 +109,7 @@ impl Command {
             | Self::ProcessTable { version, .. }
             | Self::ReadHistory { version, .. }
             | Self::MemoryPressure { version, .. }
+            | Self::ThreadUsage { version, .. }
             | Self::Shutdown { version } => *version,
         }
     }
@@ -124,6 +131,7 @@ struct Capabilities {
     process_start_time: bool,
     process_tree: bool,
     process_identities: bool,
+    thread_usage: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -880,15 +888,23 @@ fn process_refresh_kind() -> ProcessRefreshKind {
         .without_tasks()
 }
 
-/// Name and parent pid from `/proc/<pid>/stat`: `pid (comm) state ppid ...`.
-/// The name may itself contain spaces and parentheses, so it ends at the last `)`.
+/// Splits `/proc/<pid>/stat` (`pid (comm) state ppid ...`) into the name and the
+/// fields from `state` on. The name may itself contain spaces and parentheses, so it
+/// ends at the last `)`.
 #[cfg(any(target_os = "linux", test))]
-fn parse_proc_stat(stat: &[u8]) -> Option<(String, u32)> {
+fn split_proc_stat(stat: &[u8]) -> Option<(&[u8], impl Iterator<Item = &[u8]>)> {
     let open = stat.iter().position(|&byte| byte == b'(')?;
     let close = stat.iter().rposition(|&byte| byte == b')')?;
     let name = stat.get(open + 1..close)?;
     let mut fields = stat.get(close + 1..)?.split(|&byte| byte == b' ');
     fields.next()?;
+    Some((name, fields))
+}
+
+/// Name and parent pid from `/proc/<pid>/stat`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_stat(stat: &[u8]) -> Option<(String, u32)> {
+    let (name, mut fields) = split_proc_stat(stat)?;
     fields.next()?;
     let ppid = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
     let name = truncate_utf8(
@@ -1156,12 +1172,14 @@ fn main() -> io::Result<()> {
                 process_start_time: true,
                 process_tree: true,
                 process_identities: cfg!(target_os = "macos"),
+                thread_usage: cfg!(any(target_os = "linux", target_os = "macos")),
             },
         },
     )?;
 
     let receiver = spawn_input_reader();
     let mut collector = Collector::new();
+    let mut thread_usage = thread_usage::ThreadUsageCollector::default();
     let mut history = HistoryRecorder::default();
     let mut config: Option<CollectorConfig> = None;
     let mut next_sample_at: Option<Instant> = None;
@@ -1335,6 +1353,9 @@ fn main() -> io::Result<()> {
                                 level: memory_pressure_level(),
                             },
                         )?;
+                    }
+                    Command::ThreadUsage { request_id, .. } => {
+                        write_event(&mut writer, &thread_usage.sample(&request_id))?;
                     }
                     Command::Shutdown { .. } => return Ok(()),
                 }

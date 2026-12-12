@@ -156,6 +156,7 @@ export const ResourceMonitorCapabilities = Schema.Struct({
   processStartTime: Schema.Boolean,
   processTree: Schema.Boolean,
   processIdentities: Schema.optionalKey(Schema.Boolean),
+  threadUsage: Schema.optionalKey(Schema.Boolean),
 });
 export type ResourceMonitorCapabilities = typeof ResourceMonitorCapabilities.Type;
 
@@ -239,6 +240,13 @@ export const ResourceMonitorMemoryPressureCommand = Schema.Struct({
 });
 export type ResourceMonitorMemoryPressureCommand = typeof ResourceMonitorMemoryPressureCommand.Type;
 
+export const ResourceMonitorThreadUsageCommand = Schema.Struct({
+  version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
+  type: Schema.Literal("threadUsage"),
+  requestId: TrimmedNonEmptyString,
+});
+export type ResourceMonitorThreadUsageCommand = typeof ResourceMonitorThreadUsageCommand.Type;
+
 export const ResourceMonitorShutdownCommand = Schema.Struct({
   version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
   type: Schema.Literal("shutdown"),
@@ -254,6 +262,7 @@ export const ResourceMonitorCommand = Schema.Union([
   ResourceMonitorProcessTableCommand,
   ResourceMonitorReadHistoryCommand,
   ResourceMonitorMemoryPressureCommand,
+  ResourceMonitorThreadUsageCommand,
   ResourceMonitorShutdownCommand,
 ]);
 export type ResourceMonitorCommand = typeof ResourceMonitorCommand.Type;
@@ -319,6 +328,33 @@ export const ResourceMonitorMemoryPressureEvent = Schema.Struct({
 });
 export type ResourceMonitorMemoryPressureEvent = typeof ResourceMonitorMemoryPressureEvent.Type;
 
+export const ResourceMonitorThreadUsageProcess = Schema.Struct({
+  pid: PositiveInt,
+  ppid: NonNegativeInt,
+  startTimeMs: NonNegativeInt,
+  name: Schema.String,
+  /** `T3CODE_THREAD_ID` from the process's own environment, unchecked; null when it has none. */
+  threadId: Schema.NullOr(Schema.String),
+  cpuTimeMs: NonNegativeInt,
+  /** CPU of children the process has reaped. */
+  childCpuTimeMs: NonNegativeInt,
+  /** Physical footprint, including compressed and swapped pages. */
+  footprintBytes: NonNegativeInt,
+});
+export type ResourceMonitorThreadUsageProcess = typeof ResourceMonitorThreadUsageProcess.Type;
+
+/** Every process with `T3CODE_THREAD_ID` in its environment, and all their descendants. */
+export const ResourceMonitorThreadUsageEvent = Schema.Struct({
+  version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
+  type: Schema.Literal("threadUsage"),
+  requestId: TrimmedNonEmptyString,
+  sampledAtUnixMs: NonNegativeInt,
+  collectionDurationMicros: NonNegativeInt,
+  scannedProcessCount: NonNegativeInt,
+  processes: Schema.Array(ResourceMonitorThreadUsageProcess),
+});
+export type ResourceMonitorThreadUsageEvent = typeof ResourceMonitorThreadUsageEvent.Type;
+
 export const ResourceMonitorErrorEvent = Schema.Struct({
   version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
   type: Schema.Literal("error"),
@@ -334,6 +370,7 @@ export const ResourceMonitorEvent = Schema.Union([
   ResourceMonitorProcessTableEvent,
   ResourceMonitorHistoryChunkEvent,
   ResourceMonitorMemoryPressureEvent,
+  ResourceMonitorThreadUsageEvent,
   ResourceMonitorErrorEvent,
 ]);
 export type ResourceMonitorEvent = typeof ResourceMonitorEvent.Type;
@@ -724,3 +761,90 @@ export const ResourceTelemetryRetryResult = Schema.Struct({
   snapshot: ResourceTelemetrySnapshot,
 });
 export type ResourceTelemetryRetryResult = typeof ResourceTelemetryRetryResult.Type;
+
+const NonNegativeNumber = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** Why a thread shows a load badge: each floor it is over. */
+export const THREAD_LOAD_REASONS = ["cpu", "memory", "spend"] as const;
+export const ThreadLoadReason = Schema.Literals(THREAD_LOAD_REASONS);
+export type ThreadLoadReason = typeof ThreadLoadReason.Type;
+
+/** Tokens over the trailing hour. `input` excludes cache reads and writes. */
+export const ThreadLoadTokens = Schema.Struct({
+  input: NonNegativeInt,
+  cacheRead: NonNegativeInt,
+  cacheWrite: NonNegativeInt,
+  output: NonNegativeInt,
+});
+export type ThreadLoadTokens = typeof ThreadLoadTokens.Type;
+
+export const ThreadLoadUsage = Schema.Struct({
+  /** CPU cores, averaged over the last minute, rounded to 0.1. */
+  cpuCores: NonNegativeNumber,
+  /** Physical footprint, including compressed and swapped pages, rounded to 100 MB. */
+  memoryBytes: NonNegativeInt,
+  /** What the trailing hour's tokens would cost at API prices, rounded to 0.1 USD. */
+  usdPerHour: NonNegativeNumber,
+});
+export type ThreadLoadUsage = typeof ThreadLoadUsage.Type;
+
+/** A delegated or subagent thread whose usage rolls up into its root thread. */
+export const ThreadLoadChild = Schema.Struct({
+  threadId: ThreadId,
+  ...ThreadLoadUsage.fields,
+});
+export type ThreadLoadChild = typeof ThreadLoadChild.Type;
+
+export const ThreadLoadProcess = Schema.Struct({
+  /** Short executable name, such as `pnpm` or `cohere-worker`. */
+  name: TrimmedNonEmptyString,
+  /** The thread in the family that started it: the root or one of its children. */
+  threadId: ThreadId,
+  cpuCores: NonNegativeNumber,
+  memoryBytes: NonNegativeInt,
+  /** Detached from the agent that started it (its parent exited). */
+  leftRunning: Schema.Boolean,
+});
+export type ThreadLoadProcess = typeof ThreadLoadProcess.Type;
+
+export const ThreadLoadEntry = Schema.Struct({
+  /** The root thread. Delegated and subagent threads roll up into it. */
+  threadId: ThreadId,
+  /** The whole family: the root thread plus every child. */
+  ...ThreadLoadUsage.fields,
+  /** The root thread alone. */
+  own: ThreadLoadUsage,
+  tokens: ThreadLoadTokens,
+  /** No agent in the family is working, but processes it started still are. */
+  leftRunning: Schema.Boolean,
+  reasons: Schema.Array(ThreadLoadReason),
+  /** Heaviest first, at most 5. */
+  children: Schema.Array(ThreadLoadChild),
+  /** Heaviest first, at most 3. */
+  topProcesses: Schema.Array(ThreadLoadProcess),
+});
+export type ThreadLoadEntry = typeof ThreadLoadEntry.Type;
+
+export const ThreadLoadFloors = Schema.Struct({
+  cpuCores: NonNegativeNumber,
+  memoryBytes: NonNegativeInt,
+  usdPerHour: NonNegativeNumber,
+});
+export type ThreadLoadFloors = typeof ThreadLoadFloors.Type;
+
+/** Threads over a floor, heaviest first. Empty when every thread is under them. */
+export const ThreadLoad = Schema.Struct({
+  /** Server epoch milliseconds. */
+  sampledAt: NonNegativeInt,
+  intervalMs: PositiveInt,
+  floors: ThreadLoadFloors,
+  threads: Schema.Array(ThreadLoadEntry),
+});
+export type ThreadLoad = typeof ThreadLoad.Type;
+
+export function threadLoadEntry(
+  load: ThreadLoad | undefined,
+  threadId: ThreadId,
+): ThreadLoadEntry | null {
+  return load?.threads.find((entry) => entry.threadId === threadId) ?? null;
+}

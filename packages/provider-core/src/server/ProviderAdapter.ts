@@ -6,6 +6,7 @@ import {
   MessageId,
   ModelSelection,
   NodeId,
+  NonNegativeInt,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
@@ -35,6 +36,8 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  ThreadLoadTokens,
+  TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -195,6 +198,23 @@ export const ProviderAdapterV2Event = Schema.Union([
     threadId: ThreadId,
     itemId: TurnItemId,
     chunk: Schema.String,
+  }),
+  /**
+   * Unpersisted tokens one model request has billed so far, sent as it runs so spend shows live.
+   * A later update for the same `requestId` restates that request; it never adds to it. Adapters
+   * that send these must cover all of the turn's model work, `otherUsage` included.
+   */
+  Schema.Struct({
+    type: Schema.Literal("model_request.updated"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    providerTurnId: ProviderTurnId,
+    requestId: TrimmedNonEmptyString,
+    model: TrimmedNonEmptyString,
+    tokens: ThreadLoadTokens,
+    /** The part of `tokens.cacheWrite` written with a 1-hour lifetime. */
+    cacheWrite1h: Schema.optional(NonNegativeInt),
+    speed: Schema.optional(Schema.Literals(["standard", "fast", "ultrafast"])),
   }),
   /** Unpersisted predicted next prompt; arrives after the run's root terminal. */
   Schema.Struct({
