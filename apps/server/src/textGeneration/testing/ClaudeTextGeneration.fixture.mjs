@@ -73,6 +73,9 @@ if (!process.stdin.isTTY) {
   }
   stdinContent = Buffer.concat(chunks).toString("utf8");
 }
+if (process.env.T3_FAKE_CLAUDE_STDIN_LOG) {
+  NodeFS.writeFileSync(process.env.T3_FAKE_CLAUDE_STDIN_LOG, stdinContent);
+}
 
 const argsMustContain = process.env.T3_FAKE_CLAUDE_ARGS_MUST_CONTAIN;
 if (argsMustContain && !args.includes(argsMustContain)) {

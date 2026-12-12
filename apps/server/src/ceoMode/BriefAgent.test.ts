@@ -37,7 +37,7 @@ import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.
 import { makeClaudeTextGeneration } from "../textGeneration/ClaudeTextGeneration.ts";
 import * as BriefAgent from "./BriefAgent.ts";
 import { type BriefRequest, BriefWriter } from "./BriefWriter.ts";
-import { threadShell } from "./testkit.ts";
+import { minutesAgo, threadShell } from "./testkit.ts";
 
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -100,6 +100,69 @@ const agentCard: Record<string, unknown> = JSON.parse(`{
   "unverified": []
 }`);
 
+/** The same thread, settled by its agent half an hour ago, with a promise in its last reply. */
+const settledRequest: BriefRequest = {
+  ...request,
+  thread: threadShell("upload-retries", {
+    title: "Add upload retries",
+    settledOverride: "settled",
+    settledAt: minutesAgo(30),
+    settlementSource: "agent",
+  }),
+  reason: "settled_too_early",
+  settledSignal: "promises",
+};
+
+interface VerdictCase {
+  readonly case: string;
+  /** Replaces these fields of the agent's card. */
+  readonly card: Record<string, unknown>;
+  readonly settled: boolean;
+  readonly verdict: string;
+  readonly recommended: number;
+  readonly snoozeUntil: string | null;
+}
+
+const verdictCases: ReadonlyArray<VerdictCase> = [
+  {
+    case: "the pick leaves a settled thread settled while the verdict says unsettle",
+    card: {
+      verdict: "unsettle",
+      options: [
+        { label: "Leave it settled", messageToThread: null, then: "settle", snoozeUntil: null },
+        {
+          label: "Take the retry limit from settings",
+          messageToThread:
+            "Read the retry limit from settings instead of the constant, then settle.",
+          then: "keep",
+          snoozeUntil: null,
+        },
+      ],
+      recommended: 0,
+    },
+    settled: true,
+    verdict: "settle",
+    recommended: 0,
+    snoozeUntil: null,
+  },
+  {
+    case: "the pick merges while the verdict says snooze",
+    card: { verdict: "snooze" },
+    settled: false,
+    verdict: "decide",
+    recommended: 0,
+    snoozeUntil: null,
+  },
+  {
+    case: "the pick holds until tomorrow while the verdict says settle",
+    card: { verdict: "settle", recommended: 1 },
+    settled: false,
+    verdict: "snooze",
+    recommended: 1,
+    snoozeUntil: "2026-12-11T08:00:00-05:00",
+  },
+];
+
 const resultMessage = (structuredOutput: unknown) =>
   JSON.stringify({
     type: "result",
@@ -144,6 +207,8 @@ interface Harness {
     readonly mcpConfig: unknown;
     readonly shell: string | null;
   }>;
+  /** What the fake CLI read on stdin: the agent's prompt. */
+  readonly prompt: Effect.Effect<string>;
   readonly sessions: Ref.Ref<{ readonly opened: number; readonly closed: number }>;
   readonly summaries: Ref.Ref<number>;
   /** The `./gh` the agent was given. */
@@ -193,6 +258,7 @@ function withAgentWriter<A, E, R>(
       source: FAKE_GH,
     });
     const argsLog = path.join(dir, "launch.json");
+    const stdinLog = path.join(dir, "prompt.txt");
     const hostEnv = yield* HostProcess.Environment;
     const pathDelimiter = (yield* HostProcess.isWindows) ? ";" : ":";
     const environment: NodeJS.ProcessEnv = {
@@ -202,6 +268,7 @@ function withAgentWriter<A, E, R>(
       T3_FAKE_CLAUDE_OUTPUT: agent.output ?? "",
       T3_FAKE_CLAUDE_EXPECTED_TOOLS: "Bash",
       T3_FAKE_CLAUDE_ARGS_LOG: argsLog,
+      T3_FAKE_CLAUDE_STDIN_LOG: stdinLog,
       ...(agent.exitCode === undefined ? {} : { T3_FAKE_CLAUDE_EXIT_CODE: String(agent.exitCode) }),
       ...(agent.stdinMustContain === undefined
         ? {}
@@ -284,7 +351,8 @@ function withAgentWriter<A, E, R>(
       "claude-brief",
       "gh",
     );
-    return yield* run({ writer, launch, sessions, summaries, readOnlyGh });
+    const prompt = fs.readFileString(stdinLog).pipe(Effect.orDie);
+    return yield* run({ writer, launch, prompt, sessions, summaries, readOnlyGh });
   }).pipe(Effect.scoped);
 }
 
@@ -322,6 +390,8 @@ it.layer(layerTest)("BriefAgent", (it) => {
               snoozeUntil: "2026-12-11T08:00:00-05:00",
             });
             expect(written.content.looseEnds).toHaveLength(1);
+            // Its verdict agrees with its pick, so it stands as written.
+            expect(written.content).toMatchObject({ verdict: "decide", confidence: "high" });
 
             const { argv, mcpConfig, shell } = yield* launch;
             expect(flagValue(argv, "--permission-mode")).toBe("dontAsk");
@@ -409,6 +479,94 @@ it.layer(layerTest)("BriefAgent", (it) => {
             });
           }),
       ),
+  );
+
+  it.effect.each(verdictCases)(
+    "gives the card its pick's verdict, with low confidence, when $case",
+    ({ card, settled, verdict, recommended, snoozeUntil }) =>
+      withAgentWriter({ output: resultMessage({ ...agentCard, ...card }) }, ({ writer }) =>
+        Effect.gen(function* () {
+          const written = yield* writer.write(settled ? settledRequest : request);
+          expect(written.writerKind).toBe("agent");
+          expect(written.content).toMatchObject({
+            verdict,
+            confidence: "low",
+            recommended,
+            snoozeUntil,
+          });
+        }),
+      ),
+  );
+
+  it.effect.each([
+    {
+      case: "its last run failed and its folder is gone",
+      status: "failed",
+      folder: "gone",
+      cantRun: true,
+      sendsMessage: [false],
+      recommended: null,
+    },
+    {
+      case: "its last run failed but its folder is there",
+      status: "failed",
+      folder: "there",
+      cantRun: false,
+      sendsMessage: [true, false],
+      recommended: 0,
+    },
+    {
+      case: "its folder is gone but its last run completed",
+      status: "completed",
+      folder: "gone",
+      cantRun: false,
+      sendsMessage: [true, false],
+      recommended: 0,
+    },
+  ] as const)(
+    "offers to message the thread's agent only when the thread can start a run: $case",
+    ({ status, folder, cantRun, sendsMessage, recommended }) =>
+      withAgentWriter({ output: resultMessage(agentCard) }, ({ writer, prompt }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const there = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-brief-folder-" });
+          const written = yield* writer.write({
+            ...request,
+            thread: threadShell("upload-retries", {
+              title: "Add upload retries",
+              status,
+              worktreePath: folder === "there" ? there : path.join(there, "gone"),
+            }),
+          });
+          expect(written.writerKind).toBe("agent");
+          expect(written.content.options.map((option) => option.messageToThread !== null)).toEqual(
+            sendsMessage,
+          );
+          expect(written.content.recommended).toBe(recommended);
+          // The agent is told why, so it can say in `needs` what to fix first.
+          expect((yield* prompt).includes("can't start a run: its last run failed")).toBe(cantRun);
+        }),
+      ),
+  );
+
+  it.effect("leaves the quick summary's messages off a thread that can't start a run", () =>
+    withAgentWriter({ output: resultMessage(agentCard), providerOff: true }, ({ writer }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const there = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-brief-folder-" });
+        const written = yield* writer.write({
+          ...request,
+          thread: threadShell("upload-retries", {
+            status: "failed",
+            worktreePath: path.join(there, "gone"),
+          }),
+        });
+        expect(written.writerKind).toBe("summary");
+        expect(written.content.options).toEqual([]);
+      }),
+    ),
   );
 
   it.effect.each([

@@ -41,6 +41,8 @@ Check the current state of what the thread produced, not what the thread last sa
 - **Flags and deploys**: merged is not deployed, and deployed is not working. Your tools can't check flags or deploys: a rollout or a promised check the thread never confirmed is a loose end, and what you couldn't check goes in \`unverified\`. The thread's own claims about how a change reaches people can be wrong; don't build an option on one you couldn't check.
 - **Schedules**: \`list_scheduled_tasks\` shows schedules that post into the thread. A reminder that will wake the thread covers what it reminds about.
 - **Other threads**: a loose end is covered if another active thread clearly owns it. Search with \`t3_thread_search\` (pull request URL or branch), or list threads with \`t3_thread_list\` and \`allProjects: true\`, when you suspect that, and name the thread.
+- **What you can't read**: a thread that won't open (not found, or on another machine), a pull request or run that won't load, any read that fails. Don't fill the gap with what the thread says about it. Say in \`needs\` what you couldn't read and what the user should check there ("Couldn't read the thread it hands off to; check it before settling"), list it in \`unverified\`, and lower \`confidence\`. Build the headline, \`needs\` and the recommended option only on what you read or checked: never write \`nothing\`, or recommend leaving a thread settled, because something you couldn't read is said to hold the rest.
+- **Costs nobody owns**: anything left running or turned on that keeps costing money (rented or scaled-up machines, sandboxes, a paid plan, a background job) that no schedule or other thread owns. Name it in \`needs\`, with its cost when the thread gives one, and list it in \`looseEnds\` as \`kind: "resource"\` with \`coveredBy: null\` and "nobody owns it" in \`what\`. It is never "not worth the user's attention": the verdict isn't \`settle\`, and unless a bigger decision comes first, the recommended option deals with it (turn it off, cut it back, or hand it to an owner).
 
 Budget: about 15 tool calls is usually enough; stop by 25. Anything you couldn't check goes in \`unverified\`.
 
@@ -56,14 +58,16 @@ Pick one verdict:
 An open question or approval request for the user, or a last agent message that asks them something, means \`decide\` (or \`unsettle\` for a settled thread), never \`settle\`.
 
 - **headline**: one sentence, at most 160 characters: what the thread set out to do and where it ended.
-- **needs**: one sentence, at most 160 characters: what it needs from the user, or exactly \`nothing\`.
+- **needs**: one sentence, at most 160 characters: what it needs from the user, or exactly \`nothing\`. Never \`nothing\` while something you couldn't read matters to the card, or something costs money and nobody owns it.
 - **options**: 2 to 4 choices specific to this thread, best first. Each has:
   - \`label\`: at most 48 characters, starting with a verb ("Merge #136 to #138 in order").
   - \`messageToThread\`: the exact message the thread's agent receives if the user picks this, written to that agent as the user's instruction: specific, self-contained, naming the pull request or flag and what "done" means. For a "drop it" option, tell the agent to close what's open, then settle the thread. \`null\` when the option needs no work from the agent (waiting, or settling as is).
   - \`then\`: what CEO mode does to the thread afterward: \`keep\` (stays active; the default after a message), \`snooze\` (also give \`snoozeUntil\`), or \`settle\`. A "hold for now" option is \`messageToThread: null, then: "snooze"\`, never a message telling the agent to do nothing.
 
   The card always shows fixed buttons as well: Settle, Snooze to 8 AM tomorrow, Skip, Open thread, and Reply. Don't spend an option on a plain Settle or Snooze-to-tomorrow unless it is your recommendation. When the thread has an open question for the user, the options answer it (one per answer the agent offered, up to 4) and \`pendingQuestion\` holds the question.
-- **recommended**: the index of the option you recommend (normally 0).
+
+  When Inputs says the thread can't start a run, offer no option with a \`messageToThread\`: its agent would never get it. Say in \`needs\` what has to be fixed first.
+- **recommended**: the index of the option you recommend (normally 0). It must do what the verdict says: for \`settle\`, an option that settles (or, for a thread already settled, leaves it as it is); for \`snooze\`, one that snoozes; for \`unsettle\`, one that gives the agent work or snoozes, never one that settles; for \`leave_active\`, one that doesn't settle. If they disagree, fix whichever is wrong.
 - **spokenText**: at most two short sentences for the voice: what happened, and what you recommend. No preamble, links or Markdown; say "pull request 138", not a URL.
 - **confidence**: \`high\`, \`medium\` or \`low\`: how sure you are of the verdict.
 - **looseEnds**: each with \`kind\` (\`pr\`, \`flag\`, \`deploy\`, \`followup\`, \`question\`, \`resource\`, \`branch\` or \`other\`), \`what\` (one line the user can act on, naming the pull request or flag), \`evidence\` (what you checked and what it said) and \`coveredBy\` (the schedule or thread that owns it, or null).
@@ -99,6 +103,8 @@ interface BriefPromptInput {
     readonly by: string;
     readonly signal: SettledTooEarlySignal | null;
   } | null;
+  /** Why a message can't start a run in the thread, if it can't. */
+  readonly cantRun: string | null;
   /** Already in the user's local time, with the time zone. */
   readonly now: string;
   /** The user's notes file, if any. */
@@ -143,6 +149,7 @@ export function buildBriefPrompt(input: BriefPromptInput): string {
       );
     }
   }
+  if (input.cantRun !== null) lines.push(`- can't start a run: ${input.cantRun}`);
   lines.push(`- now: ${input.now}`);
   sections.push(lines.join("\n"));
   return sections.join("\n\n");
