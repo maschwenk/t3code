@@ -2251,18 +2251,29 @@ export function ThreadRowLines(props: {
         token.id === "spacer" ||
         (token.id === "title" && !tokens.some((other) => other.id === "spacer"));
       // On the title's line the load badge shrinks and leaves the title most of the width.
-      // Elsewhere the machine name and branch shrink first, so the numbers stay readable; the
-      // cap only matters when the line has nothing else to give.
+      // Beside a machine name, branch or project name it holds its width so they shrink first
+      // and the numbers stay readable. With nothing beside it that can shrink, it shrinks itself
+      // so the line never overflows.
       const isLoad = token.id === "load";
       const loadOnTitleLine = isLoad && tokens.some((other) => other.id === "title");
+      const loadHoldsWidth =
+        isLoad &&
+        !loadOnTitleLine &&
+        tokens.some((other) => isTextItem(other) && itemNode(other) !== null);
       return (
         <View
           key={token.key}
           className={cn(
             "min-w-0",
-            grows ? "flex-1" : isTextItem(token) || loadOnTitleLine ? "shrink" : "shrink-0",
+            grows
+              ? "flex-1"
+              : isTextItem(token) || (isLoad && !loadHoldsWidth)
+                ? "shrink"
+                : "shrink-0",
           )}
-          style={isLoad ? { maxWidth: loadOnTitleLine ? "45%" : "70%" } : undefined}
+          style={
+            loadOnTitleLine ? { maxWidth: "45%" } : loadHoldsWidth ? { maxWidth: "55%" } : undefined
+          }
         >
           {node}
         </View>
