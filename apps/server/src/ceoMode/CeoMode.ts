@@ -59,6 +59,7 @@ import {
   isUserThread,
   isWorkingShell,
   type LineCard,
+  recommendsLeavingSettled,
   type ReplySignal,
   replySignal,
   settledTooEarlySignal,
@@ -449,11 +450,14 @@ const make = Effect.gen(function* () {
     );
     for (const threadId of outdated) yield* FiberMap.remove(writes, threadId);
     let writing = [...briefs.values()].filter((slot) => slot.state.status === "writing").length;
+    let storedBriefMovesACard = false;
     for (const entry of front) {
       const threadId = entry.shell.id;
       if (briefs.get(threadId)?.briefKey === entry.briefKey) continue;
       const cached = yield* store.getBrief(threadId, entry.briefKey);
       if (Option.isSome(cached)) {
+        storedBriefMovesACard ||=
+          entry.reason === "settled_too_early" && recommendsLeavingSettled(cached.value);
         briefs.set(threadId, {
           briefKey: entry.briefKey,
           state: { status: "ready", brief: cached.value },
@@ -468,6 +472,7 @@ const make = Effect.gen(function* () {
       });
       yield* FiberMap.run(writes, threadId, writeBrief(entry));
     }
+    return storedBriefMovesACard;
   });
 
   const publishFleet = Effect.fn("CeoMode.publishFleet")(function* (nowMs: number) {
@@ -534,20 +539,31 @@ const make = Effect.gen(function* () {
       if (unchanged && nowMs - sent.sentAtMs <= ACTED_GRACE_MS) held.add(threadId);
       else awaitingChange.delete(threadId);
     }
-    const line = buildLine({
-      threads: [...shells.values()],
-      nowMs,
-      settledTooEarly,
-      skipped,
-      held,
-    });
+    const order = () => {
+      const leaveSettled = new Map<ThreadId, string>();
+      for (const [threadId, slot] of briefs) {
+        if (slot.state.status === "ready" && recommendsLeavingSettled(slot.state.brief)) {
+          leaveSettled.set(threadId, slot.briefKey);
+        }
+      }
+      return buildLine({
+        threads: [...shells.values()],
+        nowMs,
+        settledTooEarly,
+        skipped,
+        held,
+        leaveSettled,
+      });
+    };
+    let line = order();
     // A skip lasts until the thread changes.
     for (const [threadId, briefKey] of skipped) {
       if (!line.some((entry) => entry.shell.id === threadId && entry.briefKey === briefKey)) {
         skipped.delete(threadId);
       }
     }
-    yield* readAhead(line, nowMs);
+    // A stored brief just read for the front of the line can send its card to the back.
+    while (yield* readAhead(line, nowMs)) line = order();
     yield* startFills(nowMs);
     const cards = line.map(toCard);
     const inLine = new Set(cards.map((card) => card.threadId));
@@ -584,8 +600,9 @@ const make = Effect.gen(function* () {
       })),
       notes,
     };
-    yield* SubscriptionRef.update(lineRef, (previous) =>
-      previous !== null && sameExceptTime(previous, next) ? previous : next,
+    // `update` publishes even an unchanged value, so a line goes out only when it changed.
+    yield* SubscriptionRef.updateSome(lineRef, (previous) =>
+      previous !== null && sameExceptTime(previous, next) ? Option.none() : Option.some(next),
     );
     // The fleet goes out on every tick, and between ticks only when the working set changed.
     const nextWorkingKey = working.map((shell) => shell.id).join(",");

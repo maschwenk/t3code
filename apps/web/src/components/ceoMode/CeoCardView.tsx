@@ -26,6 +26,7 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import {
+  type ReactNode,
   type Ref,
   useEffect,
   useEffectEvent,
@@ -53,6 +54,7 @@ import {
   ceoCardPicks,
   ceoKeyIntent,
   ceoLooseEndsFirst,
+  ceoSharedOutsideEffect,
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
@@ -521,6 +523,8 @@ function CeoCardPanel({
   const { card, keybindings, disabled, allows } = props;
   const gt = useGT();
   const pickIds = useId();
+  const sharedEffect = ceoSharedOutsideEffect(props.picks);
+  const sharedEffectId = `${pickIds}-shared-effect`;
   // Keyed by card too, so the next card's messages start on one line.
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
   const toggleMessage = (key: string) =>
@@ -620,6 +624,13 @@ function CeoCardPanel({
         </p>
       ) : null}
 
+      {sharedEffect === null ? null : (
+        <OutsideEffect id={sharedEffectId}>
+          {gt({
+            context: "what every answer on the card does beyond the thread, in the user's name",
+          })`Every answer, outside this thread: ${{ effect: sharedEffect }}`}
+        </OutsideEffect>
+      )}
       {props.picks.length > 0 ? (
         <ol aria-label={gt`Answers`} className="m-0 flex list-none flex-col gap-1.5 p-0">
           {props.picks.map((pick, index) => {
@@ -627,7 +638,12 @@ function CeoCardPanel({
             const hint = index < 4 ? keyHint(keybindings, command) : null;
             const expandKey = `${ceoCardKey(card)}:${pick.action.kind}:${pick.action.index}`;
             const expanded = expandedMessages.has(expandKey);
-            const effectId = `${pickIds}-${pick.action.kind}-${pick.action.index}-effect`;
+            // Said once above the answers when every one of them does the same.
+            const effect = sharedEffect === null ? pick.outsideEffect : null;
+            const effectId =
+              sharedEffect === null
+                ? `${pickIds}-${pick.action.kind}-${pick.action.index}-effect`
+                : sharedEffectId;
             return (
               <li
                 key={`${pick.action.kind}:${pick.action.index}`}
@@ -678,19 +694,12 @@ function CeoCardPanel({
                   )}
                 </div>
                 {/* Always in view: what the pick does in the user's name beyond the thread. */}
-                {pick.outsideEffect === null ? null : (
-                  <p
-                    id={effectId}
-                    className="flex min-w-0 items-start gap-1.5 rounded-md border border-warning/30 bg-warning-surface px-2 py-1.5 text-xs text-warning-foreground"
-                    data-ceo-outside-effect
-                  >
-                    <GlobeIcon className="mt-px size-3.5 shrink-0" aria-hidden />
-                    <span className="min-w-0 whitespace-pre-wrap">
-                      <T>
-                        Outside this thread: <Var>{pick.outsideEffect}</Var>
-                      </T>
-                    </span>
-                  </p>
+                {effect === null ? null : (
+                  <OutsideEffect id={effectId}>
+                    <T>
+                      Outside this thread: <Var>{effect}</Var>
+                    </T>
+                  </OutsideEffect>
                 )}
               </li>
             );
@@ -869,6 +878,20 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
       );
     }
   }
+}
+
+/** What answers do outside the thread in the user's name, marked so it can't pass for thread work. */
+function OutsideEffect(props: { readonly id: string; readonly children: ReactNode }) {
+  return (
+    <p
+      id={props.id}
+      className="flex min-w-0 items-start gap-1.5 rounded-md border border-warning/30 bg-warning-surface px-2 py-1.5 text-xs text-warning-foreground"
+      data-ceo-outside-effect
+    >
+      <GlobeIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 whitespace-pre-wrap">{props.children}</span>
+    </p>
+  );
 }
 
 /** What the thread leaves open, the ones nobody owns or that cost money first. */

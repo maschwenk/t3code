@@ -1138,6 +1138,82 @@ describe("CeoCardView", () => {
     ]);
   });
 
+  it("says once for the card what every answer does outside the thread when they all match", async () => {
+    const unchecked =
+      "Not checked: written from the run summary, so what this does outside the thread is unknown.";
+    const written = readyBrief("thread-n", "The release notes are drafted.", [
+      "Publish them",
+      "Hold them a day",
+    ]);
+    if (written.status !== "ready") throw new Error("the brief should be written");
+    const brief: CeoBriefState = {
+      status: "ready",
+      brief: {
+        ...written.brief,
+        options: written.brief.options.map((option) => ({ ...option, outsideEffect: unchecked })),
+      },
+    };
+    const server = new FakeCeoServer(
+      line([card("thread-n", "Draft the release notes", { brief })]),
+    );
+    await using screen = await render(<Harness server={server} />);
+
+    const said = `Every answer, outside this thread: ${unchecked}`;
+    await expect.element(screen.getByText(said)).toBeVisible();
+    expect(document.querySelectorAll("[data-ceo-outside-effect]")).toHaveLength(1);
+    // Each answer is still described by it, for a screen reader.
+    for (const label of ["Publish them", "Hold them a day"]) {
+      await expect
+        .element(screen.getByRole("button", { name: new RegExp(`^${label}`) }))
+        .toHaveAccessibleDescription(said);
+    }
+  });
+
+  it("keeps the card being read in place when its brief arrives and the line moves it to the back", async () => {
+    const settled = card("thread-r", "Tidy the old migrations", {
+      reason: "settled_too_early",
+      brief: { status: "writing", startedAt: AS_OF },
+    });
+    const others = [
+      card("thread-r2", "Fix the login redirect"),
+      card("thread-r3", "Update the README"),
+    ];
+    const server = new FakeCeoServer(line([settled, ...others]));
+    await using screen = await render(<Harness server={server} />);
+    await expect.element(shownCardTitle()).toHaveTextContent("Tidy the old migrations");
+
+    // Its brief says to leave it settled, so the machine moves it behind the other cards.
+    const written = readyBrief("thread-r", "Another thread already tidied the migrations.", []);
+    if (written.status !== "ready") throw new Error("the brief should be written");
+    const leaveSettled: CeoBriefState = {
+      status: "ready",
+      brief: {
+        ...written.brief,
+        verdict: "settle",
+        options: [
+          {
+            label: "Leave it settled",
+            messageToThread: null,
+            after: "settle",
+            snoozeUntil: null,
+            outsideEffect: null,
+          },
+        ],
+      },
+    };
+    server.push(line([...others, { ...settled, brief: leaveSettled }]));
+    await expect
+      .element(screen.getByText("Another thread already tidied the migrations."))
+      .toBeVisible();
+    await expect.element(shownCardTitle()).toHaveTextContent("Tidy the old migrations");
+
+    await userEvent.keyboard("1");
+    await expect.element(shownCardTitle()).toHaveTextContent("Fix the login redirect");
+    expect(server.acts).toEqual([
+      { threadId: "thread-r", action: { kind: "option", index: 0 }, via: "key" },
+    ]);
+  });
+
   it("leaves a thread unvisited while its card is skipped past, and visits it once the card stays in front or is answered", async () => {
     const lastVisit = "2026-12-11T14:00:00.000Z";
     const finished = "2026-12-11T14:30:00.000Z";
