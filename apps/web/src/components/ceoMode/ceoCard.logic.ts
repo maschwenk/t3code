@@ -175,6 +175,17 @@ export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
 }
 
 /**
+ * What every pick does outside the thread when there are two or more and they all say the same,
+ * such as the summary writer's note that it could not check, so the card says it once for all.
+ */
+export function ceoSharedOutsideEffect(picks: ReadonlyArray<CeoPick>): string | null {
+  const [first, ...rest] = picks;
+  if (first === undefined || first.outsideEffect === null || rest.length === 0) return null;
+  const shared = first.outsideEffect;
+  return rest.every((pick) => pick.outsideEffect === shared) ? shared : null;
+}
+
+/**
  * The brief's loose ends, the ones nobody owns first and then the resources left running, which
  * usually cost money: those are the ones that slip. Otherwise in the writer's order.
  */
