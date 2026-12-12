@@ -36,6 +36,7 @@ import * as NextStepOffers from "../persistence/NextStepOffers.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BriefWriter from "./BriefWriter.ts";
 import * as CeoMode from "./CeoMode.ts";
+import { ceoBriefKey } from "./ceoLine.ts";
 import * as CeoStore from "./CeoStore.ts";
 import * as CeoThreadSource from "./CeoThreadSource.ts";
 import { HOME_PROJECT, minutesAgo, NOW_MS, runningShell, threadShell } from "./testkit.ts";
@@ -218,12 +219,21 @@ const notNow: CeoBriefOption = {
   outsideEffect: null,
 };
 
+const leaveSettled: CeoBriefOption = {
+  label: "Leave it settled",
+  messageToThread: null,
+  after: "settle",
+  snoozeUntil: null,
+  outsideEffect: null,
+};
+
 /**
  * Two options; five for "Thread chatty", one more than a card allows; for the "late-" threads,
  * options whose snooze time passed before the tap; for "Thread busy", a message and a snooze.
  */
 function optionsFor(title: string): Array<CeoBriefOption> {
   if (title === "Thread chatty") return [ship, notNow, ship, notNow, ship];
+  if (title === "Thread kept") return [leaveSettled, ship];
   if (title.startsWith("Thread late-")) {
     const passed = DateTime.formatIso(minutesAgo(10));
     return [
@@ -579,6 +589,23 @@ const settledWithPullRequest = (state: "open" | "merged" | null) =>
     settlementSource: "agent",
     pullRequests: [pullRequest(state)],
   });
+
+/** An agent settled it with its pull request still open; its brief's pick is to leave it settled. */
+const kept = threadShell("kept", {
+  settledOverride: "settled",
+  settledAt: minutesAgo(120),
+  settlementSource: "agent",
+  pullRequests: [pullRequest("open")],
+  latestRunCompletedAt: minutesAgo(180),
+  updatedAt: minutesAgo(120),
+});
+
+/** The user looked at it after its last run finished, so it is idle. */
+const looked = threadShell("looked", {
+  latestRunCompletedAt: minutesAgo(300),
+  updatedAt: minutesAgo(300),
+  lastVisitedAt: minutesAgo(200),
+});
 
 const learned = Effect.gen(function* () {
   const log = yield* NextStepOffers.NextStepOfferLog;
@@ -1405,5 +1432,124 @@ describe("CeoMode", () => {
         }),
         { asked: new Map([[ASKED, askedView]]) },
       ),
+  );
+
+  it.effect(
+    "sends the line again only when it changed, while the fleet still goes out every 30 seconds",
+    () =>
+      withCeoMode(
+        [finished("a", 1), finished("b", 2)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          const received = yield* Queue.unbounded<CeoStreamItem>();
+          yield* ceo.subscribe.pipe(
+            Stream.runForEach((item) => Queue.offer(received, item)),
+            Effect.forkScoped,
+          );
+          // The line changes as each brief is written; wait until this client has the last change.
+          let settled = false;
+          while (!settled) {
+            const item = yield* Queue.take(received);
+            settled = item.kind === "line" && briefsReady(2)(item.line);
+          }
+          yield* Queue.clear(received);
+
+          // Three ticks with nothing changed: a fleet on each, and no line.
+          yield* TestClock.adjust("90 seconds");
+          const kinds: Array<CeoStreamItem["kind"]> = [];
+          while (kinds.filter((kind) => kind === "fleet").length < 3) {
+            kinds.push((yield* Queue.take(received)).kind);
+          }
+          assert.deepStrictEqual([...new Set(kinds)], ["fleet"]);
+
+          // A real change still goes out.
+          yield* world.update(
+            threadShell("b", {
+              latestRunId: RunId.make("run:b2"),
+              latestRunCompletedAt: minutesAgo(1),
+            }),
+          );
+          yield* deliverChanges;
+          let moved = false;
+          while (!moved) {
+            const item = yield* Queue.take(received);
+            moved = item.kind === "line" && item.line.cards[0]?.threadId === "b";
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "moves a settled-too-early card behind the idle ones once its brief says to leave it settled",
+    () =>
+      withCeoMode(
+        [finished("a", 1), kept, looked],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, briefsReady(3));
+          assert.deepStrictEqual(
+            line.cards.map((card) => [card.threadId, card.reason]),
+            [
+              ["a", "finished"],
+              ["looked", "idle"],
+              ["kept", "settled_too_early"],
+            ],
+          );
+        }),
+        { readAheadDepth: 3 },
+      ),
+  );
+
+  it.effect(
+    "moves such a card back as soon as it reads the stored brief, without waiting for other briefs",
+    () =>
+      Effect.gen(function* () {
+        const never = yield* Deferred.make<void>();
+        yield* withCeoMode(
+          [finished("a", 1), kept, looked],
+          Effect.gen(function* () {
+            const store = yield* CeoStore.CeoStore;
+            const settings = yield* ServerSettings.ServerSettingsService;
+            const stored: CeoBriefContent = {
+              verdict: "settle",
+              confidence: "high",
+              headline: "Merged and released; nothing is left.",
+              needs: "nothing",
+              pendingQuestion: null,
+              options: [leaveSettled],
+              recommended: 0,
+              spokenText: "Merged and released; nothing is left.",
+              snoozeUntil: null,
+              wakeReason: null,
+              looseEnds: [],
+              factsDigest: "",
+              unverified: [],
+            };
+            yield* store.putBrief({
+              ...stored,
+              threadId: kept.id,
+              briefKey: ceoBriefKey(kept),
+              fromRunId: kept.latestRunId,
+              writtenAt: DateTime.formatIso(minutesAgo(30)),
+              writer: { kind: "test", modelSelection: null, durationMs: 1_000 },
+            });
+            // A server starting up: the other cards' briefs are still being written.
+            yield* settings.updateSettings({ ceoModeEnabled: true });
+            const ceo = yield* CeoMode.CeoMode;
+            const line = yield* lineWhere(ceo, (next) => next.cards.length === 3);
+            assert.deepStrictEqual(
+              line.cards.map((card) => [card.threadId, card.brief.status]),
+              [
+                ["a", "writing"],
+                ["looked", "writing"],
+                ["kept", "ready"],
+              ],
+            );
+          }),
+          { enabled: false, readAheadDepth: 3, gate: never },
+        );
+      }),
   );
 });
