@@ -9230,6 +9230,7 @@
   "73e57d4ff318c633": "Skip",
   "9748d5db7dbcc99c": "Reply",
   "5a05ba662c84ec16": "Current card",
+  "e22d59ae7c4c035b": ["Every answer, outside this thread: ", ["effect"]],
   "c9f6fab93f8e9c38": "Answers",
   "4d4bd3bc09094be8": ["Message for ", ["label"]],
   "81a8067b4922e7f8": "Card actions",

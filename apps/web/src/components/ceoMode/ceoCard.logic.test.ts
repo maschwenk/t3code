@@ -18,6 +18,8 @@ import {
   ceoCardKey,
   ceoCardPicks,
   ceoLooseEndsFirst,
+  type CeoPick,
+  ceoSharedOutsideEffect,
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
@@ -261,6 +263,30 @@ describe("ceoLooseEndsFirst", () => {
       "Test box left running",
       "Draft pull request waits on review",
     ]);
+  });
+});
+
+describe("ceoSharedOutsideEffect", () => {
+  it("says once what every pick does outside the thread when two or more all match, and nothing otherwise", () => {
+    // The summary writer can't tell what an agent's step does, so it marks every option alike.
+    const unchecked =
+      "Not checked: written from the run summary, so what this does outside the thread is unknown.";
+    const pick = (index: number, outsideEffect: string | null): CeoPick => ({
+      action: { kind: "option", index },
+      label: `Option ${index + 1}`,
+      recommended: false,
+      message: null,
+      outsideEffect,
+    });
+    expect(
+      ceoSharedOutsideEffect([pick(0, unchecked), pick(1, unchecked), pick(2, unchecked)]),
+    ).toBe(unchecked);
+    expect(
+      ceoSharedOutsideEffect([pick(0, unchecked), pick(1, "Posts in #ops as you.")]),
+    ).toBeNull();
+    expect(ceoSharedOutsideEffect([pick(0, unchecked), pick(1, null)])).toBeNull();
+    expect(ceoSharedOutsideEffect([pick(0, null), pick(1, null)])).toBeNull();
+    expect(ceoSharedOutsideEffect([pick(0, unchecked)])).toBeNull();
   });
 });
 
