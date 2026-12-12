@@ -7,6 +7,7 @@ import {
   formatThreadLoadMemory,
   formatThreadLoadSpend,
   threadLoadBreakdown,
+  threadLoadBadgeParts,
   threadLoadBreakdownMessage,
   threadLoadParts,
   threadLoadSummary,
@@ -88,6 +89,32 @@ describe("threadLoadParts", () => {
     expect(threadLoadSummary(entry({ cpuCores: 0, reasons: ["cpu"] }))).toBe(
       "0.0 cores · 9.2 GB · $31/h",
     );
+  });
+});
+
+describe("threadLoadBadgeParts", () => {
+  const texts = (value: ThreadLoadEntry) => threadLoadBadgeParts(value).map((part) => part.text);
+
+  it("shows only the floors the thread crossed, so the row has room for them", () => {
+    expect(texts(entry({ cpuCores: 0.1, memoryBytes: 200 * MB, reasons: ["spend"] }))).toEqual([
+      "$31/h",
+    ]);
+    expect(texts(entry())).toEqual(["9.2 GB", "$31/h"]);
+  });
+
+  it("keeps Left running ahead of the crossed floors", () => {
+    expect(texts(entry({ leftRunning: true, reasons: ["memory"] }))).toEqual([
+      "Left running",
+      "9.2 GB",
+    ]);
+  });
+
+  it("shows every number when the server named no floor", () => {
+    expect(texts(entry({ leftRunning: true, usdPerHour: 0, reasons: [] }))).toEqual([
+      "Left running",
+      "2.5 cores",
+      "9.2 GB",
+    ]);
   });
 });
 
