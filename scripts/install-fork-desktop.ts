@@ -26,6 +26,14 @@ import {
   summarizeOutcomes,
 } from "./lib/fork-install-restarts.ts";
 import {
+  auditRestart,
+  readRestartSnapshot,
+  restartNudge,
+  summarizeAudit,
+  type AuditFinding,
+  type RestartSnapshot,
+} from "./lib/fork-install-audit.ts";
+import {
   createRestorePoint,
   listRestorePoints,
   pruneRestorePoints,
@@ -57,6 +65,12 @@ const RESTORE_POINTS_KEPT = 2;
 const BACKGROUND_ROLLBACK_FLAG = "--background-rollback";
 // How long after the relaunch to wait for the server to continue the turns the quit cut short.
 const RESUME_CHECK_MS = 180_000;
+// The restart check first runs this long after the relaunch: the server sends its own notes about
+// stopped work within seconds of starting, and an earlier check would tell agents twice.
+const FIRST_RESTART_CHECK_MS = 2 * 60_000;
+// It runs again this long after the relaunch, to catch continued turns that fail or work that
+// never came back.
+const FINAL_RESTART_CHECK_MS = 10 * 60_000;
 // Database updates on a large T3 home can take minutes before the relaunched server starts.
 const SERVER_START_WAIT_MS = 600_000;
 const PGREP_ATTEMPTS = 5;
@@ -264,16 +278,10 @@ interface ConnectStatus {
 }
 
 function readConnectStatus(installedApp: string): ConnectStatus | null {
-  const result = NodeChildProcess.spawnSync(
-    NodePath.join(installedApp, "Contents/MacOS", PRODUCT_NAME),
-    [
-      NodePath.join(installedApp, "Contents/Resources/app.asar/apps/server/dist/bin.mjs"),
-      "connect",
-      "status",
-      "--json",
-    ],
-    { encoding: "utf8", env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 30_000 },
-  );
+  const result = runInstalledCli(["connect", "status", "--json"], {
+    app: installedApp,
+    timeoutMs: 30_000,
+  });
   if (result.status !== 0) return null;
   try {
     return JSON.parse(result.stdout) as ConnectStatus;
@@ -430,6 +438,27 @@ interface RestartRecord {
   readonly path: string;
   readonly quitAt: string;
   readonly threads: ReadonlyArray<RestartThread>;
+  /** Background work, delegated tasks, questions and watches at the quit; null if unreadable. */
+  readonly snapshot: RestartSnapshot | null;
+  /** Filled in after the relaunch. */
+  checked?: ReadonlyArray<RestartThread & { readonly outcome: ResumeOutcome }>;
+  readonly audits: Array<{
+    readonly pass: "first" | "final";
+    readonly at: string;
+    readonly findings: ReadonlyArray<AuditFinding>;
+  }>;
+  /** Threads already sent a message about what the restart took, so none gets two. */
+  readonly nudged: Array<{
+    readonly threadId: string;
+    readonly area: string;
+    readonly detail: string;
+    readonly sent: boolean;
+  }>;
+}
+
+function writeRestartRecord(record: RestartRecord) {
+  const { path: _path, ...contents } = record;
+  NodeFS.writeFileSync(record.path, `${JSON.stringify(contents, null, 2)}\n`);
 }
 
 function readSettingsFile(): unknown {
@@ -450,10 +479,18 @@ function threadLabel(thread: RestartThread) {
  */
 function recordRestart(): RestartRecord | null {
   let threads: ReadonlyArray<RestartThread>;
+  let snapshot: RestartSnapshot | null = null;
   try {
     const db = new NodeSqlite.DatabaseSync(STATE_DB, { readOnly: true });
     try {
       threads = readRestartThreads(db, readResumeSettings(readSettingsFile()), Date.now());
+      try {
+        snapshot = readRestartSnapshot(db);
+      } catch (error) {
+        console.log(
+          `[fork-install] Could not record background work and watches: ${String(error)}`,
+        );
+      }
     } finally {
       db.close();
     }
@@ -463,8 +500,16 @@ function recordRestart(): RestartRecord | null {
   }
   const quitAt = new Date().toISOString();
   const path = NodePath.join(outputDir, `restart-${quitAt.replace(/[:.]/g, "-")}.json`);
-  if (threads.length === 0) return { path, quitAt, threads };
-  NodeFS.writeFileSync(path, `${JSON.stringify({ quitAt, threads }, null, 2)}\n`);
+  const record: RestartRecord = { path, quitAt, threads, snapshot, audits: [], nudged: [] };
+  if (threads.length === 0 && !snapshotHasEntries(snapshot)) return record;
+  writeRestartRecord(record);
+  if (snapshot && snapshotHasEntries(snapshot)) {
+    console.log(
+      `[fork-install] Also recorded ${snapshot.backgroundWork.length} thread(s) with background work, ` +
+        `${snapshot.delegatedTasks.length} delegated task(s), ${snapshot.questions.length} question(s) to you, ` +
+        `${snapshot.prWatches.length} PR watch(es) and ${snapshot.commandWatches.length} command watch(es)`,
+    );
+  }
   for (const thread of threads) {
     const state = thread.waitingOnUser
       ? "waiting on you, keeps its question"
@@ -474,7 +519,11 @@ function recordRestart(): RestartRecord | null {
     console.log(`[fork-install] ${threadLabel(thread)}: ${state}`);
   }
   console.log(`[fork-install] Recorded in ${path}`);
-  return { path, quitAt, threads };
+  return record;
+}
+
+function snapshotHasEntries(snapshot: RestartSnapshot | null): boolean {
+  return snapshot !== null && Object.values(snapshot).some((entries) => entries.length > 0);
 }
 
 function readOutcomes(threads: ReadonlyArray<RestartThread>): ReadonlyArray<ResumeOutcome> | null {
@@ -508,10 +557,8 @@ function reportResumes(record: RestartRecord) {
     return;
   }
   const checked = cut.map((thread, index) => ({ ...thread, outcome: outcomes[index]! }));
-  NodeFS.writeFileSync(
-    record.path,
-    `${JSON.stringify({ quitAt: record.quitAt, threads: record.threads, checked }, null, 2)}\n`,
-  );
+  record.checked = checked;
+  writeRestartRecord(record);
   for (const thread of checked) {
     console.log(`[fork-install] ${threadLabel(thread)}: ${describeOutcome(thread.outcome)}`);
     if (thread.outcome.kind === "not resumed" || thread.outcome.kind === "failed") {
@@ -523,6 +570,132 @@ function reportResumes(record: RestartRecord) {
   const summary = summarizeOutcomes(checked.map((thread) => thread.outcome));
   console.log(`[fork-install] Cut turns: ${summary}`);
   notify(`${PRODUCT_NAME} updated`, `Cut turns: ${summary}. Details: ${record.path}`);
+}
+
+/**
+ * Checks that everything the quit stopped came back or that its agent was told. The first pass only
+ * logs, since the server may still be sending its own notes; the final pass messages each agent
+ * left in the dark and notifies only when something is still wrong.
+ */
+function checkRestart(record: RestartRecord, pass: "first" | "final", version: string) {
+  if (record.snapshot === null) return;
+  // A newer install may have quit the app since; its own check covers that restart, and a CLI
+  // started while the app is closed could hold the database and stop the relaunch.
+  if (!installedServerIsUp(version) || installerIsRunning()) {
+    console.log(`[fork-install] Skipped the ${pass} restart check: the app restarted again since`);
+    return;
+  }
+  let findings: ReadonlyArray<AuditFinding> | null = null;
+  for (let attempt = 0; attempt < 6 && findings === null; attempt++) {
+    try {
+      const db = new NodeSqlite.DatabaseSync(STATE_DB, { readOnly: true });
+      try {
+        findings = auditRestart(db, {
+          snapshot: record.snapshot,
+          quitAt: record.quitAt,
+          cutRuns: record.threads
+            .filter((thread) => !thread.waitingOnUser)
+            .map((thread) => ({ runId: thread.runId, runStatus: thread.runStatus })),
+          nowMs: Date.now(),
+        });
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      // The server may hold the database for a moment; try again.
+      if (attempt === 5)
+        console.log(`[fork-install] Could not run the restart check: ${String(error)}`);
+      else NodeChildProcess.spawnSync("sleep", ["5"]);
+    }
+  }
+  if (findings === null) return;
+  record.audits.push({ pass, at: new Date().toISOString(), findings });
+  const problems = findings.filter((finding) => !finding.ok);
+  const quitAtLabel = `${new Date(record.quitAt).toLocaleTimeString("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "2-digit",
+  })} ET`;
+  for (const finding of problems) {
+    console.log(
+      `[fork-install] Restart check: ${finding.area}, "${finding.title}": ${finding.detail}`,
+    );
+    if (pass !== "final") continue;
+    const message = restartNudge(finding, quitAtLabel);
+    if (message === null || finding.threadId === null) continue;
+    const threadId = finding.threadId;
+    if (
+      record.nudged.some(
+        (sent) =>
+          sent.threadId === threadId &&
+          sent.area === finding.area &&
+          sent.detail === finding.detail,
+      )
+    )
+      continue;
+    const sent = sendToThread(threadId, message);
+    record.nudged.push({ threadId, area: finding.area, detail: finding.detail, sent });
+    console.log(
+      sent
+        ? `[fork-install]   told the agent in that thread`
+        : `[fork-install]   could not message that thread; tell it yourself: t3 thread send ${threadId} -`,
+    );
+  }
+  writeRestartRecord(record);
+  const summary = summarizeAudit(findings);
+  console.log(`[fork-install] Restart check (${pass}): ${summary}`);
+  if (pass === "final" && problems.length > 0) {
+    notify(`${PRODUCT_NAME} restart check`, `${summary}. Details: ${record.path}`);
+  }
+}
+
+/** Messages a thread through the installed app's own CLI; a busy thread gets it as its next turn. */
+function sendToThread(threadId: string, message: string): boolean {
+  return runInstalledCli(["thread", "send", threadId, "-"], { input: message }).status === 0;
+}
+
+/** Runs the installed app's bundled `t3` CLI, with the dev-only variables already stripped. */
+function runInstalledCli(
+  cliArgs: ReadonlyArray<string>,
+  options: { readonly app?: string; readonly input?: string; readonly timeoutMs?: number } = {},
+) {
+  const app = options.app ?? INSTALLED_APP;
+  return NodeChildProcess.spawnSync(
+    NodePath.join(app, "Contents/MacOS", PRODUCT_NAME),
+    [NodePath.join(app, "Contents/Resources/app.asar/apps/server/dist/bin.mjs"), ...cliArgs],
+    {
+      encoding: "utf8",
+      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+      timeout: options.timeoutMs ?? 60_000,
+      ...(options.input === undefined ? {} : { input: options.input }),
+    },
+  );
+}
+
+function installerIsRunning(): boolean {
+  if (!NodeFS.existsSync(INSTALL_LOCK)) return false;
+  const holder = NodeFS.readFileSync(INSTALL_LOCK, "utf8").trim();
+  return (
+    /^\d+$/.test(holder) &&
+    holder !== String(process.pid) &&
+    capture("ps", ["-p", holder, "-o", "command="]).includes("install-fork-desktop.ts")
+  );
+}
+
+function installedServerIsUp(version: string): boolean {
+  const runtime = NodeFS.existsSync(SERVER_RUNTIME_FILE)
+    ? NodeFS.readFileSync(SERVER_RUNTIME_FILE, "utf8")
+    : null;
+  return isInstalledServerRunning(runtime, version, processIsAlive);
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function notify(title: string, message: string) {
@@ -697,26 +870,15 @@ function rollBack() {
  * holding the lock the relaunched app needs; the app then refuses to start. So nothing calls
  * the CLI until the new build's server is up.
  */
-function waitForInstalledServer() {
+function waitForInstalledServer(): string {
   const version = installedAppVersion();
   if (version === null) throw new Error(`Could not read the version of ${INSTALLED_APP}.`);
   console.log(`[fork-install] Waiting for the ${version} server to start`);
-  const isAlive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
   const deadline = Date.now() + SERVER_START_WAIT_MS;
   while (Date.now() < deadline) {
-    const runtime = NodeFS.existsSync(SERVER_RUNTIME_FILE)
-      ? NodeFS.readFileSync(SERVER_RUNTIME_FILE, "utf8")
-      : null;
-    if (isInstalledServerRunning(runtime, version, isAlive)) {
+    if (installedServerIsUp(version)) {
       console.log("[fork-install] The server is up");
-      return;
+      return version;
     }
     NodeChildProcess.spawnSync("sleep", ["2"]);
   }
@@ -797,7 +959,13 @@ function pruneOlderRestorePoints() {
   }
 }
 
-function installBuiltApp(builtApp: string) {
+interface Relaunch {
+  readonly restart: RestartRecord;
+  readonly atMs: number;
+  readonly version: string;
+}
+
+function installBuiltApp(builtApp: string): Relaunch | null {
   const identity = resolveSigningIdentity();
   if (identity) {
     console.log(`[fork-install] Signing with "${identity}"`);
@@ -807,13 +975,28 @@ function installBuiltApp(builtApp: string) {
   }
   const releaseInstallLock = holdInstallLock();
   try {
-    replaceInstalledApp(builtApp);
+    return replaceInstalledApp(builtApp);
   } finally {
     releaseInstallLock();
   }
 }
 
-function replaceInstalledApp(builtApp: string) {
+/** Runs after the install lock is released and the unpacked app deleted, so neither waits on it. */
+function checkRestartTwice(relaunch: Relaunch) {
+  sleepUntil(relaunch.atMs + FIRST_RESTART_CHECK_MS);
+  checkRestart(relaunch.restart, "first", relaunch.version);
+  console.log(`[fork-install] Checking the restart again ten minutes after the relaunch`);
+  sleepUntil(relaunch.atMs + FINAL_RESTART_CHECK_MS);
+  checkRestart(relaunch.restart, "final", relaunch.version);
+}
+
+function sleepUntil(atMs: number) {
+  const waitMs = atMs - Date.now();
+  if (waitMs > 0) NodeChildProcess.spawnSync("sleep", [String(Math.ceil(waitMs / 1_000))]);
+}
+
+/** Replaces the app; returns the restart it caused once the new app is up, if there is any to check. */
+function replaceInstalledApp(builtApp: string): Relaunch | null {
   let restart: RestartRecord | null = null;
   let point: RestorePoint | null = null;
   const replacing = NodeFS.existsSync(INSTALLED_APP);
@@ -849,13 +1032,25 @@ function replaceInstalledApp(builtApp: string) {
   }
 
   if (launch) {
-    waitForInstalledServer();
+    const version = waitForInstalledServer();
+    const relaunchedAtMs = Date.now();
     if (restart) reportResumes(restart);
     if (!allowNoConnect) assertConnectReachable(INSTALLED_APP);
-  } else if (restart?.threads.some((thread) => !thread.waitingOnUser)) {
+    if (point) pruneOlderRestorePoints();
+    if (
+      restart?.snapshot &&
+      (snapshotHasEntries(restart.snapshot) ||
+        restart.threads.some((thread) => !thread.waitingOnUser))
+    ) {
+      return { restart, atMs: relaunchedAtMs, version };
+    }
+    return null;
+  }
+  if (restart?.threads.some((thread) => !thread.waitingOnUser)) {
     console.log("[fork-install] The app continues the cut turns when it next launches.");
   }
   if (point) pruneOlderRestorePoints();
+  return null;
 }
 
 if (backgroundInstall && graceMs !== 0) waitUntilNoAgentIsWorking(graceMs);
@@ -874,6 +1069,7 @@ if (backgroundInstall) {
 }
 
 const extractDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-fork-install-"));
+let relaunch: Relaunch | null = null;
 try {
   run("ditto", ["-x", "-k", NodePath.join(outputDir, zipName), extractDir]);
   const appName = NodeFS.readdirSync(extractDir).find((entry) => entry.endsWith(".app"));
@@ -890,8 +1086,9 @@ try {
   } else if (!backgroundInstall && appIsRunning()) {
     installInBackground();
   } else {
-    installBuiltApp(builtApp);
+    relaunch = installBuiltApp(builtApp);
   }
 } finally {
   NodeFS.rmSync(extractDir, { recursive: true, force: true });
 }
+if (relaunch) checkRestartTwice(relaunch);

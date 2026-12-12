@@ -51,7 +51,11 @@ export function readWorkingTurns(db: NodeSqlite.DatabaseSync): ReadonlyArray<str
 /** Runs that ended on their own before the app quit. A run cut by the restart becomes `cancelled`. */
 const SETTLED_RUN_STATUSES = new Set(["completed", "failed", "interrupted"]);
 
-export const DEFAULT_GRACE_MS = 15 * 60 * 1_000;
+/**
+ * With many agents running, some turn is almost always working, so a long wait rarely ends early.
+ * Two minutes lets turns about to finish wrap up; the app continues the rest after the relaunch.
+ */
+export const DEFAULT_GRACE_MS = 2 * 60 * 1_000;
 const GRACE_UNITS_MS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
 
 /**
