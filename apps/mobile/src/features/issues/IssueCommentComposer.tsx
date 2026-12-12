@@ -312,7 +312,16 @@ export function IssueCommentComposer(props: {
                 pointerEvents={dictating ? "auto" : "none"}
                 style={{ position: "absolute", bottom: chrome.paddingVertical, left: 0, right: 0 }}
               >
-                <ComposerDictationToolbar showsDictation={dictating} visible={dictating}>
+                <ComposerDictationToolbar
+                  panel={{
+                    phase: voiceInput.state.phase,
+                    presentation: voicePresentation,
+                    onCancel: voiceInput.cancel,
+                    onFinish: voiceInput.stop,
+                  }}
+                  showsDictation={dictating}
+                  visible={dictating}
+                >
                   <ComposerToolbarRow
                     paddingBottom={0}
                     paddingHorizontal={0}

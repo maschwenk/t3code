@@ -7,6 +7,7 @@ import os
 /// Whether any dictation is recording now, for work that must not disturb it (unloading
 /// Parakeet when the app moves to the background).
 enum VoiceCaptureActivity {
+  static let decibels = Mutex<Float>(-160)
   private static let count = Atomic<Int>(0)
   static var isRecording: Bool { count.load(ordering: .relaxed) > 0 }
   static func began() { _ = count.add(1, ordering: .relaxed) }
@@ -254,6 +255,7 @@ final class VoiceCaptureRecorder: SharedObject {
       return
     }
     power = Self.decibels(samples)
+    VoiceCaptureActivity.decibels.withLock { $0 = power }
     listener?.append(samples)
     if writer.frames >= limitFrames { finishByItself() }
   }
@@ -322,6 +324,7 @@ final class VoiceCaptureRecorder: SharedObject {
     observers = []
     if recording {
       recording = false
+      VoiceCaptureActivity.decibels.withLock { $0 = -160 }
       VoiceCaptureActivity.ended()
     }
   }

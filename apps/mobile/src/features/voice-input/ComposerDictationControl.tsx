@@ -1,9 +1,18 @@
 import type { VoiceInputPhase, VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { useGT } from "gt-react-native";
 import { memo, useState, type ReactNode } from "react";
-import { Linking, Pressable, Text as SystemText, View, type LayoutChangeEvent } from "react-native";
+import {
+  Linking,
+  Pressable,
+  Text as SystemText,
+  View,
+  type ViewProps,
+  type LayoutChangeEvent,
+} from "react-native";
 import Animated, {
   Easing,
+  FadeInUp,
   ReduceMotion,
   useAnimatedStyle,
   useDerivedValue,
@@ -17,10 +26,80 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { useControlTheme } from "../../components/ui/useControlTheme";
 import { cn } from "../../lib/cn";
 import { useLiveWords, type LiveWords } from "./liveWords";
 import type { VoiceComposerPresentation } from "./voiceInputPresentation";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
+
+const NativePanel = requireOptionalNativeModule<{ hasDictationPanel?: boolean }>(
+  "T3VoiceTranscription",
+)?.hasDictationPanel
+  ? requireNativeView<
+      ViewProps & {
+        content: Record<string, string>;
+        onCancel: () => void;
+        onFinish: () => void;
+      }
+    >("T3VoiceTranscription")
+  : null;
+
+const PANEL_HEIGHT = 160;
+const PANEL_CURVE = Easing.bezier(0.25, 0.6, 0.3, 1);
+const PANEL_IN = FadeInUp.withInitialValues({ opacity: 0, transform: [{ translateY: 6 }] })
+  .duration(300)
+  .easing(PANEL_CURVE);
+const PANEL_OUT: EntryExitAnimationFunction = () => {
+  "worklet";
+  const timing = { duration: 150, easing: PANEL_CURVE };
+  return {
+    initialValues: { opacity: 1, transform: [{ translateY: 0 }] },
+    animations: {
+      opacity: withTiming(0, timing),
+      transform: [{ translateY: withTiming(-6, timing) }],
+    },
+  };
+};
+
+type PanelProps = {
+  readonly phase: VoiceInputPhase;
+  readonly presentation: VoiceComposerPresentation;
+  readonly onCancel: () => void;
+  readonly onFinish: () => void;
+  readonly accessory?: ReactNode;
+};
+
+function LivePanel(props: PanelProps) {
+  const gt = useGT();
+  const { colorScheme } = useControlTheme();
+  const words = useLiveWords();
+  const reduced = useReducedMotion();
+  if (!NativePanel) return null;
+  return (
+    <Animated.View
+      className="flex-row items-start"
+      entering={reduced ? undefined : PANEL_IN}
+      exiting={reduced ? undefined : PANEL_OUT}
+      style={{ height: PANEL_HEIGHT }}
+    >
+      <NativePanel
+        style={{ flex: 1, height: PANEL_HEIGHT }}
+        content={{
+          appearance: colorScheme,
+          status: props.presentation.statusLabel ?? "",
+          phase: props.phase,
+          cancelLabel: gt`Cancel dictation`,
+          finishLabel: gt`Finish dictation`,
+          settled: words?.settled ?? "",
+          tentative: words?.tentative ?? "",
+        }}
+        onCancel={props.onCancel}
+        onFinish={props.onFinish}
+      />
+      {props.accessory}
+    </Animated.View>
+  );
+}
 
 const DICTATION_TIMING = {
   duration: 220,
@@ -93,9 +172,11 @@ export function ComposerDictationDraftContent(props: {
 }) {
   const hidden = props.hidden;
   const rotation = useDerivedValue(() => withTiming(hidden ? 1 : 0, TOOLBAR_FLIP_TIMING));
-  const compact = props.compact;
+  const panel = NativePanel !== null;
+  const compact = props.compact && !panel;
   const animatedStyle = useAnimatedStyle(() => ({
-    opacity: compact ? 1 - rotation.value : 1,
+    opacity: compact || panel ? 1 - rotation.value : 1,
+    minHeight: panel ? 44 + (PANEL_HEIGHT - 44) * rotation.value : undefined,
     transform: compact
       ? [
           { perspective: TOOLBAR_PERSPECTIVE },
@@ -121,11 +202,15 @@ export function ComposerDictationDraftContent(props: {
 
 export function ComposerDictationToolbar(props: {
   readonly children: ReactNode;
+  readonly panel: PanelProps;
   readonly showsDictation: boolean;
   readonly visible?: boolean;
 }) {
   // Android can drop the reduced-motion flip's final frame, leaving the toolbar invisible.
   const reducedMotion = useReducedMotion();
+  if (NativePanel && props.showsDictation) {
+    return props.visible !== false ? <LivePanel {...props.panel} /> : null;
+  }
   const entering = props.showsDictation ? DICTATION_TOOLBAR_ENTERING : DRAFT_TOOLBAR_ENTERING;
   const exiting = props.showsDictation ? DICTATION_TOOLBAR_EXITING : DRAFT_TOOLBAR_EXITING;
 

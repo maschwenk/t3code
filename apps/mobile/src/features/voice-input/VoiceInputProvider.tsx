@@ -217,13 +217,13 @@ export const voiceInputAtom = Atom.make((get) => {
   get.subscribe(composerDraftsLoadedAtom, offerCutOffRecording);
   offerCutOffRecording();
 
-  // Live words show while recording only; words a finished recording reports late are dropped.
+  // Freeze the last preview during transcription. Only the active recording can change it.
   const liveWords = addLiveWordsListener((words) => {
     if (session.controller.currentState.phase === "recording" && words.uri === recorder.uri)
       liveWordsStore.set({ settled: words.settled, tentative: words.tentative });
   });
   const clearLiveWords = session.subscribe(() => {
-    if (session.getSnapshot().state.phase !== "recording") liveWordsStore.set(null);
+    liveWordsStore.onPhase(session.getSnapshot().state.phase);
   });
 
   get.addFinalizer(() => {

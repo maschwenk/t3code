@@ -574,6 +574,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     Platform.OS === "ios" && isFocused,
     offeredPromptSuggestion !== null,
   );
+  const stopAction = showStopAction ? (
+    <ComposerActionButton
+      size={usesLargeControls ? "large" : "regular"}
+      accessibilityLabel={gt`Stop agent`}
+      icon="stop.fill"
+      variant="danger"
+      disabled={!props.canOperateThread}
+      onPress={props.onStopThread}
+    />
+  ) : null;
   const showsCompactDictation = isVoiceInputPresented;
   const isToolbarVisible = isVoiceInputPresented;
   const hasEditingAttachments =
@@ -1227,6 +1237,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             style={{ position: "absolute", bottom: surfacePaddingVertical, left: 0, right: 0 }}
           >
             <ComposerDictationToolbar
+              panel={{
+                phase: voiceInput.state.phase,
+                presentation: voicePresentation,
+                onCancel: voiceInput.cancel,
+                onFinish: voiceInput.stop,
+                accessory: stopAction,
+              }}
               showsDictation={isVoiceInputPresented}
               visible={isToolbarVisible}
             >
@@ -1259,14 +1276,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onCancel={voiceInput.cancel}
                   />
                   {showStopAction ? (
-                    <ComposerActionButton
-                      size={usesLargeControls ? "large" : "regular"}
-                      accessibilityLabel={gt`Stop agent`}
-                      icon="stop.fill"
-                      variant="danger"
-                      disabled={!props.canOperateThread}
-                      onPress={props.onStopThread}
-                    />
+                    stopAction
                   ) : showResumeAction && voicePresentation.showsSend ? (
                     <ComposerActionButton
                       size={usesLargeControls ? "large" : "regular"}

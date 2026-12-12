@@ -1,3 +1,4 @@
+import type { VoiceInputPhase } from "@t3tools/client-runtime/voice-input";
 import { useSyncExternalStore } from "react";
 
 /** Words heard so far while recording: `settled` won't change again, `tentative` still may. */
@@ -18,6 +19,9 @@ export const liveWordsStore = {
     };
   },
   getSnapshot: (): LiveWords | null => current,
+  onPhase(phase: VoiceInputPhase) {
+    if (phase === "idle" || phase === "error" || phase === "preparing") liveWordsStore.set(null);
+  },
   set(next: LiveWords | null) {
     if (next === current) return;
     if (next && current && next.settled === current.settled && next.tentative === current.tentative)
