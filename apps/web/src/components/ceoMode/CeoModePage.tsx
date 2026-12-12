@@ -58,7 +58,7 @@ function CeoModeHeader(props: { readonly children?: ReactNode }) {
       {/* At phone width the count and the mode switch need the room; screen readers keep the title. */}
       <WorkspaceBreadcrumb
         ariaLabel={gt`CEO mode breadcrumb`}
-        className={props.children === undefined ? undefined : "max-sm:sr-only"}
+        className={props.children === undefined ? "" : "max-sm:sr-only"}
       >
         <WorkspaceBreadcrumbItem current>
           <h1 className="truncate">
