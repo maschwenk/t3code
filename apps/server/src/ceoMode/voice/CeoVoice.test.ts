@@ -6,6 +6,7 @@ import {
   type CeoVoiceClientEvent,
   type CeoVoiceServerEvent,
   CEO_QUESTION_UNREAD_REASON,
+  ThreadId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -13,6 +14,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -76,7 +78,13 @@ const toolCall = (name: string, input: unknown): VoiceToolCall => ({
   input,
 });
 
-const layerVoice = (world: World, dailyCapUsd = 20, card: CeoCard = voiceCard()) => {
+/** `lines` sends the lines after the first, when a test needs the line to change. */
+const layerVoice = (
+  world: World,
+  dailyCapUsd = 20,
+  lines?: Queue.Queue<CeoStreamItem>,
+  card: CeoCard = voiceCard(),
+) => {
   const line: CeoStreamItem = {
     kind: "line",
     line: {
@@ -89,7 +97,9 @@ const layerVoice = (world: World, dailyCapUsd = 20, card: CeoCard = voiceCard())
     },
   };
   const ceoMode = CeoMode.CeoMode.of({
-    subscribe: Stream.make(line).pipe(Stream.concat(Stream.never)),
+    subscribe: Stream.make(line).pipe(
+      Stream.concat(lines === undefined ? Stream.never : Stream.fromQueue(lines)),
+    ),
     // Like CEO mode itself, a repeated action id gets its first answer back instead of acting.
     act: (input) =>
       Effect.sync(() => {
@@ -461,6 +471,71 @@ describe("CEO mode voice session", () => {
   });
 
   it.effect(
+    "shows the next card's first word after a spoken pick, though its transcript comes before its audio",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const lines = yield* Queue.unbounded<CeoStreamItem>();
+        yield* Effect.gen(function* () {
+          world.replies.push({
+            calls: [toolCall("option", { number: 1, readback: "Merging the fix." })],
+          });
+          const user = yield* client("voice-n");
+          const live = yield* linkAt(world, 0);
+          yield* until("the card to be read", () => cardRead(live));
+          yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+          yield* until("the result to go in", () => sentOf(live, "commentary").length > 0);
+          yield* live.push(OUTPUT_SILENCE);
+          yield* live.push({ type: "session.output_transcript.delta", delta: " Merging the fix." });
+          for (let chunk = 0; chunk < 8; chunk += 1) yield* live.push(OUTPUT_SPEECH);
+          // The picked card leaves the line; the endpoint streams silence until the next read.
+          const billing = voiceCard({
+            threadId: ThreadId.make("thread:billing"),
+            title: "Run the billing migration",
+          });
+          yield* Queue.offer(lines, {
+            kind: "line",
+            line: {
+              asOf: "2026-12-10T15:00:10.000Z",
+              cards: [billing],
+              toGo: 1,
+              working: 0,
+              pending: [],
+              notes: [],
+            },
+          });
+          for (let waited = 0; sentOf(live, "card").length < 2; waited += 100) {
+            if (waited >= 10_000) return yield* Effect.die("the next card was never read");
+            yield* live.push(OUTPUT_SILENCE);
+            yield* advance(100);
+          }
+
+          // As from the endpoint: the read's first word is transcribed before its audio comes.
+          const readAt = user.events().length;
+          yield* live.push({ type: "session.output_transcript.delta", delta: " Run" });
+          for (let chunk = 0; chunk < 3; chunk += 1) {
+            yield* live.push(OUTPUT_SILENCE);
+            yield* advance(100);
+          }
+          for (const delta of [" the", " billing"]) {
+            yield* live.push(OUTPUT_SPEECH);
+            yield* live.push({ type: "session.output_transcript.delta", delta });
+            yield* live.push(OUTPUT_SPEECH);
+          }
+          yield* advance(200);
+
+          const read = user.events().slice(readAt);
+          const shown = read
+            .flatMap((event) => (event.type === "transcript" ? [event.text] : []))
+            .join("");
+          assert.strictEqual(shown, " Run the billing");
+          assert.isAtLeast(read.filter((event) => event.type === "audio").length, 4);
+        }).pipe(Effect.provide(layerVoice(world, 20, lines)));
+      });
+    },
+  );
+
+  it.effect(
     "streams silence to the endpoint while the mic is muted, since a session without input audio never starts",
     () => {
       const world = makeWorld();
@@ -544,7 +619,7 @@ describe("CEO mode voice session", () => {
           "Open question: CEO mode cannot read it yet, so the card takes only skip",
         );
         assert.deepStrictEqual(world.acts, []);
-      }).pipe(Effect.provide(layerVoice(world, 20, unread)));
+      }).pipe(Effect.provide(layerVoice(world, 20, undefined, unread)));
     },
   );
 
@@ -582,7 +657,7 @@ describe("CEO mode voice session", () => {
           world.acts.map((act) => act.action),
           [{ kind: "option", index: 1 }],
         );
-      }).pipe(Effect.provide(layerVoice(world, 20, slack)));
+      }).pipe(Effect.provide(layerVoice(world, 20, undefined, slack)));
     },
   );
 });

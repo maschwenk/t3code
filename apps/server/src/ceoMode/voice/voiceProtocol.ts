@@ -81,7 +81,7 @@ export function nextSpeechState(
 }
 
 /** Assistant audio below this level is silence: the endpoint streams it between answers too. */
-const OUTPUT_SILENCE_LEVEL = 100;
+export const OUTPUT_SILENCE_LEVEL = 100;
 /** Silence relayed after speech, so pauses inside an answer survive and the rest is not sent. */
 const MAX_PAUSE_MS = 1_000;
 /** The longest a barge-in drops the interrupted answer, however long the user talks. */

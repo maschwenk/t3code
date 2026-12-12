@@ -76,6 +76,7 @@ import {
   nextOutputState,
   nextSpeechState,
   OUTPUT_IDLE,
+  OUTPUT_SILENCE_LEVEL,
   outputBargeIn,
   outputDropping,
   outputHold,
@@ -103,6 +104,8 @@ const MAX_BUFFERED_MS = 10_000;
 const SPEECH_START_HOLD_MS = 2_500;
 /** Quiet after playback ends before a card is read. */
 const QUIET_GAP_MS = 400;
+/** How long the voice's held or dropped words must be over before a card is read over them. */
+const HELD_QUIET_MS = 700;
 /**
  * No card is read this soon after the user stops talking: the voice hands a request on up to
  * about 2 s after the last word, and a card read in between talked over the answer.
@@ -425,6 +428,8 @@ const make = Effect.gen(function* () {
     let buffered: Array<{ readonly pcm: string; readonly ms: number }> = [];
     let keepEverything = false;
     let output = OUTPUT_IDLE;
+    /** When the voice last made a sound or said a word, relayed or not. */
+    let voiceAt = 0;
     /** The output is held after the voice said a result, not for a hand-off. */
     let answerHeld = false;
     let holdUntil = 0;
@@ -593,6 +598,9 @@ const make = Effect.gen(function* () {
       activeTurns.size === 0 &&
       // A result still waiting for its word-for-word read goes before any card.
       (answer === null || answer.said || answer.read) &&
+      // Held and dropped words never advance the output's timing, so the voice's own last sound
+      // or word decides.
+      (!outputDropping(output) || nowMs - voiceAt >= HELD_QUIET_MS) &&
       !speech.speaking &&
       nowMs >= holdUntil &&
       nowMs >= outputTalkingUntil(output) + QUIET_GAP_MS;
@@ -925,7 +933,10 @@ const make = Effect.gen(function* () {
         holdUntil = nowMs + SPEECH_START_HOLD_MS;
         lastActivity = nowMs;
         answer = null;
-        release(nowMs);
+        // What the voice said before is over (see `quiet`), so nothing is dropped: a drop would
+        // eat the read's first words, whose transcript comes before their audio.
+        output = { ...output, heldSince: null, droppingSince: null };
+        answerHeld = false;
         markCard(card);
         // Quiet context asking for a word-for-word read, never an instruction; see CEO_VOICE_INSTRUCTIONS.
         yield* sendLive({
@@ -1064,9 +1075,11 @@ const make = Effect.gen(function* () {
       switch (event.type) {
         case "session.output_audio.delta": {
           const bytes = decodeOutputPcm(event.delta);
+          const level = pcmLevel(bytes);
+          if (level >= OUTPUT_SILENCE_LEVEL) voiceAt = nowMs;
           const step = nextOutputState(
             output,
-            { durationMs: pcmDurationMs(bytes.length), level: pcmLevel(bytes) },
+            { durationMs: pcmDurationMs(bytes.length), level },
             nowMs,
             speech.speaking,
           );
@@ -1081,6 +1094,7 @@ const make = Effect.gen(function* () {
           return;
         }
         case "session.output_transcript.delta": {
+          if (event.delta.trim() !== "") voiceAt = nowMs;
           if (HOLD_VOICE_UNTIL_RESULT && outputDropping(output)) return;
           if (answer !== null && !answer.said) {
             answer.heard += event.delta;
