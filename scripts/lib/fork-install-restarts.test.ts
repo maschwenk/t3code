@@ -1,4 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests host-side installer helpers that have no Effect runtime, using real processes.
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 
 import {
@@ -11,6 +15,7 @@ import {
   readResumeOutcome,
   readResumeSettings,
   readWorkingTurns,
+  runPgrep,
   summarizeOutcomes,
 } from "./fork-install-restarts.ts";
 
@@ -135,6 +140,44 @@ describe("pgrepMatches", () => {
     assert.isNull(pgrepMatches(3, ""));
     assert.isNull(pgrepMatches(null, ""));
   });
+});
+
+describe("runPgrep", () => {
+  // On Dec 4 a waiting install died on "illegal byte sequence" because some process had a
+  // command line that was not valid UTF-8.
+  it.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
+    "finds processes while another process has a command line that is not UTF-8",
+    () => {
+      const marker = `fork-install-pgrep-${NodeCrypto.randomUUID()}`;
+      // The outer shell builds the 0xff byte, which a JS string argument can't carry.
+      const bad = NodeChildProcess.spawn(
+        "/bin/sh",
+        ["-c", `exec /bin/sh -c 'sleep 30; :' "$(printf '${marker}\\377')"`],
+        { stdio: "ignore" },
+      );
+      try {
+        const utf8Pgrep = () =>
+          NodeChildProcess.spawnSync("pgrep", ["-f", marker], {
+            env: { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" },
+          }).status;
+        let utf8Status = utf8Pgrep();
+        for (let i = 0; i < 40 && utf8Status !== 3; i++) {
+          NodeChildProcess.spawnSync("sleep", ["0.05"]);
+          utf8Status = utf8Pgrep();
+        }
+        assert.strictEqual(utf8Status, 3, "a UTF-8 pgrep should fail on the bad command line");
+
+        const result = runPgrep(marker);
+        assert.strictEqual(result.status, 0, result.failure);
+        assert.deepStrictEqual(
+          pgrepMatches(result.status, result.stdout)?.map((line) => Number(line.split(" ")[0])),
+          [bad.pid],
+        );
+      } finally {
+        bad.kill("SIGKILL");
+      }
+    },
+  );
 });
 
 describe("restart threads", () => {
