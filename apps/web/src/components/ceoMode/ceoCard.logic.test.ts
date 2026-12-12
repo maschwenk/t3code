@@ -108,17 +108,16 @@ const card = (brief: CeoBriefState, pendingQuestion: CeoPendingQuestion | null):
   briefKey: "key-1",
   skipped: false,
   question: pendingQuestion,
+  questionUnread: false,
   brief,
 });
 
 describe("ceoCardAllows", () => {
   // The server's rules for a thread waiting on an answer; the phone's cards follow the same ones.
-  it("lets an approval be answered only in its thread", () => {
-    expect(ceoCardAllows(card(writtenBrief, approval))).toEqual({
-      settle: false,
-      snooze: false,
-      reply: false,
-    });
+  it("lets an approval, or a question not read yet, be answered only in its thread", () => {
+    const nothing = { settle: false, snooze: false, reply: false };
+    expect(ceoCardAllows(card(writtenBrief, approval))).toEqual(nothing);
+    expect(ceoCardAllows({ ...card(writtenBrief, null), questionUnread: true })).toEqual(nothing);
   });
 
   it("settles a waiting question only when the next message answers it, and takes a typed answer only where the question does", () => {
@@ -169,9 +168,10 @@ describe("ceoCardPicks", () => {
     ).toEqual([]);
   });
 
-  it("offers nothing to pick on an approval, which only the thread can answer", () => {
+  it("offers nothing to pick on an approval or a question not read yet, which only the thread can answer", () => {
     const allFour = briefWith([sends, callsItDone, waitsForMonday, looksLater], 0);
     expect(ceoCardPicks(card(allFour, approval))).toEqual([]);
+    expect(ceoCardPicks({ ...card(allFour, null), questionUnread: true })).toEqual([]);
   });
 
   it("leaves out the options the server would turn down, keeping their numbers", () => {

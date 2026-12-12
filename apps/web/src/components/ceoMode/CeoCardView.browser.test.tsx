@@ -1,4 +1,5 @@
 import {
+  CEO_QUESTION_UNREAD_REASON,
   type CeoActResult,
   type CeoBriefState,
   type CeoCard,
@@ -75,6 +76,7 @@ function card(
     readonly reason?: CeoCard["reason"];
     readonly brief?: CeoBriefState;
     readonly question?: CeoPendingQuestion | null;
+    readonly questionUnread?: boolean;
     readonly skipped?: boolean;
   } = {},
 ): CeoCard {
@@ -88,6 +90,7 @@ function card(
     briefKey: `${threadId}-key`,
     skipped: options.skipped ?? false,
     question: options.question ?? null,
+    questionUnread: options.questionUnread ?? false,
     brief: options.brief ?? { status: "queued" },
   };
 }
@@ -108,12 +111,13 @@ const summaryOf = (action: CeoCardAction) =>
   action.kind === "settle" ? "Settled" : action.kind === "snooze" ? "Snoozed to 8 AM" : "Sent";
 
 /**
- * Why the machine turns an action down, by its rules for a thread waiting on an answer: an
- * approval is answered only in the thread, a waiting question settles only once the next message
- * answers it, and text reaches a question only where it takes typed answers. Null when taken.
+ * Why the machine turns an action down, by its rules for a thread waiting on an answer: a question
+ * not read yet or an approval is answered only in the thread, a waiting question settles only once
+ * the next message answers it, and text reaches a question only where it takes typed answers.
  */
 function refusalOf(target: CeoCard, action: CeoCardAction): string | null {
   if (action.kind === "skip" || action.kind === "open") return null;
+  if (target.questionUnread) return CEO_QUESTION_UNREAD_REASON;
   const question = target.question;
   if (question?.kind === "approval") return "Approvals are answered in the thread.";
   const settleRefusal =
@@ -610,6 +614,56 @@ describe("CeoCardView", () => {
     release();
     await expect.element(screen.getByText("Too late to undo: Settled")).toBeVisible();
     await expect.element(settled).not.toBeInTheDocument();
+    expect(server.refusals).toEqual([]);
+  });
+
+  it("takes only skip and open while its question is unread, and the rest once a later line has read it", async () => {
+    const unread = card("thread-r1", "Rename the billing table", {
+      reason: "waiting",
+      questionUnread: true,
+      brief: readyBrief("thread-r1", "It stopped to ask about the new name.", [
+        "Keep the old name",
+      ]),
+    });
+    const server = new FakeCeoServer(line([unread]));
+    await using screen = await render(<Harness server={server} />);
+
+    await expect.element(screen.getByText(CEO_QUESTION_UNREAD_REASON)).toBeVisible();
+    for (const name of ["Settle", "Snooze to 8 AM", "Reply"]) {
+      await expect.element(screen.getByRole("button", { name, exact: true })).toBeDisabled();
+    }
+    for (const name of ["Skip", "Open thread"]) {
+      await expect.element(screen.getByRole("button", { name, exact: true })).toBeEnabled();
+    }
+    await expect.element(screen.getByRole("list", { name: "Answers" })).not.toBeInTheDocument();
+    await userEvent.keyboard("sz1r");
+    await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
+    expect(server.acts).toEqual([]);
+
+    // CEO mode reads the question, one the next message answers, and sends the line again.
+    server.push(
+      line([
+        {
+          ...unread,
+          questionUnread: false,
+          question: {
+            requestId: RuntimeRequestId.make("request-4"),
+            kind: "question",
+            text: "Keep the old table name?",
+            questionId: null,
+            choices: [],
+            acceptsTypedAnswer: true,
+            answeredBy: "message",
+          },
+        },
+      ]),
+    );
+    await expect.element(screen.getByText(CEO_QUESTION_UNREAD_REASON)).not.toBeInTheDocument();
+    await userEvent.keyboard("s");
+    await expect.element(screen.getByText("All 18 working")).toBeVisible();
+    expect(server.acts).toEqual([
+      { threadId: "thread-r1", action: { kind: "settle" }, via: "key" },
+    ]);
     expect(server.refusals).toEqual([]);
   });
 
