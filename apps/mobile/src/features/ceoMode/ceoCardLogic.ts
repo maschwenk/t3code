@@ -359,6 +359,15 @@ export interface CeoSession {
   readonly flashCount: number;
   /** Counts actions, so a card that comes back to the top after one is drawn afresh. */
   readonly acts: number;
+  /**
+   * The thread whose card is on screen. It stays in front when the line reorders, such as when
+   * its brief says to leave it settled or another thread lands ahead of it, so the card doesn't
+   * change under the user's finger. It goes when the user acts on it, the line skips it, or it
+   * leaves the line.
+   */
+  readonly shown: CeoCard["threadId"] | null;
+  /** A thread the user is bringing back with undo; its card takes the front once it is back. */
+  readonly returning: CeoCard["threadId"] | null;
 }
 
 export const EMPTY_CEO_SESSION: CeoSession = {
@@ -369,6 +378,8 @@ export const EMPTY_CEO_SESSION: CeoSession = {
   flash: null,
   flashCount: 0,
   acts: 0,
+  shown: null,
+  returning: null,
 };
 
 export type CeoSessionEvent =
@@ -446,7 +457,42 @@ function movedCard(state: CeoSession, cardKey: string, clientActionId: string): 
   return hidden?.phase === "acting" && hidden.clientActionId === clientActionId;
 }
 
+/** A card whose action was turned down or failed comes back to the front, where it was. */
+function backInFront(state: CeoSession, cardKey: string): CeoCard["threadId"] | null {
+  return state.line?.cards.find((card) => ceoCardKey(card) === cardKey)?.threadId ?? state.shown;
+}
+
+/**
+ * Keeps the card on screen in front, or shows the line's first card once it has gone. A card the
+ * user brings back with undo takes the front as soon as the line has it again.
+ */
+function keepShown(state: CeoSession): CeoSession {
+  const line = state.line;
+  if (line === null) return state;
+  let returning = state.returning;
+  let shown = state.shown;
+  if (returning !== null) {
+    const back = returning;
+    if (line.cards.some((card) => card.threadId === back)) {
+      shown = back;
+      returning = null;
+    } else if (!line.pending.some((action) => action.threadId === back)) {
+      // The undo came too late, or the thread moved on: nothing comes back.
+      returning = null;
+    }
+  }
+  shown = ceoVisibleCards(line, { ...state, shown })[0]?.threadId ?? null;
+  return shown === state.shown && returning === state.returning
+    ? state
+    : { ...state, shown, returning };
+}
+
 export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): CeoSession {
+  const next = ceoSessionStep(state, event);
+  return next === state ? state : keepShown(next);
+}
+
+function ceoSessionStep(state: CeoSession, event: CeoSessionEvent): CeoSession {
   switch (event.type) {
     case "line": {
       if (event.line === state.line) return state;
@@ -485,7 +531,11 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
       if (!moved) return tallied;
       if (result.outcome === "stale") {
         return withFlash(
-          { ...tallied, hidden: withoutKey(state.hidden, event.cardKey) },
+          {
+            ...tallied,
+            hidden: withoutKey(state.hidden, event.cardKey),
+            shown: backInFront(state, event.cardKey),
+          },
           { kind: "stale", reason: result.reason },
         );
       }
@@ -503,13 +553,18 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
     case "actFailed":
       if (!movedCard(state, event.cardKey, event.clientActionId)) return state;
       return withFlash(
-        { ...state, hidden: withoutKey(state.hidden, event.cardKey) },
+        {
+          ...state,
+          hidden: withoutKey(state.hidden, event.cardKey),
+          shown: backInFront(state, event.cardKey),
+        },
         { kind: "failed", message: event.message },
       );
     case "undoing": {
       const undoing = new Set(state.undoing);
       undoing.add(event.actionId);
-      return { ...state, undoing };
+      const undone = state.line?.pending.find((action) => action.actionId === event.actionId);
+      return { ...state, undoing, returning: undone?.threadId ?? state.returning };
     }
     case "undoAnswered": {
       const answered = {
@@ -531,10 +586,10 @@ export function ceoSessionReducer(state: CeoSession, event: CeoSessionEvent): Ce
 
 /**
  * The line's cards as this visit shows them: the ones whose action the line hasn't caught up with
- * are left out, and skipped ones wait at the back.
+ * are left out, skipped ones wait at the back, and the card on screen stays in front unless the
+ * line has skipped it.
  */
 export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArray<CeoCard> {
-  if (session.hidden.size === 0) return line.cards;
   const front: CeoCard[] = [];
   const back: CeoCard[] = [];
   for (const card of line.cards) {
@@ -544,6 +599,8 @@ export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArr
       back.push(card);
     }
   }
+  const shown = front.findIndex((card) => card.threadId === session.shown && !card.skipped);
+  if (shown > 0) front.unshift(...front.splice(shown, 1));
   return back.length === 0 ? front : [...front, ...back];
 }
 

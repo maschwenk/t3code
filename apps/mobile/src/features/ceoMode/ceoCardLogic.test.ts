@@ -432,6 +432,85 @@ describe("acting on a card and undoing it", () => {
   });
 });
 
+describe("the card on screen", () => {
+  const threads = (shown: ReadonlyArray<CeoCard>) => shown.map((entry) => entry.threadId);
+
+  it("stays in front when its brief arrives saying to leave it settled, until the user acts", () => {
+    const writing = card("a", {
+      reason: "settled_too_early",
+      brief: { status: "writing", startedAt: at(-5) },
+    });
+    const next = card("b");
+    let session = run(EMPTY_CEO_SESSION, seen(line(at(0), [writing, next])));
+
+    // The machine moves a card whose brief says to leave it settled behind the others.
+    const leaveSettled = brief("a", {
+      verdict: "settle",
+      options: [option("Leave it settled", null, "settle")],
+      recommended: 0,
+    });
+    const ready = { ...writing, brief: { status: "ready", brief: leaveSettled } } satisfies CeoCard;
+    const moved = line(at(1), [next, ready]);
+    session = run(session, seen(moved));
+    expect(threads(ceoVisibleCards(moved, session))).toEqual(["a", "b"]);
+
+    session = run(session, acting(ready, "client-1"));
+    expect(threads(ceoVisibleCards(moved, session))).toEqual(["b"]);
+  });
+
+  it("keeps a thread that lands ahead of the card on screen waiting behind it", () => {
+    let session = run(EMPTY_CEO_SESSION, seen(line(at(0), [card("a"), card("b")])));
+    const asks = line(at(1), [card("q", { reason: "waiting" }), card("a"), card("b")]);
+    session = run(session, seen(asks));
+
+    expect(threads(ceoVisibleCards(asks, session))).toEqual(["a", "q", "b"]);
+  });
+
+  it("follows the line again once the card on screen is skipped elsewhere or leaves", () => {
+    let session = run(EMPTY_CEO_SESSION, seen(line(at(0), [card("a"), card("b")])));
+    // Skipped on another device: the line puts it at the back.
+    const skippedElsewhere = line(at(1), [card("b"), card("a", { skipped: true })]);
+    session = run(session, seen(skippedElsewhere));
+    expect(threads(ceoVisibleCards(skippedElsewhere, session))).toEqual(["b", "a"]);
+
+    // Its thread started working again, so it left the line.
+    const left = line(at(2), [card("c"), card("a", { skipped: true })]);
+    session = run(session, seen(left));
+    expect(threads(ceoVisibleCards(left, session))).toEqual(["c", "a"]);
+  });
+
+  it("puts a card the user brings back with undo in front of the one on screen", () => {
+    const first = card("a");
+    const settled: CeoActResult = {
+      outcome: "pending",
+      actionId: "ceo-1",
+      commitsAt: at(5),
+      summary: "Settled",
+    };
+    let session = run(
+      EMPTY_CEO_SESSION,
+      seen(line(at(0), [first, card("b")])),
+      acting(first, "client-1"),
+      acted(first, "client-1", settled, "settled"),
+      seen(line(at(0.2), [card("b")], [pending("ceo-1", "a", at(5))])),
+      // A thread that asks a question lands at the head of the line while the toast is up.
+      seen(
+        line(at(1), [card("q", { reason: "waiting" }), card("b")], [pending("ceo-1", "a", at(5))]),
+      ),
+      { type: "undoing", actionId: "ceo-1" },
+    );
+    expect(session.shown).toBe("b");
+
+    const restored = line(at(1.6), [card("q", { reason: "waiting" }), first, card("b")]);
+    session = run(session, seen(restored), {
+      type: "undoAnswered",
+      actionId: "ceo-1",
+      undone: true,
+    });
+    expect(threads(ceoVisibleCards(restored, session))).toEqual(["a", "q", "b"]);
+  });
+});
+
 describe("the undo window", () => {
   // The machine stamped the action at T0 and commits it 5 seconds later, on its own clock.
   const commitsAt = at(5);
