@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { threadIconProblem } from "../threadIcons/threadIconPick.ts";
+import { checkThreadIcon } from "../threadIcons/threadIconPick.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { threadNotFound } from "./threadAccess.ts";
@@ -165,9 +165,13 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} was not found.`,
       );
     }
+    let update = input;
     if (input.action === "set_icon") {
-      const problem = input.icon == null ? null : threadIconProblem(input.icon);
-      if (problem !== null) return yield* failure("invalid_request", problem);
+      if (input.icon != null) {
+        const checked = checkThreadIcon(input.icon);
+        if ("problem" in checked) return yield* failure("invalid_request", checked.problem);
+        update = { ...input, icon: checked.icon };
+      }
       if (!canSetThreadIcon(shell.iconSetBy, "agent", input.force === true)) {
         return yield* failure(
           "invalid_request",
@@ -188,7 +192,7 @@ const make = Effect.gen(function* () {
         metadataCommand({
           commandId: updateCommandId,
           threadId,
-          update: input,
+          update,
         }),
       )
       .pipe(

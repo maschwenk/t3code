@@ -7,7 +7,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ThreadIcon } from "./threadIcon.ts";
+import { StoredThreadIcon, ThreadIcon } from "./threadIcon.ts";
 import { ThreadLinkedPullRequest } from "./threadPullRequest.ts";
 import { ThreadTitleRegeneration } from "./threadTitle.ts";
 
@@ -66,8 +66,9 @@ export const ThreadMetadataMcpUpdateInput = Schema.Struct({
       ? true
       : "rename requires title; the other actions do not accept one.",
   ),
+  // Strict-schema MCP clients send null for fields they leave unused.
   Schema.makeFilter((input) =>
-    (input.action === "set_icon") === (input.icon !== undefined)
+    (input.action === "set_icon" ? input.icon !== undefined : input.icon == null)
       ? true
       : "set_icon requires icon (null clears it); the other actions do not accept one.",
   ),
@@ -80,7 +81,8 @@ export const ThreadMetadataMcpUpdateResult = Schema.Struct({
   commandId: CommandId,
   sequence: NonNegativeInt,
   title: Schema.String,
-  icon: Schema.NullOr(ThreadIcon),
+  /** Absent from servers without thread icons, which a linked peer may still run. */
+  icon: Schema.optional(StoredThreadIcon),
   titleRegeneration: Schema.NullOr(ThreadTitleRegeneration),
   linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
   updatedAt: IsoDateTime,

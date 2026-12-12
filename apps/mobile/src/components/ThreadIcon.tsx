@@ -1,12 +1,13 @@
-import type { EnvironmentId, ThreadIcon as ThreadIconValue } from "@t3tools/contracts";
+import type { ThreadIcon as ThreadIconValue } from "@t3tools/contracts";
 import { THREAD_ICON_GLYPHS } from "@t3tools/shared/threadIconGlyphs";
 import { THREAD_ICON_GRADIENTS, threadIconGlyphSize } from "@t3tools/shared/threadIconColors";
-import { useAtomValue } from "@effect/atom-react";
 import { memo } from "react";
 import { Text, View } from "react-native";
 import Svg, { Defs, LinearGradient, Path, Rect, Stop } from "react-native-svg";
 
-import { serverEnvironment } from "../state/server";
+/** Whether this build can draw `icon`; a newer server may pick a glyph it doesn't bundle. */
+export const isDrawableThreadIcon = (icon: ThreadIconValue): boolean =>
+  icon.kind === "emoji" || Object.hasOwn(THREAD_ICON_GLYPHS, icon.value);
 
 /** One thread icon: a white Phosphor glyph on a colored square, or an emoji. */
 export const ThreadIconMark = memo(function ThreadIconMark(props: {
@@ -32,6 +33,7 @@ export const ThreadIconMark = memo(function ThreadIconMark(props: {
     );
   }
   const path = THREAD_ICON_GLYPHS[icon.value];
+  if (path === undefined) return null;
   const [top, bottom] = THREAD_ICON_GRADIENTS[icon.color];
   const glyph = threadIconGlyphSize(size);
   // The glyph sits centered in the square, in the square's own 256-unit space.
@@ -60,20 +62,7 @@ export const ThreadIconMark = memo(function ThreadIconMark(props: {
         rx={span * 0.28}
         fill={`url(#${gradientId})`}
       />
-      {path === undefined ? null : <Path d={path} fill="white" />}
+      <Path d={path} fill="white" />
     </Svg>
   );
 });
-
-/** A thread's icon, or nothing when it has none or its environment turned icons off. */
-export function ThreadIcon(props: {
-  readonly environmentId: EnvironmentId;
-  readonly icon: ThreadIconValue | null | undefined;
-  readonly size?: number;
-}) {
-  const shown = useAtomValue(serverEnvironment.threadIconsShownAtom(props.environmentId));
-  if (!shown || props.icon == null) return null;
-  return (
-    <ThreadIconMark icon={props.icon} {...(props.size === undefined ? {} : { size: props.size })} />
-  );
-}

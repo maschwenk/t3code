@@ -125,6 +125,8 @@ const adapter = {
 
 function makeLayer(mode: "icons" | "emoji" = "icons") {
   const asked: Array<{ readonly title: string; readonly candidates: ReadonlyArray<string> }> = [];
+  // Runs while the model "answers", as a user changing settings mid-pick would.
+  const hooks: { duringAsk: Effect.Effect<void> } = { duringAsk: Effect.void };
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerServerSettings = ServerSettings.layerTest({ threadIcons: mode });
   // The model takes the first glyph it is offered, so repeats would show if the worker
@@ -132,7 +134,9 @@ function makeLayer(mode: "icons" | "emoji" = "icons") {
   const layerTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
     pickThreadIcon: (input) => {
       asked.push({ title: input.title, candidates: input.candidates });
-      return Effect.succeed({ icon: input.mode === "emoji" ? "🚀" : (input.candidates[0] ?? "") });
+      return hooks.duringAsk.pipe(
+        Effect.as({ icon: input.mode === "emoji" ? "🚀" : (input.candidates[0] ?? "") }),
+      );
     },
   });
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
@@ -142,6 +146,7 @@ function makeLayer(mode: "icons" | "emoji" = "icons") {
   );
   return {
     asked,
+    hooks,
     layer: Layer.mergeAll(
       ThreadManagement.layer.pipe(
         Layer.provide(layerOrchestrator),
@@ -256,7 +261,7 @@ it.effect(
       yield* setIcon(agentSet, agentIcon, "agent");
 
       const pass = yield* ThreadIconWorker.makePickPass;
-      yield* pass();
+      assert.equal(yield* pass(), true);
 
       const databaseIcon = yield* iconOf(database);
       const loginIcon = yield* iconOf(login);
@@ -272,9 +277,12 @@ it.effect(
       ]);
 
       // A later pass has nothing to do, and auto-pick can't overwrite an agent's icon.
-      yield* pass();
+      assert.equal(yield* pass(), false);
       assert.equal(harness.asked.length, 2);
-      yield* setIcon(agentSet, { kind: "emoji", value: "🐛" }, "auto");
+      const overwrite = yield* setIcon(agentSet, { kind: "emoji", value: "🐛" }, "auto").pipe(
+        Effect.exit,
+      );
+      assert.equal(overwrite._tag, "Failure");
       assert.deepEqual(yield* iconOf(agentSet), agentIcon);
     }).pipe(Effect.provide(harness.layer));
   },
@@ -357,4 +365,25 @@ it.effect("lets an agent set and clear an icon, and refuses names clients can't 
       ),
     ),
   );
+});
+
+it.effect("drops a pick when icons switch style mid-pick, and picks again in the new style", () => {
+  const harness = makeLayer();
+  return Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const thread = ThreadId.make("thread:icons:switch");
+    yield* seedProject;
+    yield* startThread(thread, "Tidy the onboarding copy");
+    harness.hooks.duringAsk = settings
+      .updateSettings({ threadIcons: "emoji" })
+      .pipe(Effect.asVoid, Effect.orDie);
+
+    const pass = yield* ThreadIconWorker.makePickPass;
+    yield* pass();
+    assert.equal(yield* iconOf(thread), null);
+
+    harness.hooks.duringAsk = Effect.void;
+    yield* pass();
+    assert.deepEqual(yield* iconOf(thread), { kind: "emoji", value: "🚀" });
+  }).pipe(Effect.provide(harness.layer));
 });

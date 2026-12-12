@@ -4848,6 +4848,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is archived.`,
       });
     }
+    // Checked here, not in the reducer, so a refused write fails instead of reporting success.
+    if (
+      command.type === "thread.icon.set" &&
+      !canSetThreadIcon(thread.iconSetBy, command.setBy, command.force === true)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId}'s icon was set by ${thread.iconSetBy ?? "nobody"}; ${command.setBy} can't replace it.`,
+      });
+    }
     // Reject reorder after unpin so a raced request cannot restore a cleared pin.
     if (command.type === "thread.pin.reorder" && thread.pinnedAt == null) {
       return yield* new OrchestratorDispatchError({
@@ -5832,9 +5843,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         case "thread.icon.set":
           // Icons don't count as activity, so the thread keeps its place in lists.
-          return canSetThreadIcon(thread.iconSetBy, command.setBy, command.force === true)
-            ? { ...thread, icon: command.icon, iconSetBy: command.setBy }
-            : thread;
+          return { ...thread, icon: command.icon, iconSetBy: command.setBy };
         case "thread.title.regeneration.complete":
           return thread.titleRegeneration?.requestId === command.requestId
             ? {

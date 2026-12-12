@@ -15,16 +15,31 @@ const RGI_EMOJI = /^\p{RGI_Emoji}$/v;
 
 const isBundledThreadGlyph = (name: string): boolean => Object.hasOwn(THREAD_ICON_GLYPHS, name);
 
-const isSingleEmoji = (value: string): boolean => RGI_EMOJI.test(value);
+/**
+ * `value` as one emoji, or null. Models and agents often drop the variation selector that makes
+ * a symbol like ⚙ an emoji, so it is added back when that makes one.
+ */
+function singleEmoji(value: string): string | null {
+  if (RGI_EMOJI.test(value)) return value;
+  const withSelector = `${value}\uFE0F`;
+  return RGI_EMOJI.test(withSelector) ? withSelector : null;
+}
 
-/** Why `icon` can't be written, or null when it can. Agents and auto-pick go through this. */
-export function threadIconProblem(icon: ThreadIcon): string | null {
+/** The icon as it should be stored, or why it can't be. Agents and auto-pick go through this. */
+export function checkThreadIcon(
+  icon: ThreadIcon,
+): { readonly icon: ThreadIcon } | { readonly problem: string } {
   if (icon.kind === "emoji") {
-    return isSingleEmoji(icon.value) ? null : `${icon.value} is not a single emoji.`;
+    const value = singleEmoji(icon.value);
+    return value === null
+      ? { problem: `${icon.value} is not a single emoji.` }
+      : { icon: { kind: "emoji", value } };
   }
   return isBundledThreadGlyph(icon.value)
-    ? null
-    : `${icon.value} is not one of T3 Code's thread icon glyphs. Use a common Phosphor icon name such as rocket-launch, bug, database, git-pull-request or wrench, or an emoji.`;
+    ? { icon }
+    : {
+        problem: `${icon.value} is not one of T3 Code's thread icon glyphs. Use a common Phosphor icon name such as rocket-launch, bug, database, git-pull-request or wrench, or an emoji.`,
+      };
 }
 
 function searchGlyphs(word: string, limit: number): string[] {
@@ -95,6 +110,9 @@ export function parseThreadIconAnswer(
   candidates: ReadonlyArray<string>,
 ): { readonly kind: "phosphor" | "emoji"; readonly value: string } | null {
   const value = answer.trim();
-  if (mode === "emoji") return isSingleEmoji(value) ? { kind: "emoji", value } : null;
+  if (mode === "emoji") {
+    const emoji = singleEmoji(value);
+    return emoji === null ? null : { kind: "emoji", value: emoji };
+  }
   return candidates.includes(value) ? { kind: "phosphor", value } : null;
 }

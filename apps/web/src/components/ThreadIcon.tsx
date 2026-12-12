@@ -6,41 +6,60 @@ import { type ReactNode, useSyncExternalStore } from "react";
 import { cn } from "~/lib/utils";
 import { serverEnvironment } from "../state/server";
 
-// The glyph paths load as their own chunk; the colored square shows until they arrive.
+// The glyph paths load as their own chunk, only once a glyph icon mounts; its colored square
+// shows until they arrive.
 let glyphs: Readonly<Record<string, string>> | null = null;
 let glyphsLoading: Promise<void> | null = null;
 const glyphListeners = new Set<() => void>();
 
 function loadGlyphs(): void {
-  glyphsLoading ??= import("@t3tools/shared/threadIconGlyphs").then((module) => {
-    glyphs = module.THREAD_ICON_GLYPHS;
-    for (const listener of glyphListeners) listener();
-  });
+  glyphsLoading ??= import("@t3tools/shared/threadIconGlyphs").then(
+    (module) => {
+      glyphs = module.THREAD_ICON_GLYPHS;
+      for (const listener of glyphListeners) listener();
+    },
+    // A failed chunk load is tried again by the next icon to mount.
+    () => {
+      glyphsLoading = null;
+    },
+  );
 }
 
-// The first icon to mount starts the chunk loading.
 function subscribeGlyphs(listener: () => void): () => void {
   glyphListeners.add(listener);
   loadGlyphs();
   return () => glyphListeners.delete(listener);
 }
 
+const subscribeNothing = () => () => {};
 const readGlyphs = () => glyphs;
 
-function useGlyphPath(name: string | null): string | null {
-  const loaded = useSyncExternalStore(subscribeGlyphs, readGlyphs, readGlyphs);
-  return name === null ? null : (loaded?.[name] ?? null);
+/** The glyph's path, null while the paths load, or undefined when this build doesn't have it. */
+function useGlyphPath(name: string | null): string | null | undefined {
+  const loaded = useSyncExternalStore(
+    name === null ? subscribeNothing : subscribeGlyphs,
+    readGlyphs,
+    readGlyphs,
+  );
+  if (name === null || loaded === null) return null;
+  return loaded[name];
 }
 
-/** One thread icon: a white Phosphor glyph on a colored square, or an emoji. */
-function ThreadIconMark(props: {
-  icon: ThreadIconValue;
+/** A thread's icon, or `fallback` when it has none, its environment turned icons off, or it
+ * names a glyph this build doesn't have. */
+export function ThreadIcon(props: {
+  environmentId: EnvironmentId;
+  icon: ThreadIconValue | null | undefined;
   size?: number | undefined;
   className?: string | undefined;
+  fallback?: ReactNode;
 }) {
+  const shown = useAtomValue(serverEnvironment.threadIconsShownAtom(props.environmentId));
+  const icon = shown ? props.icon : null;
+  const path = useGlyphPath(icon?.kind === "phosphor" ? icon.value : null);
+  const fallback = props.fallback ?? null;
+  if (icon == null || path === undefined) return fallback;
   const size = props.size ?? 16;
-  const { icon } = props;
-  const path = useGlyphPath(icon.kind === "phosphor" ? icon.value : null);
   if (icon.kind === "emoji") {
     return (
       <span
@@ -77,17 +96,4 @@ function ThreadIconMark(props: {
       )}
     </span>
   );
-}
-
-/** A thread's icon, or `fallback` when it has none or its environment turned icons off. */
-export function ThreadIcon(props: {
-  environmentId: EnvironmentId;
-  icon: ThreadIconValue | null | undefined;
-  size?: number | undefined;
-  className?: string | undefined;
-  fallback?: ReactNode;
-}) {
-  const shown = useAtomValue(serverEnvironment.threadIconsShownAtom(props.environmentId));
-  if (!shown || props.icon == null) return props.fallback ?? null;
-  return <ThreadIconMark icon={props.icon} size={props.size} className={props.className} />;
 }

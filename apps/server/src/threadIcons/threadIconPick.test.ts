@@ -6,7 +6,7 @@ import {
   parseThreadIconAnswer,
   pickThreadIconColor,
   threadIconCandidates,
-  threadIconProblem,
+  checkThreadIcon,
 } from "./threadIconPick.ts";
 import { GENERAL_THREAD_ICONS } from "./threadIconCatalog.ts";
 
@@ -79,19 +79,25 @@ describe("parseThreadIconAnswer", () => {
 
   it("accepts one emoji, including ZWJ sequences, and nothing else", () => {
     expect(parseThreadIconAnswer("emoji", "🧑‍💻", [])).toEqual({ kind: "emoji", value: "🧑‍💻" });
+    // Models often drop the variation selector; it is added back.
+    expect(parseThreadIconAnswer("emoji", "⚙", [])).toEqual({ kind: "emoji", value: "⚙️" });
     expect(parseThreadIconAnswer("emoji", "🚀🚀", [])).toBeNull();
     expect(parseThreadIconAnswer("emoji", "rocket", [])).toBeNull();
   });
 });
 
-describe("threadIconProblem", () => {
+describe("checkThreadIcon", () => {
   it("rejects glyph names the clients don't bundle and text that isn't one emoji", () => {
-    expect(threadIconProblem({ kind: "phosphor", value: "rocket-launch", color: "blue" })).toBe(
-      null,
-    );
-    expect(threadIconProblem({ kind: "phosphor", value: "not-a-glyph", color: "blue" })).toContain(
-      "not one of T3 Code's thread icon glyphs",
-    );
-    expect(threadIconProblem({ kind: "emoji", value: "hi" })).toContain("not a single emoji");
+    const rocket = { kind: "phosphor", value: "rocket-launch", color: "blue" } as const;
+    expect(checkThreadIcon(rocket)).toEqual({ icon: rocket });
+    expect(checkThreadIcon({ kind: "emoji", value: "🛠" })).toEqual({
+      icon: { kind: "emoji", value: "🛠️" },
+    });
+    expect(checkThreadIcon({ kind: "phosphor", value: "not-a-glyph", color: "blue" })).toEqual({
+      problem: expect.stringContaining("not one of T3 Code's thread icon glyphs"),
+    });
+    expect(checkThreadIcon({ kind: "emoji", value: "hi" })).toEqual({
+      problem: expect.stringContaining("not a single emoji"),
+    });
   });
 });

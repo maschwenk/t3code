@@ -27,9 +27,11 @@ import {
   threadIconCandidates,
 } from "./threadIconPick.ts";
 
-const PASS_INTERVAL = Duration.seconds(10);
-// Sequential picks per pass: new threads wait at most one pass, and a backfill of a few
-// hundred open threads takes minutes without crowding other text generation.
+// A pass reads every open thread's shell, so it runs often only while threads need icons.
+const BUSY_INTERVAL = Duration.seconds(10);
+const IDLE_INTERVAL = Duration.minutes(1);
+// Sequential picks per pass: a backfill of a few hundred open threads takes minutes without
+// crowding other text generation.
 const PICKS_PER_PASS = 3;
 const RETRY_AFTER = Duration.minutes(30);
 const PICK_TIMEOUT = Duration.seconds(45);
@@ -110,10 +112,9 @@ export const makePickPass = Effect.gen(function* () {
   const askForIcon = Effect.fn("ThreadIconWorker.askForIcon")(function* (
     thread: IconShell,
     inUse: ReadonlyArray<ThreadIcon>,
+    mode: "icons" | "emoji",
   ) {
     const current = yield* settings.getSettings;
-    const mode = current.threadIcons;
-    if (mode === "off") return null;
     const project = yield* projects.get(thread.projectId);
     if (Option.isNone(project)) return null;
     const base = {
@@ -169,7 +170,9 @@ export const makePickPass = Effect.gen(function* () {
     inUse: ReadonlyArray<ThreadIcon>,
     nowMs: number,
   ) {
-    const icon = yield* askForIcon(thread, inUse).pipe(
+    const mode = (yield* settings.getSettings).threadIcons;
+    if (mode === "off") return null;
+    const icon = yield* askForIcon(thread, inUse, mode).pipe(
       Effect.timeout(PICK_TIMEOUT),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -183,7 +186,9 @@ export const makePickPass = Effect.gen(function* () {
       failedAtMs.set(thread.id, nowMs);
       return null;
     }
-    // The reducer keeps an icon an agent or person set while this pick ran.
+    // Turned off or switched style while the model answered: the next pass picks again.
+    if ((yield* settings.getSettings).threadIcons !== mode) return null;
+    // The orchestrator refuses it if an agent or person set an icon while this pick ran.
     yield* threads.dispatch({
       type: "thread.icon.set",
       commandId: CommandId.make(`thread-icon:auto:${thread.id}:${nowMs}`),
@@ -195,8 +200,9 @@ export const makePickPass = Effect.gen(function* () {
     return icon;
   });
 
+  /** One pass; true when it found threads to pick for, so the next should come soon. */
   return Effect.fn("ThreadIconWorker.pass")(function* () {
-    if ((yield* settings.getSettings).threadIcons === "off") return;
+    if ((yield* settings.getSettings).threadIcons === "off") return false;
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const snapshot = yield* threads.getShellSnapshot({ location: "active", unsettledOnly: true });
     const due = threadsDueForIcon(snapshot.threads, nowMs, failedAtMs).slice(0, PICKS_PER_PASS);
@@ -217,19 +223,26 @@ export const makePickPass = Effect.gen(function* () {
       );
       if (icon !== null) picked.push(icon);
     }
+    return due.length > 0;
   });
 });
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const pass = yield* makePickPass;
+    let wait = BUSY_INTERVAL;
     yield* forkParked(
-      Effect.sleep(PASS_INTERVAL).pipe(
+      Effect.suspend(() => Effect.sleep(wait)).pipe(
         Effect.andThen(pass()),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
-            : Effect.logWarning("Thread icon pass failed", { cause }),
+            : Effect.logWarning("Thread icon pass failed", { cause }).pipe(Effect.as(false)),
+        ),
+        Effect.tap((busy) =>
+          Effect.sync(() => {
+            wait = busy ? BUSY_INTERVAL : IDLE_INTERVAL;
+          }),
         ),
         Effect.forever,
       ),

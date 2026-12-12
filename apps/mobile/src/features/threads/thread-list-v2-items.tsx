@@ -57,7 +57,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { ThreadIconMark } from "../../components/ThreadIcon";
+import { isDrawableThreadIcon, ThreadIconMark } from "../../components/ThreadIcon";
 import { serverEnvironment } from "../../state/server";
 import {
   ProviderIcon,
@@ -1052,7 +1052,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const threadIconsShown = useAtomValue(
     serverEnvironment.threadIconsShownAtom(thread.environmentId),
   );
-  const titleIcon = threadIconsShown ? (thread.icon ?? null) : null;
+  const titleIcon =
+    threadIconsShown && thread.icon != null && isDrawableThreadIcon(thread.icon)
+      ? thread.icon
+      : null;
   const timeLabel = pendingSync ? gt`Waiting to sync` : props.timeLabel;
   const { snoozeWakeLabelText } = props;
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
