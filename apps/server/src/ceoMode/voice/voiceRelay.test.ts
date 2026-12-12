@@ -89,6 +89,20 @@ describe("result relay", () => {
     assert.strictEqual(shown, MERGE);
   });
 
+  it("plays a result whose first words both came as its audio started, the timeline breaking between them", () => {
+    // As live: "Sending" and "option" could each start the audio by when they came; the first
+    // does, since it came well after the audio before had ended.
+    const { words } = relayed(MERGE, [
+      "Merged.",
+      800,
+      "Sending",
+      { timeline: 200 },
+      "option one: merge the fix.",
+      1_000,
+    ]);
+    assert.strictEqual(words, MERGE);
+  });
+
   it("plays nothing when a word of the voice's own may open the result's audio", () => {
     // The timeline shows no pause after "Okay.", where the audio has one, and a break inside
     // the speech after "Merged.", so the result's first word looks like where the audio starts.

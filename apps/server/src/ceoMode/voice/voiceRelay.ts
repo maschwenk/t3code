@@ -266,11 +266,13 @@ export function makeResultRelay(): ResultRelay {
     );
 
   /**
-   * The utterance each stretch begins with: the one whose first word was transcribed as it
-   * started, after the utterance of the stretch before. Null when none or two could be.
+   * The utterance each stretch begins with: one whose first word was transcribed as it started,
+   * after the utterance of the stretch before. Of several, the first, once it came too late to be
+   * in the stretch before; null when none could be, or when that one could be in it.
    */
   const pairAll = () => {
     let after = base - 1;
+    let previous: Stretch | undefined;
     return stretches.map((stretch) => {
       const candidates: Array<number> = [];
       for (let index = after + 1; index < end(); index += 1) {
@@ -279,9 +281,20 @@ export function makeResultRelay(): ResultRelay {
         const lead = stretch.firstAt - candidate.firstAt;
         if (lead <= WORD_AHEAD_MS && lead >= -WORD_BEHIND_MS) candidates.push(index);
       }
+      const first = candidates[0];
+      // The timeline breaks between words, so two can come as a stretch starts; any after the
+      // first are in it once the first's audio started after the stretch before had ended.
+      const firstAt = first === undefined ? undefined : word(first)?.firstAt;
+      const clear =
+        firstAt !== undefined &&
+        (previous === undefined || firstAt - WORD_BEHIND_MS > previous.lastLoudAt);
+      previous = stretch;
       // Whichever it is, the next stretch begins later than the first of them.
-      after = candidates[0] ?? after;
-      return { stretch, utterance: candidates.length === 1 ? after : null };
+      after = first ?? after;
+      return {
+        stretch,
+        utterance: first !== undefined && (candidates.length === 1 || clear) ? first : null,
+      };
     });
   };
 
@@ -480,7 +493,28 @@ export function makeResultRelay(): ResultRelay {
       const since =
         current === null ? [] : words.filter((said) => said.firstAt >= current.startedAt);
       const span = current?.span ?? null;
+      // When each stretch of audio and each utterance came, from the result going in, and which
+      // utterance each stretch paired with: what a refusal in a live run is judged on.
+      const from = (current?.startedAt ?? 0) - 2_000;
+      const at = (ms: number) => `${((ms - from - 2_000) / 1_000).toFixed(2)} s`;
+      const timing = {
+        stretches: pairAll()
+          .filter(({ stretch }) => stretch.lastLoudAt >= from)
+          .map(
+            ({ stretch, utterance }) =>
+              `${at(stretch.firstAt)} ${stretch.endPos - stretch.startPos} ms ${utterance === null ? "-" : (word(utterance)?.raw ?? "?")}`,
+          )
+          .join(", "),
+        starts: words
+          .flatMap((said, index) =>
+            said.firstAt >= from && startsUtterance(base + index)
+              ? [`${said.raw} ${at(said.firstAt)}`]
+              : [],
+          )
+          .join(", "),
+      };
       return {
+        ...(current === null ? {} : timing),
         said: since.map((said) => said.raw).join(" "),
         played:
           span === null
