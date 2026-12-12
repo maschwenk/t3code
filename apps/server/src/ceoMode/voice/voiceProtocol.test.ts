@@ -234,6 +234,17 @@ describe("assistant audio relay", () => {
     assert.isTrue(nextOutputState(over, SPEECH, 6_500).relay);
   });
 
+  it("keeps a cut through a second barge-in, so the reply after it is not dropped too", () => {
+    const cut = outputCut(outputBargeIn(OUTPUT_IDLE, 5_000));
+    // The user talks again before the voice falls quiet, a stale "still playing" report or not.
+    const again = outputBargeIn(outputPlayback(cut, true, 5_300), 5_400);
+    assert.isTrue(again.cut);
+    assert.isNull(again.droppingSince);
+    const over = outputCutOver(again, 700, false);
+    assert.isFalse(outputDropping(over));
+    assert.isTrue(nextOutputState(over, SPEECH, 6_500).relay);
+  });
+
   it("counts a result as said only once its audio played and paused, though its words come first", () => {
     // The result went in at 3 s; its first word's transcript arrived before any of its audio.
     const before = relay(OUTPUT_IDLE, [[1_000, SPEECH]]).state;

@@ -1,9 +1,11 @@
 import {
   type CeoActInput,
   type CeoActResult,
+  type CeoCard,
   type CeoStreamItem,
   type CeoVoiceClientEvent,
   type CeoVoiceServerEvent,
+  CEO_QUESTION_UNREAD_REASON,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -32,7 +34,7 @@ import * as CeoVoiceStore from "./CeoVoiceStore.ts";
 import { type LiveEnd, type LiveOpenInput, LiveVoiceTransport } from "./LiveVoiceLink.ts";
 import type { VoiceToolCall } from "./voiceActions.ts";
 import { type LiveServerEvent, pcmDurationMs } from "./voiceProtocol.ts";
-import { voiceCard } from "./voiceTestCards.ts";
+import { SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
 
 /** One session the fake endpoint opened: what it was sent, and how often it was closed. */
 interface FakeLive {
@@ -77,12 +79,17 @@ const toolCall = (name: string, input: unknown): VoiceToolCall => ({
 });
 
 /** `lines` sends the lines after the first, when a test needs the line to change. */
-const layerVoice = (world: World, dailyCapUsd = 20, lines?: Queue.Queue<CeoStreamItem>) => {
+const layerVoice = (
+  world: World,
+  dailyCapUsd = 20,
+  lines?: Queue.Queue<CeoStreamItem>,
+  card: CeoCard = voiceCard(),
+) => {
   const line: CeoStreamItem = {
     kind: "line",
     line: {
       asOf: "2026-12-10T15:00:00.000Z",
-      cards: [voiceCard()],
+      cards: [card],
       toGo: 1,
       working: 0,
       pending: [],
@@ -272,10 +279,11 @@ const voicePcm = (id: number | null) => {
 
 /**
  * What the voice says: words, a pause in ms, `{ timeline }` moving the transcript's timeline on
- * with no pause in the audio, as the endpoint does inside speech, or `{ gone }` ms of no audio.
+ * with no pause in the audio, as the endpoint does inside speech, or `{ stall }` ms in which
+ * nothing arrives, what was sent before it having come first.
  */
 type Script = ReadonlyArray<
-  string | number | { readonly timeline: number } | { readonly gone: number }
+  string | number | { readonly timeline: number } | { readonly stall: number }
 >;
 
 interface SpeakOptions {
@@ -296,7 +304,8 @@ interface SpeakOptions {
 const speak = (live: FakeLive, at: number, script: Script, options: SpeakOptions = {}) =>
   Effect.gen(function* () {
     const lead = Math.round((options.leadMs ?? 300) / 100);
-    const frames: Array<number | null | "gone"> = [];
+    const frames: Array<number | null> = [];
+    const stalls = new Map<number, number>();
     const pieces: Array<{
       readonly frame: number;
       readonly text: string;
@@ -310,14 +319,24 @@ const speak = (live: FakeLive, at: number, script: Script, options: SpeakOptions
         continue;
       }
       if (typeof part !== "string") {
-        if ("gone" in part) for (let ms = 0; ms < part.gone; ms += 100) frames.push("gone");
+        if ("stall" in part)
+          stalls.set(frames.length, (stalls.get(frames.length) ?? 0) + part.stall);
         else shift += part.timeline;
         continue;
       }
       for (const word of part.split(" ")) {
         const parts = word.split("|");
         const whole = parts.join("");
-        const chunks = whole === "~" ? 1 : whole.length <= 3 ? 2 : whole.length <= 6 ? 3 : 4;
+        // Punctuation the transcript sends on its own has no sound.
+        const chunks = /^[.,!?;:]+$/.test(whole)
+          ? 0
+          : whole === "~"
+            ? 1
+            : whole.length <= 3
+              ? 2
+              : whole.length <= 6
+                ? 3
+                : 4;
         const id = spokenWords.push({ word: whole, chunks }) - 1;
         const first = frames.length;
         for (let chunk = 0; chunk < chunks; chunk += 1) frames.push(id);
@@ -337,6 +356,8 @@ const speak = (live: FakeLive, at: number, script: Script, options: SpeakOptions
       }
     }
     for (let step = -Math.max(lead, 0); step < frames.length + Math.max(-lead, 0); step += 1) {
+      const stall = stalls.get(step);
+      if (stall !== undefined) yield* advance(stall);
       for (const piece of pieces) {
         if (piece.frame - lead !== step) continue;
         yield* live.push(
@@ -351,7 +372,7 @@ const speak = (live: FakeLive, at: number, script: Script, options: SpeakOptions
         );
       }
       const frame = frames[step];
-      if (frame !== undefined && frame !== "gone") {
+      if (frame !== undefined) {
         yield* live.push({ type: "session.output_audio.delta", delta: voicePcm(frame) });
       }
       yield* advance(100);
@@ -611,7 +632,7 @@ describe("CEO mode voice while Claude's result is read", () => {
     {
       when: "once the voice said all of it, and none of the guess before or the words after",
       result: MERGE,
-      script: ["Which one?", 400, "Merged.", 400, MERGE, 800, "Merged it.", 1_000],
+      script: ["Which one?", 400, "Merged.", 800, MERGE, 800, "Merged it.", 1_000],
       hears: MERGE,
     },
     {
@@ -623,7 +644,7 @@ describe("CEO mode voice while Claude's result is read", () => {
     {
       when: "whose words come in pieces and whose time the voice says in words",
       result: SNOOZE,
-      script: ["Okay.", 400, "Snoozed.", 400, "Snooz|ing until Monday at nine a.m.", 1_000],
+      script: ["Okay.", 400, "Snoozed.", 800, "Snooz|ing until Monday at nine a.m.", 1_000],
       hears: "Snoozing until Monday at nine a.m.",
     },
     {
@@ -648,7 +669,7 @@ describe("CEO mode voice while Claude's result is read", () => {
     {
       when: "whose transcript comes with its audio",
       result: MERGE,
-      script: ["Merged.", 400, MERGE, 1_000],
+      script: ["Merged.", 600, MERGE, 1_000],
       options: { leadMs: 0 },
       hears: MERGE,
     },
@@ -678,16 +699,34 @@ describe("CEO mode voice while Claude's result is read", () => {
       hears: "The balance is -5 dollars.",
     },
     {
-      when: "said twice in a row, the second time",
+      when: "said twice in a row, once",
       result: MERGE,
-      script: [MERGE, 400, MERGE, 1_000],
+      script: [MERGE, 800, MERGE, 1_000],
       hears: MERGE,
     },
     {
-      when: "and none of the audio that comes back right after the stream stalled",
+      when: "after a real pause, and none of what comes after a stall past it",
       result: MERGE,
-      script: [MERGE, { gone: 1_000 }, "Merged!", 1_000],
+      script: [MERGE, 800, { stall: 1_000 }, "Merged!", 1_000],
       hears: MERGE,
+    },
+    {
+      when: "whose closing punctuation the transcript sends late and on its own",
+      result: MERGE,
+      script: ["Sending option one: merge the fix", 400, ".", 1_000],
+      hears: "Sending option one: merge the fix",
+    },
+    {
+      when: "whose ids the voice says without their hyphens",
+      result: "Sending option one: merge PR-192.",
+      script: ["Sending option one: merge PR 192.", 1_000],
+      hears: "Sending option one: merge PR 192.",
+    },
+    {
+      when: "that starts with a number whose # the transcript sends apart",
+      result: "#192 is merged.",
+      script: ["# 192 is merged.", 1_000],
+      hears: "# 192 is merged.",
     },
   ];
   it.effect.each(PLAYS)("plays a result $when", ({ result, script, options, hears }) => {
@@ -758,6 +797,12 @@ describe("CEO mode voice while Claude's result is read", () => {
       script: [MERGE, 400, "Merged it.", 1_000],
     },
     {
+      // Each saying's first or next word may be in the other's audio.
+      when: "says the result twice with too short a pause to tell the two apart",
+      result: MERGE,
+      script: [MERGE, 400, MERGE, 1_000],
+    },
+    {
       when: "says a minus sign the transcript sends apart from the result's number",
       result: "The balance is 5 dollars.",
       script: ["The balance is -|5 dollars.", 1_000],
@@ -771,6 +816,16 @@ describe("CEO mode voice while Claude's result is read", () => {
       when: "says a word of its own in the result's audio, past a break in the timeline",
       result: MERGE,
       script: ["Okay.", 300, { timeline: -200 }, "Merged.", { timeline: 200 }, MERGE, 1_000],
+    },
+    {
+      when: "says a word of its own before the result, the stream stalling between its words and its audio",
+      result: MERGE,
+      script: ["Okay.", 300, { stall: 1_100 }, "Merged.", { timeline: 200 }, MERGE, 1_000],
+    },
+    {
+      when: "runs on from the result after a stall, with no pause in its audio",
+      result: MERGE,
+      script: [MERGE, { stall: 1_000 }, "Merged!", 1_000],
     },
   ];
   it.effect.each(PLAYS_NOTHING)(
@@ -825,7 +880,7 @@ describe("CEO mode voice while Claude's result is read", () => {
     return Effect.gen(function* () {
       const { user, live } = yield* pickUntilRead(world, "voice-n", MERGE);
       // The endpoint's timeline ran ahead of its audio between the two replies.
-      yield* speak(live, 10_000, ["Merged.", 400]);
+      yield* speak(live, 10_000, ["Merged.", 800]);
       yield* speak(live, 12_800, [MERGE, 1_000]);
       const { words, whole } = heard(user.events());
       assert.strictEqual(words, MERGE);
@@ -841,7 +896,7 @@ describe("CEO mode voice while Claude's result is read", () => {
         const { user, live } = yield* pickUntilRead(world, "voice-o", MERGE);
         yield* Queue.offer(lines, NEXT_LINE);
         // The result's first word is transcribed during the pause, before its audio comes.
-        yield* speak(live, 10_000, ["I will look at that one for you now.", 600, MERGE, 1_000]);
+        yield* speak(live, 10_000, ["I will look at that one for you now.", 800, MERGE, 1_000]);
         yield* until("the next card to be read", () => sentOf(live, "card").length > 1);
 
         const events = user.events();
@@ -915,6 +970,33 @@ describe("CEO mode voice while Claude's result is read", () => {
   );
 
   it.effect(
+    "stops the voice when the user types over what it adds after a result, like talking over it",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(world, "voice-x", MERGE);
+        world.replies.push({ calls: [toolCall("skip", { readback: "Skipping it." })] });
+        yield* speak(live, 10_000, [MERGE, 800]);
+        // Said once, the voice goes on with claims of its own, held back, and the user types.
+        yield* speak(live, 12_000, ["I also merged PR 193."]);
+        yield* user.send({ type: "typed", text: "Skip this one." });
+        yield* until("the voice to be told to stop", () => sentOf(live, "stop").length > 0);
+        yield* speak(live, 13_000, [200, "All done.", 600]);
+        yield* until(
+          "the typed request's result to go in",
+          () => sentOf(live, "result").length > 1,
+        );
+        yield* speak(live, 16_000, ["Skipping it.", 1_000]);
+
+        assert.isTrue(user.events().some((event) => event.type === "audio.drop"));
+        const { words, whole } = heard(user.events());
+        assert.strictEqual(words, `${MERGE} Skipping it.`);
+        assert.isTrue(whole);
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect(
     "reads the next card only once what the user cut off is quiet, and plays the card's read from its first word",
     () => {
       const world = makeWorld();
@@ -926,14 +1008,14 @@ describe("CEO mode voice while Claude's result is read", () => {
           yield* user.send(audio(true), audio(true), audio(true), audio(false));
           yield* Queue.offer(lines, NEXT_LINE);
           // The cut answer goes on past the reply window, with a pause long enough for a card
-          // between answers but not to end a cut.
+          // between answers but not to end a cut, then the silence the endpoint streams after it.
           yield* speak(live, 11_000, [
             "Thread settled, and I also merged the other one.",
             300,
             "All of it is done.",
             500,
             "Nothing else.",
-            300,
+            1_200,
           ]);
           yield* until("the next card to be read", () => sentOf(live, "card").length > 1);
           // The card's first words come well before their audio.
@@ -944,6 +1026,86 @@ describe("CEO mode voice while Claude's result is read", () => {
           assert.strictEqual(text.trim(), "Run the billing migration?");
         }).pipe(Effect.provide(layerVoice(world, 20, lines)));
       });
+    },
+  );
+
+  it.effect(
+    "reads the next card once the voice's stream stops during a cut, and drops the rest of a stalled answer until it falls silent",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const lines = yield* Queue.unbounded<CeoStreamItem>();
+        yield* Effect.gen(function* () {
+          const { user, live } = yield* pickUntilRead(world, "voice-gone", MERGE);
+          yield* speak(live, 10_000, ["It's merged."]);
+          yield* user.send(audio(true), audio(true), audio(true), audio(false));
+          yield* Queue.offer(lines, NEXT_LINE);
+          // The cut answer goes on, then nothing comes at all, not even silence.
+          yield* speak(live, 11_000, ["Thread settled."]);
+          yield* until("the next card to be read", () => sentOf(live, "card").length > 1);
+          // The stream had only stalled: the rest of the cut answer comes, then the card's read.
+          yield* speak(live, 15_000, [
+            "And I merged the other one.",
+            400,
+            "Run the billing migration?",
+            1_000,
+          ]);
+
+          const { words, text } = heard(user.events());
+          assert.strictEqual(words, "Run the billing migration?");
+          assert.strictEqual(text.trim(), "Run the billing migration?");
+        }).pipe(Effect.provide(layerVoice(world, 20, lines)));
+      });
+    },
+  );
+
+  it.effect("asks for the result again when the voice's stream stops after something else", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { live } = yield* pickUntilRead(world, "voice-gone-ask", MERGE);
+      // Not even silence follows its guess, so its audio never shows it quiet.
+      yield* speak(live, 10_000, ["It's merged."]);
+      yield* until("the result to be asked for again", () => sentOf(live, "result").length > 1);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect("stops the voice when the user types over an answer they cut off by talking", () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      const { user, live } = yield* pickUntilRead(world, "voice-typed-cut", MERGE);
+      world.replies.push({ calls: [toolCall("skip", { readback: "Skipping it." })] });
+      yield* speak(live, 10_000, ["It's merged."]);
+      yield* user.send(audio(true), audio(true), audio(true), audio(false));
+      // The cut answer goes on, long past the user's words, and the user types while it does.
+      yield* speak(live, 11_000, ["Thread settled, and I also merged the other one."]);
+      yield* user.send({ type: "typed", text: "Skip this one." });
+      yield* until("the voice to be told to stop", () => sentOf(live, "stop").length > 0);
+      yield* speak(live, 15_000, [200, "All done.", 600]);
+      yield* until("the typed request's result to go in", () => sentOf(live, "result").length > 1);
+      yield* speak(live, 18_000, ["Skipping it.", 1_000]);
+
+      const { words, whole } = heard(user.events());
+      assert.strictEqual(words, "Skipping it.");
+      assert.isTrue(whole);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
+
+  it.effect(
+    "plays the voice's reply to the user who talks over it, once the hold after a result ran out",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const { user, live } = yield* pickUntilRead(world, "voice-hold-cap", MERGE);
+        yield* speak(live, 10_000, [MERGE, 800]);
+        // What the voice adds after the result is held, until the hold runs out with it quiet.
+        yield* speak(live, 12_000, [26_000]);
+        yield* speak(live, 40_000, ["Anything else?"]);
+        yield* user.send(audio(true), audio(true), audio(true), audio(false));
+        yield* speak(live, 41_000, [300, "Sure.", 1_000]);
+
+        const { words } = heard(user.events());
+        assert.strictEqual(words, `${MERGE} Anything else? Sure.`);
+      }).pipe(Effect.provide(layerVoice(world)));
     },
   );
 
@@ -1033,6 +1195,36 @@ describe("CEO mode voice while Claude's result is read", () => {
   );
 
   it.effect(
+    "shows the next card's first word after a spoken pick, though its transcript comes before its audio",
+    () => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const lines = yield* Queue.unbounded<CeoStreamItem>();
+        yield* Effect.gen(function* () {
+          const { user, live } = yield* pickUntilRead(world, "voice-next-word", MERGE);
+          yield* speak(live, 10_000, [MERGE, 800]);
+          // The picked card leaves the line; the endpoint streams silence until the next read.
+          yield* Queue.offer(lines, NEXT_LINE);
+          for (let waited = 0; sentOf(live, "card").length < 2; waited += 100) {
+            if (waited >= 10_000) return yield* Effect.die("the next card was never read");
+            yield* live.push({ type: "session.output_audio.delta", delta: voicePcm(null) });
+            yield* advance(100);
+          }
+
+          // As from the endpoint: the read's first word is transcribed before its audio comes.
+          const readAt = user.events().length;
+          yield* speak(live, 20_000, ["Run the billing migration?", 1_000], { leadMs: 600 });
+
+          const read = user.events().slice(readAt);
+          const { words, text } = heard(read);
+          assert.strictEqual(text, " Run the billing migration?");
+          assert.strictEqual(words, "Run the billing migration?");
+        }).pipe(Effect.provide(layerVoice(world, 20, lines)));
+      });
+    },
+  );
+
+  it.effect(
     "streams silence to the endpoint while the mic is muted, since a session without input audio never starts",
     () => {
       const world = makeWorld();
@@ -1082,6 +1274,80 @@ describe("CEO mode voice while Claude's result is read", () => {
         assert.strictEqual(user.events().filter((event) => event.type === "audio").length, heard);
         assert.deepStrictEqual(sentOf(live, "commentary"), []);
       }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect(
+    "refuses a spoken settle with CEO mode's reason, acting on nothing, while it can't read the card's question",
+    () => {
+      const world = makeWorld();
+      const unread = voiceCard({ reason: "waiting", questionUnread: true });
+      return Effect.gen(function* () {
+        // Claude settles anyway, against what its card text says.
+        world.replies.push({ calls: [toolCall("settle", { readback: "Settling it." })] });
+        yield* client("voice-l");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card to be read", () => cardRead(live));
+        const read = String(sentOf(live, "card")[0]?.content);
+        assert.include(read, `${CEO_QUESTION_UNREAD_REASON} Or say skip to move on.`);
+        assert.notInclude(read, "Option one");
+
+        yield* live.push({ type: "session.input_transcript.delta", delta: "Settle it." });
+        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+        const given = () =>
+          [...sentOf(live, "commentary"), ...sentOf(live, "result")]
+            .map((event) => String(event.content))
+            .join("\n");
+        yield* until("the refusal to reach the voice", () => given() !== "");
+        yield* advance(2_000);
+
+        assert.include(given(), `Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`);
+        assert.notInclude(given(), "Settling it.");
+        assert.include(
+          String(world.prompts[0]?.[0]?.content),
+          "Open question: CEO mode cannot read it yet, so the card takes only skip",
+        );
+        assert.deepStrictEqual(world.acts, []);
+      }).pipe(Effect.provide(layerVoice(world, 20, undefined, unread)));
+    },
+  );
+
+  it.effect(
+    "says what an option does outside the thread when reading the card and when confirming the pick, and tells Claude",
+    () => {
+      const world = makeWorld();
+      const slack = voiceCard({ brief: { status: "ready", brief: voiceBrief(SLACK_OPTIONS) } });
+      const posts = 'Posts "Release 1.4 is out" to #eng in Slack as you.';
+      return Effect.gen(function* () {
+        world.replies.push({
+          calls: [toolCall("option", { number: 2, readback: "Posting the update." })],
+        });
+        yield* client("voice-m");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card to be read", () => cardRead(live));
+        assert.include(
+          String(sentOf(live, "card")[0]?.content),
+          `Option two: Post the update. ${posts}`,
+        );
+
+        yield* live.push({ type: "session.input_transcript.delta", delta: "Post the update." });
+        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+        const given = () =>
+          [...sentOf(live, "commentary"), ...sentOf(live, "result")]
+            .map((event) => String(event.content))
+            .join("\n");
+        yield* until("the result to go in", () => given() !== "");
+
+        assert.include(given(), `Posting the update. ${posts}`);
+        assert.include(
+          String(world.prompts[0]?.[0]?.content),
+          `2. Post the update (sends "Post the release note in #eng.", then settles the thread; outside the thread, in the user's name: ${posts})`,
+        );
+        assert.deepStrictEqual(
+          world.acts.map((act) => act.action),
+          [{ kind: "option", index: 1 }],
+        );
+      }).pipe(Effect.provide(layerVoice(world, 20, undefined, slack)));
     },
   );
 });

@@ -36,6 +36,24 @@ const MERGE_OPTIONS: ReadonlyArray<CeoBriefOption> = [
   },
 ];
 
+/** A card's options where the second posts in Slack as the user. */
+export const SLACK_OPTIONS: ReadonlyArray<CeoBriefOption> = [
+  {
+    label: "Merge it",
+    messageToThread: "Merge the pull request.",
+    after: "keep",
+    snoozeUntil: null,
+    outsideEffect: null,
+  },
+  {
+    label: "Post the update",
+    messageToThread: "Post the release note in #eng.",
+    after: "settle",
+    snoozeUntil: null,
+    outsideEffect: 'Posts "Release 1.4 is out" to #eng in Slack as you.',
+  },
+];
+
 export function voiceBrief(
   options: ReadonlyArray<CeoBriefOption> = MERGE_OPTIONS,
   spokenText = "The login test fix is pushed and its checks passed.",

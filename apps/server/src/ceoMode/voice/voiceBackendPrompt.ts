@@ -13,6 +13,7 @@ export const VOICE_BACKEND_SYSTEM_PROMPT = [
   "- The user's own instruction or answer for the thread: call reply with it, cleaned up but in the user's words.",
   '- Call settle, snooze or skip only when the user asks for it. "Tomorrow" with no time means 8 AM tomorrow, local time.',
   "- A running thread cannot be settled. To have the thread settle after a message, ask for it in the message.",
+  "- When the card says CEO mode cannot read its question yet, the only action it takes is skip: never pick an option, answer, reply, settle or snooze it. Say that CEO mode can't read what the thread asks yet, and offer to skip the card or to open the thread in the app to answer it.",
   "- A question: answer in one or two short spoken sentences from the card, the thread messages or the session history. Say pull request numbers and titles, never URLs or repository paths. Use read_more only when none of them has the answer.",
   "- Never repeat an action from the session history unless the user clearly asks for it again.",
   "- Unclear request: call no tools and ask one short question.",
@@ -41,7 +42,7 @@ export const VOICE_BACKEND_TOOLS = [
   {
     name: "option",
     description:
-      "Pick one of the current card's numbered options. Its message is sent to the thread's agent.",
+      "Pick one of the current card's numbered options. Its message is sent to the thread's agent. When the option does something outside the thread, the voice says so after your readback; leave it out of the readback.",
     input_schema: {
       type: "object",
       properties: {
@@ -136,7 +137,10 @@ const REASONS: Record<CeoCard["reason"], string> = {
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** The card as Claude sees it: everything the user heard, plus the messages each option sends. */
+/**
+ * The card as Claude sees it: everything the user heard, plus the messages each option sends and
+ * what it does outside the thread.
+ */
 function backendCardText(card: CeoCard): string {
   const lines = [`Thread: ${card.title}`, `Why it is here: ${REASONS[card.reason]}`];
   const brief = card.brief.status === "ready" ? card.brief.brief : null;
@@ -163,7 +167,12 @@ function backendCardText(card: CeoCard): string {
         : "It cannot be answered from the card; the user has to open the thread.",
     );
   }
-  if (brief !== null && brief.options.length > 0) {
+  if (card.questionUnread) {
+    lines.push(
+      "Open question: CEO mode cannot read it yet, so the card takes only skip, and its options are off. The user can open the thread in the app to answer it.",
+    );
+  }
+  if (brief !== null && brief.options.length > 0 && !card.questionUnread) {
     const options = brief.options.map((option, index) => {
       const message = option.messageToThread?.trim();
       const sends = message ? `sends "${flat(message)}"` : "sends nothing";
@@ -173,7 +182,9 @@ function backendCardText(card: CeoCard): string {
           : option.after === "snooze"
             ? `, then snoozes the thread${option.snoozeUntil === null ? "" : ` until ${option.snoozeUntil}`}`
             : ", then settles the thread";
-      return `${index + 1}. ${flat(option.label)} (${sends}${after})`;
+      const effect = option.outsideEffect?.trim();
+      const outside = effect ? `; outside the thread, in the user's name: ${flat(effect)}` : "";
+      return `${index + 1}. ${flat(option.label)} (${sends}${after}${outside})`;
     });
     lines.push(`Options:\n${options.join("\n")}`);
     if (brief.recommended !== null) lines.push(`Recommended: option ${brief.recommended + 1}`);

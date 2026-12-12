@@ -1,8 +1,9 @@
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
 import { NOW_MS } from "../testkit.ts";
 import { parseSnoozeTime, planVoiceAction, type VoiceToolCall } from "./voiceActions.ts";
-import { DATABASE_QUESTION, voiceCard } from "./voiceTestCards.ts";
+import { DATABASE_QUESTION, SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
 
 const BAD_TIME = "I couldn't use that snooze time, so nothing changed.";
 
@@ -61,6 +62,26 @@ describe("planVoiceAction", () => {
     assert.isNull(planVoiceAction([call("choice", { number: 1 })], approval, NOW_MS).act);
   });
 
+  it("takes only a skip while CEO mode can't read the card's question, and says why with its words", () => {
+    const unread = voiceCard({ reason: "waiting", questionUnread: true });
+    for (const refused of [
+      call("settle", {}),
+      call("snooze", {}),
+      call("option", { number: 1 }),
+      call("reply", { message: "use staging" }),
+      call("choice", { number: 1 }),
+    ]) {
+      assert.deepStrictEqual(planVoiceAction([refused], unread, NOW_MS), {
+        act: null,
+        readMore: null,
+        problems: [`Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`],
+      });
+    }
+    assert.deepStrictEqual(planVoiceAction([call("skip", {})], unread, NOW_MS).act?.action, {
+      kind: "skip",
+    });
+  });
+
   it("sends and snoozes in one request, as one action, so the second half is not refused", () => {
     const withTime = plan(
       call("reply", { message: "merge it", snooze_until: "2026-12-14T09:00:00-05:00" }),
@@ -80,6 +101,25 @@ describe("planVoiceAction", () => {
       readback: "Merging it, then snoozing until 8 AM.",
     });
     assert.deepStrictEqual(twoCalls.problems, []);
+  });
+
+  it("confirms a pick that acts in the user's name by saying what it does, after any snooze", () => {
+    const slack = voiceCard({ brief: { status: "ready", brief: voiceBrief(SLACK_OPTIONS) } });
+    const posts = 'Posts "Release 1.4 is out" to #eng in Slack as you.';
+    const pick = (...calls: ReadonlyArray<VoiceToolCall>) =>
+      planVoiceAction(calls, slack, NOW_MS).act?.readback;
+    assert.strictEqual(
+      pick(call("option", { number: 2, readback: "Posting the update" })),
+      `Posting the update. ${posts}`,
+    );
+    assert.strictEqual(
+      pick(
+        call("option", { number: 2, readback: "Posting the update." }),
+        call("snooze", { readback: "Snoozing until 8 AM." }),
+      ),
+      `Posting the update, then snoozing until 8 AM. ${posts}`,
+    );
+    assert.strictEqual(pick(call("option", { number: 1, readback: "Merging it." })), "Merging it.");
   });
 
   it("refuses a snooze time with no zone or in the past, and then sends nothing either", () => {

@@ -1,7 +1,14 @@
-import type { CeoCard, CeoCardAction, CeoSnoozeAfter } from "@t3tools/contracts";
+import {
+  type CeoCard,
+  type CeoCardAction,
+  type CeoSnoozeAfter,
+  CEO_QUESTION_UNREAD_REASON,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import { sentence } from "./voicePrompts.ts";
 
 /** A tool call from Claude's reply, its input still unchecked. */
 export interface VoiceToolCall {
@@ -63,6 +70,8 @@ const spokenNumber = (n: number) => NUMBER_WORDS[n - 1] ?? String(n);
 
 const UNREADABLE = "Something went wrong reading that request; nothing changed.";
 const BAD_TIME = "I couldn't use that snooze time, so nothing changed.";
+/** What the voice says for any action but skip on a card whose question CEO mode can't read. */
+const QUESTION_UNREAD = `Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`;
 
 /** Has a clock time and says which zone it is in, so it names one instant. */
 const ZONED_TIME = /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
@@ -198,6 +207,13 @@ function withSnooze(action: CeoCardAction, snoozeAfter: CeoSnoozeAfter): CeoCard
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
+/** A picked option that acts in the user's name says so on confirming, inside the undo window. */
+function withOutsideEffect(act: VoiceAct, card: CeoCard): VoiceAct {
+  if (act.action.kind !== "option" || card.brief.status !== "ready") return act;
+  const effect = sentence(card.brief.brief.options[act.action.index]?.outsideEffect ?? "");
+  return effect === "" ? act : { ...act, readback: `${sentence(act.readback)} ${effect}` };
+}
+
 /**
  * What Claude's tool calls do on the current card. The first action tool is the action; a snooze
  * right after an option or reply rides along with it, and any other action is reported as not
@@ -215,6 +231,10 @@ export function planVoiceAction(
   }
   const [first, ...rest] = calls.filter((call) => ACTION_TOOLS.has(call.name));
   if (first === undefined) return { act: null, readMore: null, problems: [] };
+  // CEO mode refuses these too; refused here, nothing reaches `ceo.act` at all.
+  if (card.questionUnread && first.name !== "skip") {
+    return { act: null, readMore: null, problems: [QUESTION_UNREAD] };
+  }
   const built = buildAct(first, card, nowMs);
   if ("problem" in built) return { act: null, readMore: null, problems: [built.problem] };
   let act = built.act;
@@ -236,5 +256,5 @@ export function planVoiceAction(
     }
     problems.push(`I only did the first thing; ${call.name} was not done.`);
   }
-  return { act, readMore: null, problems };
+  return { act: withOutsideEffect(act, card), readMore: null, problems };
 }
