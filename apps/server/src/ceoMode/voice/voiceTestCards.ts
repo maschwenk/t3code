@@ -18,14 +18,22 @@ const MERGE_OPTIONS: ReadonlyArray<CeoBriefOption> = [
     messageToThread: "Merge the pull request.",
     after: "keep",
     snoozeUntil: null,
+    outsideEffect: null,
   },
   {
     label: "Merge, check tomorrow",
     messageToThread: "Merge it and report the nightly run.",
     after: "snooze",
     snoozeUntil: "2026-12-11T15:00:00.000Z",
+    outsideEffect: null,
   },
-  { label: "Done here", messageToThread: null, after: "settle", snoozeUntil: null },
+  {
+    label: "Done here",
+    messageToThread: null,
+    after: "settle",
+    snoozeUntil: null,
+    outsideEffect: null,
+  },
 ];
 
 export function voiceBrief(
@@ -76,6 +84,7 @@ export function voiceCard(overrides: Partial<CeoCard> = {}): CeoCard {
     briefKey: "run:voice|-|-|active",
     skipped: false,
     question: null,
+    questionUnread: false,
     brief: { status: "ready", brief: voiceBrief() },
     ...overrides,
   };
