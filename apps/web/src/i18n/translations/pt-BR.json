@@ -9238,6 +9238,7 @@
   "9748d5db7dbcc99c": "Reply",
   "5a05ba662c84ec16": "Current card",
   "c9f6fab93f8e9c38": "Answers",
+  "4d4bd3bc09094be8": ["Message for ", ["label"]],
   "81a8067b4922e7f8": "Card actions",
   "3c5bd60cebed6cdb": ["Reply to ", ["title"]],
   "290a918d8580600d": "Type the answer to its question",
@@ -9287,6 +9288,13 @@
   "42bb0b6edbdaca04": "Approve or decline it in the thread.",
   "fe1b835373279a05": "Answer it in the thread.",
   "74e6e02f784faf53": "It can be settled once its question has an answer.",
+  "ed67535e47a195ec": [
+    "Outside this thread: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "8a29faafd61683ed": "Send",
   "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
   "5e3f9ee19609aeaf": [
@@ -9321,10 +9329,21 @@
     }
   ],
   "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
+  "9b20b0b34432a10a": "Loose ends",
+  "682862bcd066aaa5": "No owner",
+  "fb87e88574564615": [
+    "Covered by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9f92be237b05e194": "Costs money",
   "a0d21e8610f40e42": "Undo",
   "52bdb093e5c65ba2": "CEO mode breadcrumb",
   "d3edc56f71df546b": "The card action did not reach the machine.",
-  "77932f5f15a7532e": [["toGo"], " to go · ", ["working"], " working"],
+  "c973afd5fbb78529": [["toGo"], " to go"],
+  "aa164dcadddaa3f7": [["working"], " working"],
   "64d54798c74b2b04": ["Lost touch with CEO mode, so this is the last line it sent: ", ["error"]],
   "559d9ab427e7e56d": "Card",
   "65b85cbbcd9394f9": "The undo did not reach the machine.",

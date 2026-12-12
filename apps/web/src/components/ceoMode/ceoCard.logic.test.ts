@@ -3,6 +3,7 @@ import {
   type CeoBriefState,
   type CeoCard,
   type CeoLine,
+  type CeoLooseEnd,
   type CeoPendingQuestion,
   ProjectId,
   RunId,
@@ -16,6 +17,7 @@ import {
   ceoCardAllows,
   ceoCardKey,
   ceoCardPicks,
+  ceoLooseEndsFirst,
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
@@ -56,7 +58,7 @@ const sends: CeoBriefOption = {
   messageToThread: "Go ahead.",
   after: "keep",
   snoozeUntil: null,
-  outsideEffect: null,
+  outsideEffect: 'Posts in #ops as you: "Running the orders migration now."',
 };
 const waitsForMonday: CeoBriefOption = {
   label: "Wait for Monday",
@@ -156,16 +158,46 @@ describe("ceoCardAllows", () => {
 describe("ceoCardPicks", () => {
   it("answers a waiting question with its own choices, ahead of the brief's options", () => {
     expect(ceoCardPicks(card(writtenBrief, question))).toEqual([
-      { action: { kind: "choice", index: 0 }, label: "Yes", recommended: false },
-      { action: { kind: "choice", index: 1 }, label: "No", recommended: false },
-      { action: { kind: "choice", index: 2 }, label: "Only the first shard", recommended: false },
+      {
+        action: { kind: "choice", index: 0 },
+        label: "Yes",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
+      {
+        action: { kind: "choice", index: 1 },
+        label: "No",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
+      {
+        action: { kind: "choice", index: 2 },
+        label: "Only the first shard",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
     ]);
   });
 
-  it("offers the written brief's options, marking its pick, and nothing while the brief is written", () => {
+  it("offers the written brief's options with what each sends and does outside the thread, marking its pick, and nothing while the brief is written", () => {
     expect(ceoCardPicks(card(writtenBrief, null))).toEqual([
-      { action: { kind: "option", index: 0 }, label: "Run it in production", recommended: false },
-      { action: { kind: "option", index: 1 }, label: "Wait for Monday", recommended: true },
+      {
+        action: { kind: "option", index: 0 },
+        label: "Run it in production",
+        recommended: false,
+        message: "Go ahead.",
+        outsideEffect: 'Posts in #ops as you: "Running the orders migration now."',
+      },
+      {
+        action: { kind: "option", index: 1 },
+        label: "Wait for Monday",
+        recommended: true,
+        message: null,
+        outsideEffect: null,
+      },
     ]);
     expect(
       ceoCardPicks(card({ status: "writing", startedAt: "2026-12-11T15:00:00.000Z" }, null)),
@@ -182,14 +214,55 @@ describe("ceoCardPicks", () => {
     const allFour = briefWith([sends, callsItDone, waitsForMonday, looksLater], 0);
     // Answered only in the thread: nothing can be sent or settled from the card.
     expect(ceoCardPicks(card(allFour, { ...question, answeredBy: "thread" }))).toEqual([
-      { action: { kind: "option", index: 2 }, label: "Wait for Monday", recommended: false },
-      { action: { kind: "option", index: 3 }, label: "Look at it later", recommended: false },
+      {
+        action: { kind: "option", index: 2 },
+        label: "Wait for Monday",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
+      {
+        action: { kind: "option", index: 3 },
+        label: "Look at it later",
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
     ]);
     // Choices only, and none to show: a message cannot answer it either.
     const choicesOnly = { ...question, acceptsTypedAnswer: false, choices: [] };
     expect(ceoCardPicks(card(allFour, choicesOnly)).map((pick) => pick.label)).toEqual([
       "Wait for Monday",
       "Look at it later",
+    ]);
+  });
+});
+
+describe("ceoLooseEndsFirst", () => {
+  it("puts the loose ends nobody owns first, and among them what costs money, else keeps the writer's order", () => {
+    const end = (
+      what: string,
+      kind: CeoLooseEnd["kind"],
+      coveredBy: string | null,
+    ): CeoLooseEnd => ({
+      kind,
+      what,
+      evidence: "Checked the thread.",
+      coveredBy,
+    });
+    const looseEnds = [
+      end("Draft pull request waits on review", "pr", "The nightly review"),
+      end("Test box left running", "resource", "The cleanup schedule"),
+      end("Release notes not written", "followup", null),
+      end("Preview database still up", "resource", null),
+      end("Old branch not deleted", "branch", null),
+    ];
+    expect(ceoLooseEndsFirst(looseEnds).map((looseEnd) => looseEnd.what)).toEqual([
+      "Preview database still up",
+      "Release notes not written",
+      "Old branch not deleted",
+      "Test box left running",
+      "Draft pull request waits on review",
     ]);
   });
 });
