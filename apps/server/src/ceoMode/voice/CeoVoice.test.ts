@@ -320,7 +320,16 @@ const speak = (live: FakeLive, at: number, script: Script, options: SpeakOptions
       for (const word of part.split(" ")) {
         const parts = word.split("|");
         const whole = parts.join("");
-        const chunks = whole === "~" ? 1 : whole.length <= 3 ? 2 : whole.length <= 6 ? 3 : 4;
+        // Punctuation the transcript sends on its own has no sound.
+        const chunks = /^[.,!?;:]+$/.test(whole)
+          ? 0
+          : whole === "~"
+            ? 1
+            : whole.length <= 3
+              ? 2
+              : whole.length <= 6
+                ? 3
+                : 4;
         const id = spokenWords.push({ word: whole, chunks }) - 1;
         const first = frames.length;
         for (let chunk = 0; chunk < chunks; chunk += 1) frames.push(id);
@@ -693,6 +702,12 @@ describe("CEO mode voice while Claude's result is read", () => {
       result: MERGE,
       script: [MERGE, 800, { stall: 1_000 }, "Merged!", 1_000],
       hears: MERGE,
+    },
+    {
+      when: "whose closing punctuation the transcript sends late and on its own",
+      result: MERGE,
+      script: ["Sending option one: merge the fix", 400, ".", 1_000],
+      hears: "Sending option one: merge the fix",
     },
     {
       when: "whose ids the voice says without their hyphens",

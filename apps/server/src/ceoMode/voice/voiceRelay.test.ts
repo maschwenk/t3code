@@ -62,7 +62,16 @@ const relayed = (result: string, script: ReadonlyArray<Part>, delivery: Delivery
     for (const word of part.split(" ")) {
       const parts = word.split("|");
       const whole = parts.join("");
-      const chunks = whole === "~" ? 1 : whole.length <= 3 ? 2 : whole.length <= 6 ? 3 : 4;
+      // Punctuation the transcript sends on its own has no sound.
+      const chunks = /^[.,!?;:]+$/.test(whole)
+        ? 0
+        : whole === "~"
+          ? 1
+          : whole.length <= 3
+            ? 2
+            : whole.length <= 6
+              ? 3
+              : 4;
       const id = names.push({ word: whole, frames: chunks }) - 1;
       const first = frames.length;
       for (let chunk = 0; chunk < chunks; chunk += 1) frames.push(id);
@@ -244,6 +253,11 @@ describe("result relay", () => {
         assert.strictEqual(ranOn.words, "", JSON.stringify({ ...delivery, leadMs }));
       }
     }
+  });
+
+  it("plays a result whose closing punctuation the transcript sends late and on its own, which has no sound", () => {
+    const { words, whys } = relayed(MERGE, ["Sending option one: merge the fix", 400, ".", 1_000]);
+    assert.strictEqual(words, "Sending option one: merge the fix", whys);
   });
 
   it("plays nothing when the voice runs on after a stall with no pause in its audio, and the result after a real one", () => {

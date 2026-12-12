@@ -32,6 +32,8 @@ const MAX_STRETCHES = 100;
 const MAX_BUFFER_MS = 30_000;
 /** A sign or "#" the transcript sends apart from the number it belongs to ("- 5", "# 192"). */
 const NUMBER_MARK = /^[-−#]$/;
+/** Punctuation the transcript sends on its own, such as a late ".": it has no sound. */
+const SOUNDLESS = /^[.,!?;:…"'“”‘’()—–]+$/;
 
 const UNITS: Readonly<Record<string, number>> = {
   zero: 0,
@@ -278,6 +280,23 @@ export function makeResultRelay(): ResultRelay {
     return before === undefined || current.start - before.end >= TIMELINE_PAUSE_MS;
   };
 
+  /** The nearest word with a sound before `index`: null when none ever came, undefined when gone. */
+  const voicedBefore = (index: number): Word | null | undefined => {
+    for (let at = index - 1; at >= 0; at -= 1) {
+      const said = word(at);
+      if (said === undefined || !SOUNDLESS.test(said.raw)) return said;
+    }
+    return null;
+  };
+
+  /** The first word with a sound after `index`, once one came. */
+  const voicedAfter = (index: number): number | undefined => {
+    for (let at = index + 1; at < end(); at += 1) {
+      if (!SOUNDLESS.test(word(at)?.raw ?? "")) return at;
+    }
+    return undefined;
+  };
+
   /** What words `from` to `to` say together, as results are compared: "twenty three" is 23. */
   const tokensOf = (from: number, to: number) =>
     matchWords(
@@ -299,7 +318,9 @@ export function makeResultRelay(): ResultRelay {
       const candidates: Array<number> = [];
       for (let index = after + 1; index < end(); index += 1) {
         const candidate = word(index);
-        if (candidate === undefined || !startsUtterance(index)) continue;
+        if (candidate === undefined || SOUNDLESS.test(candidate.raw) || !startsUtterance(index)) {
+          continue;
+        }
         const lead = stretch.startPos - candidate.firstPos;
         if (lead <= WORD_AHEAD_MS && lead >= -WORD_BEHIND_MS) candidates.push(index);
       }
@@ -380,7 +401,7 @@ export function makeResultRelay(): ResultRelay {
     if (opening.stretch.startPos < current.fromPos) return "it started before the result went in";
     // The word before, even its last piece, began at most WORD_AHEAD_MS after it came, so before
     // this audio did.
-    const before = from === 0 ? null : word(from - 1);
+    const before = voicedBefore(from);
     if (
       before === undefined ||
       (before !== null && before.atPos + WORD_AHEAD_MS >= opening.stretch.startPos)
@@ -413,7 +434,8 @@ export function makeResultRelay(): ResultRelay {
     if (next !== undefined && next.startPos <= last.atPos + WORD_AHEAD_MS) {
       return "its last word may be in the audio after it";
     }
-    const after = word(to + 1);
+    const afterIndex = voicedAfter(to);
+    const after = afterIndex === undefined ? undefined : word(afterIndex);
     if (after !== undefined && after.firstPos <= closed.loudEnd + WORD_BEHIND_MS) {
       return "the word after it may be in its audio";
     }
@@ -442,9 +464,9 @@ export function makeResultRelay(): ResultRelay {
       const to = from + length - 1;
       const key = `${from}:${to}`;
       if (current.rejected.has(key)) continue;
-      const after = word(to + 1);
+      const next = voicedAfter(to);
       const found =
-        after !== undefined && !startsUtterance(to + 1)
+        next !== undefined && !startsUtterance(next)
           ? "the voice ran on into more words"
           : audioFor(from, to, current);
       if (found === null) {
@@ -525,7 +547,9 @@ export function makeResultRelay(): ResultRelay {
           .join(", "),
         starts: words
           .flatMap((said, index) =>
-            said.firstPos >= from - 2_000 && startsUtterance(base + index)
+            said.firstPos >= from - 2_000 &&
+            !SOUNDLESS.test(said.raw) &&
+            startsUtterance(base + index)
               ? [`${said.raw} ${at(said.firstPos)}`]
               : [],
           )
