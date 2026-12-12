@@ -1437,47 +1437,53 @@ describe("CeoMode", () => {
   it.effect(
     "sends the line again only when it changed, while the fleet still goes out every 30 seconds",
     () =>
-      withCeoMode(
-        [finished("a", 1), finished("b", 2)],
-        Effect.gen(function* () {
-          const ceo = yield* CeoMode.CeoMode;
-          const world = yield* World;
-          const received = yield* Queue.unbounded<CeoStreamItem>();
-          yield* ceo.subscribe.pipe(
-            Stream.runForEach((item) => Queue.offer(received, item)),
-            Effect.forkScoped,
-          );
-          // The line changes as each brief is written; wait until this client has the last change.
-          let settled = false;
-          while (!settled) {
-            const item = yield* Queue.take(received);
-            settled = item.kind === "line" && briefsReady(2)(item.line);
-          }
-          yield* Queue.clear(received);
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        yield* withCeoMode(
+          [finished("a", 1), finished("b", 2)],
+          Effect.gen(function* () {
+            const ceo = yield* CeoMode.CeoMode;
+            const world = yield* World;
+            const received = yield* Queue.unbounded<CeoStreamItem>();
+            yield* ceo.subscribe.pipe(
+              Stream.runForEach((item) => Queue.offer(received, item)),
+              Effect.forkScoped,
+            );
+            // The client is open while the briefs are written, so the line it holds changes.
+            assert.strictEqual((yield* Queue.take(received)).kind, "line");
+            yield* Deferred.succeed(gate, undefined);
+            let written = false;
+            while (!written) {
+              const item = yield* Queue.take(received);
+              written = item.kind === "line" && briefsReady(2)(item.line);
+            }
+            yield* Queue.clear(received);
 
-          // Three ticks with nothing changed: a fleet on each, and no line.
-          yield* TestClock.adjust("90 seconds");
-          const kinds: Array<CeoStreamItem["kind"]> = [];
-          while (kinds.filter((kind) => kind === "fleet").length < 3) {
-            kinds.push((yield* Queue.take(received)).kind);
-          }
-          assert.deepStrictEqual([...new Set(kinds)], ["fleet"]);
+            // Three ticks with nothing changed: a fleet on each, and no line.
+            yield* TestClock.adjust("90 seconds");
+            const kinds: Array<CeoStreamItem["kind"]> = [];
+            while (kinds.filter((kind) => kind === "fleet").length < 3) {
+              kinds.push((yield* Queue.take(received)).kind);
+            }
+            assert.deepStrictEqual([...new Set(kinds)], ["fleet"]);
 
-          // A real change still goes out.
-          yield* world.update(
-            threadShell("b", {
-              latestRunId: RunId.make("run:b2"),
-              latestRunCompletedAt: minutesAgo(1),
-            }),
-          );
-          yield* deliverChanges;
-          let moved = false;
-          while (!moved) {
-            const item = yield* Queue.take(received);
-            moved = item.kind === "line" && item.line.cards[0]?.threadId === "b";
-          }
-        }),
-      ),
+            // A real change still goes out.
+            yield* world.update(
+              threadShell("b", {
+                latestRunId: RunId.make("run:b2"),
+                latestRunCompletedAt: minutesAgo(1),
+              }),
+            );
+            yield* deliverChanges;
+            let moved = false;
+            while (!moved) {
+              const item = yield* Queue.take(received);
+              moved = item.kind === "line" && item.line.cards[0]?.threadId === "b";
+            }
+          }),
+          { gate },
+        );
+      }),
   );
 
   it.effect(
@@ -1503,15 +1509,15 @@ describe("CeoMode", () => {
   );
 
   it.effect(
-    "moves such a card back as soon as it reads the stored brief, without waiting for other briefs",
+    "moves such a card back as soon as it reads the stored brief, even for a client already open",
     () =>
       Effect.gen(function* () {
         const never = yield* Deferred.make<void>();
+        const fullRead = yield* Deferred.make<void>();
         yield* withCeoMode(
           [finished("a", 1), kept, looked],
           Effect.gen(function* () {
             const store = yield* CeoStore.CeoStore;
-            const settings = yield* ServerSettings.ServerSettingsService;
             const stored: CeoBriefContent = {
               verdict: "settle",
               confidence: "high",
@@ -1535,10 +1541,20 @@ describe("CeoMode", () => {
               writtenAt: DateTime.formatIso(minutesAgo(30)),
               writer: { kind: "test", modelSelection: null, durationMs: 1_000 },
             });
-            // A server starting up: the other cards' briefs are still being written.
-            yield* settings.updateSettings({ ceoModeEnabled: true });
+            // A server starting up with a client already open; the other briefs take a while.
             const ceo = yield* CeoMode.CeoMode;
-            const line = yield* lineWhere(ceo, (next) => next.cards.length === 3);
+            const received = yield* Queue.unbounded<CeoStreamItem>();
+            yield* ceo.subscribe.pipe(
+              Stream.runForEach((item) => Queue.offer(received, item)),
+              Effect.forkScoped,
+            );
+            yield* deliverChanges;
+            yield* Deferred.succeed(fullRead, undefined);
+            let line: CeoLine | null = null;
+            while (line === null) {
+              const item = yield* Queue.take(received);
+              if (item.kind === "line" && item.line.cards.length === 3) line = item.line;
+            }
             assert.deepStrictEqual(
               line.cards.map((card) => [card.threadId, card.brief.status]),
               [
@@ -1548,7 +1564,7 @@ describe("CeoMode", () => {
               ],
             );
           }),
-          { enabled: false, readAheadDepth: 3, gate: never },
+          { readAheadDepth: 3, gate: never, fullRead },
         );
       }),
   );
