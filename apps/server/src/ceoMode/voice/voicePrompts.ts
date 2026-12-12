@@ -1,4 +1,4 @@
-import type { CeoCard } from "@t3tools/contracts";
+import { type CeoCard, CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
 
 /**
  * The voice model's instructions, fixed for the whole session. Card text never goes here: an
@@ -44,12 +44,15 @@ function sentence(text: string): string {
 }
 
 /** Cuts at the last sentence end, or failing that a word, inside the limit. */
-function clip(text: string): string {
-  if (text.length <= MAX_SPOKEN_LENGTH) return text;
-  const cut = text.slice(0, MAX_SPOKEN_LENGTH);
+function clip(text: string, limit = MAX_SPOKEN_LENGTH): string {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
   const end = cut.lastIndexOf(". ");
-  return end >= MAX_SPOKEN_LENGTH / 2 ? cut.slice(0, end + 1) : cut.slice(0, cut.lastIndexOf(" "));
+  return end >= limit / 2 ? cut.slice(0, end + 1) : cut.slice(0, cut.lastIndexOf(" "));
 }
+
+/** Until CEO mode reads a card's question, the card takes only skip and open. */
+const QUESTION_UNREAD_SPOKEN = `${CEO_QUESTION_UNREAD_REASON} Or say skip to move on.`;
 
 const REASON_SENTENCES: Record<CeoCard["reason"], string> = {
   waiting: "It is waiting on you.",
@@ -60,7 +63,8 @@ const REASON_SENTENCES: Record<CeoCard["reason"], string> = {
 
 /**
  * What the voice reads for a card, written for the ear: the brief's spoken text, then each option
- * as "Option one: ...". Without a written brief, the title, why it is here and its question.
+ * as "Option one: ...". Without a written brief, the title, why it is here and its question. A card
+ * whose question CEO mode can't read offers no options, only why and the way on.
  */
 export function spokenCard(card: CeoCard): string {
   const parts: Array<string> = [sentence(card.title)];
@@ -71,9 +75,11 @@ export function spokenCard(card: CeoCard): string {
   if (card.brief.status === "ready") {
     const brief = card.brief.brief;
     parts.push(sentence(brief.spokenText));
-    brief.options.forEach((option, index) => {
-      parts.push(`Option ${numberWord(index)}: ${sentence(option.label)}`);
-    });
+    if (!card.questionUnread) {
+      brief.options.forEach((option, index) => {
+        parts.push(`Option ${numberWord(index)}: ${sentence(option.label)}`);
+      });
+    }
     if (brief.options.length === 0) parts.push(...choices);
   } else {
     parts.push(REASON_SENTENCES[card.reason]);
@@ -84,14 +90,18 @@ export function spokenCard(card: CeoCard): string {
         : "Its brief is still being written.",
     );
   }
-  return clip(parts.filter((part) => part !== "").join(" "));
+  const text = parts.filter((part) => part !== "").join(" ");
+  if (!card.questionUnread) return clip(text);
+  // Room is kept for it, so a long brief can't cut off why the card offers nothing.
+  const room = MAX_SPOKEN_LENGTH - QUESTION_UNREAD_SPOKEN.length - 1;
+  return `${clip(text, room)} ${QUESTION_UNREAD_SPOKEN}`;
 }
 
 /**
  * What the voice does when the line changes. It stays on the card it read until that card is acted
  * on, skipped or gone, so a card that lands ahead of it never takes over what the user is talking
- * about; then it moves to the first card. The same card is read again when its thread moved on or
- * its brief arrived.
+ * about; then it moves to the first card. The same card is read again when its thread moved on, its
+ * brief arrived, or CEO mode could read its question at last.
  */
 export function followLine(
   presented: CeoCard | null,
@@ -109,7 +119,8 @@ export function followLine(
     return { kind: "new", card: front };
   }
   const briefArrived = same.brief.status === "ready" && presented.brief.status !== "ready";
-  return same.briefKey !== presented.briefKey || briefArrived
+  const questionRead = presented.questionUnread && !same.questionUnread;
+  return same.briefKey !== presented.briefKey || briefArrived || questionRead
     ? { kind: "update", card: same }
     : { kind: "same", card: same };
 }

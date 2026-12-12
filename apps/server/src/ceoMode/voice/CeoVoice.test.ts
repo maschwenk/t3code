@@ -1,9 +1,11 @@
-import type {
-  CeoActInput,
-  CeoActResult,
-  CeoStreamItem,
-  CeoVoiceClientEvent,
-  CeoVoiceServerEvent,
+import {
+  type CeoActInput,
+  type CeoActResult,
+  type CeoCard,
+  type CeoStreamItem,
+  type CeoVoiceClientEvent,
+  type CeoVoiceServerEvent,
+  CEO_QUESTION_UNREAD_REASON,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -74,12 +76,12 @@ const toolCall = (name: string, input: unknown): VoiceToolCall => ({
   input,
 });
 
-const layerVoice = (world: World, dailyCapUsd = 20) => {
+const layerVoice = (world: World, dailyCapUsd = 20, card: CeoCard = voiceCard()) => {
   const line: CeoStreamItem = {
     kind: "line",
     line: {
       asOf: "2026-12-10T15:00:00.000Z",
-      cards: [voiceCard()],
+      cards: [card],
       toGo: 1,
       working: 0,
       pending: [],
@@ -508,6 +510,41 @@ describe("CEO mode voice session", () => {
         assert.strictEqual(user.events().filter((event) => event.type === "audio").length, heard);
         assert.deepStrictEqual(sentOf(live, "commentary"), []);
       }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect(
+    "refuses a spoken settle with CEO mode's reason, acting on nothing, while it can't read the card's question",
+    () => {
+      const world = makeWorld();
+      const unread = voiceCard({ reason: "waiting", questionUnread: true });
+      return Effect.gen(function* () {
+        // Claude settles anyway, against what its card text says.
+        world.replies.push({ calls: [toolCall("settle", { readback: "Settling it." })] });
+        yield* client("voice-l");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card to be read", () => cardRead(live));
+        const read = String(sentOf(live, "card")[0]?.content);
+        assert.include(read, `${CEO_QUESTION_UNREAD_REASON} Or say skip to move on.`);
+        assert.notInclude(read, "Option one");
+
+        yield* live.push({ type: "session.input_transcript.delta", delta: "Settle it." });
+        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_1" } });
+        const given = () =>
+          [...sentOf(live, "commentary"), ...sentOf(live, "result")]
+            .map((event) => String(event.content))
+            .join("\n");
+        yield* until("the refusal to reach the voice", () => given() !== "");
+        yield* advance(2_000);
+
+        assert.include(given(), `Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`);
+        assert.notInclude(given(), "Settling it.");
+        assert.include(
+          String(world.prompts[0]?.[0]?.content),
+          "Open question: CEO mode cannot read it yet, so the card takes only skip",
+        );
+        assert.deepStrictEqual(world.acts, []);
+      }).pipe(Effect.provide(layerVoice(world, 20, unread)));
     },
   );
 });

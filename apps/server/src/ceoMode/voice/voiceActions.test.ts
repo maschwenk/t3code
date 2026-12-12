@@ -1,3 +1,4 @@
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
 import { NOW_MS } from "../testkit.ts";
@@ -59,6 +60,26 @@ describe("planVoiceAction", () => {
       question: { ...DATABASE_QUESTION, kind: "approval", questionId: null, answeredBy: "thread" },
     });
     assert.isNull(planVoiceAction([call("choice", { number: 1 })], approval, NOW_MS).act);
+  });
+
+  it("takes only a skip while CEO mode can't read the card's question, and says why with its words", () => {
+    const unread = voiceCard({ reason: "waiting", questionUnread: true });
+    for (const refused of [
+      call("settle", {}),
+      call("snooze", {}),
+      call("option", { number: 1 }),
+      call("reply", { message: "use staging" }),
+      call("choice", { number: 1 }),
+    ]) {
+      assert.deepStrictEqual(planVoiceAction([refused], unread, NOW_MS), {
+        act: null,
+        readMore: null,
+        problems: [`Nothing changed: ${CEO_QUESTION_UNREAD_REASON}`],
+      });
+    }
+    assert.deepStrictEqual(planVoiceAction([call("skip", {})], unread, NOW_MS).act?.action, {
+      kind: "skip",
+    });
   });
 
   it("sends and snoozes in one request, as one action, so the second half is not refused", () => {
