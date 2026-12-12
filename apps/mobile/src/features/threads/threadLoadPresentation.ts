@@ -77,6 +77,18 @@ export function threadLoadParts(
   return parts;
 }
 
+/**
+ * What the row shows: Left running and the floors the thread crossed. The other numbers are in
+ * the breakdown, since a phone row has no room for them beside the machine and branch.
+ */
+export function threadLoadBadgeParts(
+  entry: ThreadLoadEntry,
+  resolve: MessageResolver = m,
+): ReadonlyArray<ThreadLoadPart> {
+  const parts = threadLoadParts(entry, resolve);
+  return entry.reasons.length > 0 ? parts.filter((part) => part.emphasized) : parts;
+}
+
 export function threadLoadSummary(entry: ThreadLoadEntry, resolve: MessageResolver = m): string {
   return threadLoadParts(entry, resolve)
     .map((part) => part.text)

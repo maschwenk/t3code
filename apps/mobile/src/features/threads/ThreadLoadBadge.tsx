@@ -21,7 +21,7 @@ import {
   threadLoadAccessibilityLabel,
   threadLoadBreakdown,
   threadLoadBreakdownMessage,
-  threadLoadParts,
+  threadLoadBadgeParts,
 } from "./threadLoadPresentation";
 
 /** Set while the server flags the thread, with its subagents, as over a CPU, memory or spend floor. */
@@ -48,7 +48,7 @@ export function showThreadLoadBreakdown(environmentId: EnvironmentId, entry: Thr
   Dialog.alert(breakdown.title, threadLoadBreakdownMessage(breakdown, m));
 }
 
-/** CPU cores, memory and API-rate spend, with the floors the thread crossed in warning color. */
+/** Left running and the CPU, memory or API-rate spend floors the thread crossed, in warning color. */
 export function ThreadLoadBadge(props: {
   readonly entry: ThreadLoadEntry;
   readonly textClassName: string;
@@ -57,7 +57,7 @@ export function ThreadLoadBadge(props: {
   readonly onPress?: (() => void) | undefined;
 }) {
   const messages = useMessages();
-  const parts = threadLoadParts(props.entry, messages);
+  const parts = threadLoadBadgeParts(props.entry, messages);
   const text = (
     <Text className={cn("shrink text-xs", props.textClassName)} numberOfLines={1}>
       {parts.map((part, index) => (
