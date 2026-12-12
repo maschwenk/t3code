@@ -15,6 +15,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   type SidebarProjectGroupingMode,
+  type ThreadIconsMode,
 } from "@t3tools/contracts";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -576,6 +577,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.autoRenameRecentThreads !== DEFAULT_UNIFIED_SETTINGS.autoRenameRecentThreads
       ? [gt`Auto-rename recent threads`]
       : []),
+    ...(settings.threadIcons !== DEFAULT_UNIFIED_SETTINGS.threadIcons ? [gt`Thread icons`] : []),
     ...(settings.notificationTriage !== DEFAULT_UNIFIED_SETTINGS.notificationTriage
       ? [gt`Only alert on news`]
       : []),
@@ -761,6 +763,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       autoRenameRecentThreads: DEFAULT_UNIFIED_SETTINGS.autoRenameRecentThreads,
+      threadIcons: DEFAULT_UNIFIED_SETTINGS.threadIcons,
       notificationTriage: DEFAULT_UNIFIED_SETTINGS.notificationTriage,
       notificationSummaries: DEFAULT_UNIFIED_SETTINGS.notificationSummaries,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
@@ -1976,6 +1979,7 @@ export function ThreadsSettingsPanel() {
   const environmentId = environment?.environmentId ?? null;
   const hasServerTargets = connectedEnvironments.length > 0;
   const mixedResponseStreamingMode = useScopedSettingsMixed(["responseStreamingMode"]);
+  const mixedThreadIcons = useScopedSettingsMixed(["threadIcons"]);
   const providersByEnvironment = useEnvironmentProviders();
   const serverProviders =
     (environment?.serverConfig
@@ -2370,6 +2374,47 @@ export function ThreadsSettingsPanel() {
               }
               aria-label={gt`Auto-rename recent threads`}
             />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          {...setting("thread-icons")}
+          description={gt`Show an icon before each thread's title. The text generation model picks one for each open thread, different from the icons your other open threads use.`}
+          settingKeys={["threadIcons"]}
+          control={
+            <Select
+              value={mixedThreadIcons ? null : settings.threadIcons}
+              onValueChange={(value) => {
+                if (value === "icons" || value === "emoji" || value === "off") {
+                  updateSettings({ threadIcons: value });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Thread icons`}>
+                <SelectValue>
+                  {(value: ThreadIconsMode | null) =>
+                    value === null
+                      ? gt`Mixed`
+                      : value === "icons"
+                        ? gt`Icons`
+                        : value === "emoji"
+                          ? gt`Emoji`
+                          : gt({ context: "thread icons setting: no icons" })`Off`
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem hideIndicator value="icons">
+                  {gt`Icons`}
+                </SelectItem>
+                <SelectItem hideIndicator value="emoji">
+                  {gt`Emoji`}
+                </SelectItem>
+                <SelectItem hideIndicator value="off">
+                  {gt({ context: "thread icons setting: no icons" })`Off`}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
           }
         />
         <AdvancedSettings

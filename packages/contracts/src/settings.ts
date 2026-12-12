@@ -35,6 +35,7 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ThreadIconsMode } from "./threadIcon.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -1585,6 +1586,8 @@ export const ServerSettings = Schema.Struct({
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Regenerate titles of threads with recent activity on a fixed interval. */
   autoRenameRecentThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Pick an icon for each open thread with the text generation model, and show icons. */
+  threadIcons: ThreadIconsMode.pipe(Schema.withDecodingDefault(Effect.succeed("icons" as const))),
   /**
    * Ask the text generation model whether a turn the user did not start finished with anything
    * worth an alert, and stay quiet when it did not.
@@ -2123,6 +2126,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   autoRenameRecentThreads: Schema.optionalKey(Schema.Boolean),
+  threadIcons: Schema.optionalKey(ThreadIconsMode),
   notificationTriage: Schema.optionalKey(Schema.Boolean),
   notificationSummaries: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),

@@ -2159,6 +2159,9 @@ export function threadShellFromProjection(
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     autoRenameDisabledAt: projection.thread.autoRenameDisabledAt ?? null,
+    // Omitted when unset, so threads without icons cost nothing on the wire.
+    ...(projection.thread.icon == null ? {} : { icon: projection.thread.icon }),
+    ...(projection.thread.iconSetBy == null ? {} : { iconSetBy: projection.thread.iconSetBy }),
     quietRun: projection.thread.quietRun ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
@@ -2473,6 +2476,8 @@ function shellFromState(input: {
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     autoRenameDisabledAt: input.state.thread.autoRenameDisabledAt ?? null,
+    ...(input.state.thread.icon == null ? {} : { icon: input.state.thread.icon }),
+    ...(input.state.thread.iconSetBy == null ? {} : { iconSetBy: input.state.thread.iconSetBy }),
     quietRun: input.state.thread.quietRun ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),

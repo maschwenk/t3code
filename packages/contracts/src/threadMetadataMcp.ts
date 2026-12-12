@@ -7,6 +7,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { StoredThreadIcon, ThreadIcon } from "./threadIcon.ts";
 import { ThreadLinkedPullRequest } from "./threadPullRequest.ts";
 import { ThreadTitleRegeneration } from "./threadTitle.ts";
 
@@ -40,19 +41,36 @@ const ThreadMetadataClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLe
   )
   .annotate({ description: "Stable idempotency key to reuse when retrying this mutation." });
 
-export const ThreadMetadataMcpAction = Schema.Literals(["rename", "regenerate_title"]);
+export const ThreadMetadataMcpAction = Schema.Literals(["rename", "regenerate_title", "set_icon"]);
 export type ThreadMetadataMcpAction = typeof ThreadMetadataMcpAction.Type;
 
 export const ThreadMetadataMcpUpdateInput = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   action: ThreadMetadataMcpAction,
   title: Schema.optional(ThreadMetadataTitle),
+  icon: Schema.optional(
+    Schema.NullOr(ThreadIcon).annotate({
+      description:
+        "set_icon only; null clears. A phosphor value is a common Phosphor icon name, e.g. rocket-launch.",
+    }),
+  ),
+  force: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "set_icon only: replace an icon the user chose, when they asked.",
+    }),
+  ),
   clientRequestId: Schema.optional(ThreadMetadataClientRequestId),
 }).check(
   Schema.makeFilter((input) =>
     (input.action === "rename") === (input.title !== undefined)
       ? true
-      : "rename requires title; regenerate_title does not accept one.",
+      : "rename requires title; the other actions do not accept one.",
+  ),
+  // Strict-schema MCP clients send null for fields they leave unused.
+  Schema.makeFilter((input) =>
+    (input.action === "set_icon" ? input.icon !== undefined : input.icon == null)
+      ? true
+      : "set_icon requires icon (null clears it); the other actions do not accept one.",
   ),
 );
 export type ThreadMetadataMcpUpdateInput = typeof ThreadMetadataMcpUpdateInput.Type;
@@ -63,6 +81,8 @@ export const ThreadMetadataMcpUpdateResult = Schema.Struct({
   commandId: CommandId,
   sequence: NonNegativeInt,
   title: Schema.String,
+  /** Absent from servers without thread icons, which a linked peer may still run. */
+  icon: Schema.optional(StoredThreadIcon),
   titleRegeneration: Schema.NullOr(ThreadTitleRegeneration),
   linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
   updatedAt: IsoDateTime,

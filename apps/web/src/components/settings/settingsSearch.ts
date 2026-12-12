@@ -1142,6 +1142,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("regenerate refresh thread titles automatically active")],
   },
   {
+    id: "thread-icons",
+    title: msg("Thread icons"),
+    fork: true,
+    to: "/settings/threads",
+    searchTerms: [msg("emoji symbol picture before title automatically pick")],
+  },
+  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",

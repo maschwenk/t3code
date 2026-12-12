@@ -55,6 +55,14 @@
       "types": "./src/projectFavicon.ts",
       "import": "./src/projectFavicon.ts"
     },
+    "./threadIconGlyphs": {
+      "types": "./src/threadIconGlyphs.ts",
+      "import": "./src/threadIconGlyphs.ts"
+    },
+    "./threadIconColors": {
+      "types": "./src/threadIconColors.ts",
+      "import": "./src/threadIconColors.ts"
+    },
     "./projectMonogram": {
       "types": "./src/projectMonogram.ts",
       "import": "./src/projectMonogram.ts"

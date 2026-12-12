@@ -455,7 +455,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     threads: ReadonlyArray<TThread>;
     activeThread?: Pick<Thread, "environmentId" | "id">;
     projectByKey: ReadonlyMap<string, Pick<Project, "title">>;
-    icon: ReactNode;
+    icon: ReactNode | ((thread: TThread) => ReactNode);
     renderLeadingContent?: (thread: TThread) => ReactNode;
     renderTrailingContent?: (thread: TThread) => ReactNode;
     renderDescription?: (thread: TThread, meta: { projectTitle: string | undefined }) => ReactNode;
@@ -526,7 +526,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
           undefined,
           resolve,
         ),
-        icon: input.icon,
+        icon: typeof input.icon === "function" ? input.icon(thread) : input.icon,
       },
       leadingContent ? { titleLeadingContent: leadingContent } : {},
       trailingContent ? { titleTrailingContent: trailingContent } : {},

@@ -246,6 +246,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.summarizeCompletion(input),
         v2: v2.summarizeCompletion(input),
       }),
+    pickThreadIcon: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.pickThreadIcon(input),
+        v2: v2.pickThreadIcon(input),
+      }),
     reviewWatch: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.reviewWatch(input),

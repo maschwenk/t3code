@@ -144,6 +144,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         activeOrderKey: null,
         autoSettleDisabledAt: null,
         autoRenameDisabledAt: null,
+        // A fork gets its own icon, so it doesn't look like its source.
+        icon: null,
+        iconSetBy: null,
         // A guest link belongs to the thread it was made for.
         guestShare: null,
         lastVisitedAt: null,

@@ -50,6 +50,7 @@ type TextGenerationOp =
   | "generateTranscriptionPostProcessing"
   | "triageCompletion"
   | "summarizeCompletion"
+  | "pickThreadIcon"
   | "reviewWatch"
   | "checkSettlementReply"
   | "suggestNextPrompt"
@@ -237,6 +238,12 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         null,
         (service, modelSelection) => service.summarizeCompletion({ ...input, modelSelection }),
+      );
+    }),
+    pickThreadIcon: Effect.fn("TextGeneration.pickThreadIcon")(function (input) {
+      // Model selection is already resolved for the thread's project by the caller.
+      return generate("pickThreadIcon", input.modelSelection, null, (service, modelSelection) =>
+        service.pickThreadIcon({ ...input, modelSelection }),
       );
     }),
     reviewWatch: Effect.fn("TextGeneration.reviewWatch")(function (input) {
