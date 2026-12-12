@@ -47,7 +47,7 @@ function problemOf(error: unknown): CeoMicProblem {
 
 const stopTracks = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
 
-async function openStream(deviceId: string): Promise<Attached> {
+async function openStream(deviceId: string, signal: AbortSignal): Promise<Attached> {
   if (navigator.mediaDevices?.getUserMedia === undefined)
     return { ok: false, problem: "no_device" };
   try {
@@ -57,8 +57,10 @@ async function openStream(deviceId: string): Promise<Attached> {
     return { ok: true, stream, deviceId };
   } catch (error) {
     const problem = problemOf(error);
-    // The saved mic is gone: the system default is the next best thing.
-    if (deviceId !== "" && problem === "no_device") return openStream("");
+    // The saved mic is gone: the system default is the next best thing, unless voice went off.
+    if (deviceId !== "" && problem === "no_device" && !signal.aborted) {
+      return openStream("", signal);
+    }
     return { ok: false, problem };
   }
 }
@@ -76,7 +78,10 @@ export async function openCeoVoiceMic(options: {
 }): Promise<CeoMicOpened> {
   const { signal } = options;
   if (signal.aborted) return ABORTED;
-  const first = await openStream(await chooseRecordingMicrophone());
+  const wanted = await chooseRecordingMicrophone();
+  // Voice went off while the mics were listed: no prompt for a mic nobody wants now.
+  if (signal.aborted) return ABORTED;
+  const first = await openStream(wanted, signal);
   if (!first.ok) return signal.aborted ? ABORTED : { kind: "failed", problem: first.problem };
   if (signal.aborted) {
     stopTracks(first.stream);
@@ -85,7 +90,13 @@ export async function openCeoVoiceMic(options: {
 
   // Made once the mic is granted: an unanswered prompt holds no audio device. A fixed rate the
   // browser resamples into: a headset mic can run at 16 kHz, under the 24 kHz sent.
-  const context = new AudioContext({ sampleRate: 48_000 });
+  let context: AudioContext;
+  try {
+    context = new AudioContext({ sampleRate: 48_000 });
+  } catch {
+    stopTracks(first.stream);
+    return { kind: "failed", problem: "failed" };
+  }
   const graph: {
     stopped: boolean;
     deviceId: string;
@@ -116,10 +127,14 @@ export async function openCeoVoiceMic(options: {
     void context.close().catch(() => {});
   };
 
+  // Lost before the open call returned, the problem is its result instead: reported once.
+  let opening = true;
+  let lostWhileOpening: CeoMicProblem | null = null;
   const lose = (problem: CeoMicProblem) => {
     if (graph.stopped) return;
     stop();
-    options.onLost(problem);
+    if (opening) lostWhileOpening = problem;
+    else options.onLost(problem);
   };
 
   const attach = (opened: Stream) => {
@@ -131,6 +146,8 @@ export async function openCeoVoiceMic(options: {
     }
     graph.source = context.createMediaStreamSource(opened.stream);
     if (graph.node !== null) graph.source.connect(graph.node);
+    // A headset leaving can suspend the audio; the mic switched to would stay silent.
+    if (context.state === "suspended") void context.resume().catch(() => {});
   };
 
   // Another mic was plugged in or picked, or this one went away. An unplug fires both the track's
@@ -151,13 +168,19 @@ export async function openCeoVoiceMic(options: {
         if (graph.stopped) return;
         const live = graph.stream?.getAudioTracks().some((track) => track.readyState === "live");
         if (live === true && wanted === graph.deviceId) continue;
-        const opened = await openStream(wanted);
+        const opened = await openStream(wanted, signal);
         if (graph.stopped) {
           if (opened.ok) stopTracks(opened.stream);
           return;
         }
-        if (opened.ok) attach(opened);
-        else if (!followAgain) lose(opened.problem);
+        if (opened.ok) {
+          try {
+            attach(opened);
+          } catch {
+            stopTracks(opened.stream);
+            lose("failed");
+          }
+        } else if (!followAgain) lose(opened.problem);
       } while (followAgain && !graph.stopped);
     } finally {
       following = false;
@@ -166,29 +189,33 @@ export async function openCeoVoiceMic(options: {
   const onDeviceChange = () => void follow();
 
   signal.addEventListener("abort", stop, { once: true });
-  attach(first);
+  const failed = (): CeoMicOpened =>
+    signal.aborted ? ABORTED : { kind: "failed", problem: lostWhileOpening ?? "failed" };
   try {
+    attach(first);
     await context.audioWorklet.addModule(workletUrl);
+    if (graph.stopped) return failed();
+    const node = new AudioWorkletNode(context, "t3-ceo-voice-mic", { channelCount: 1 });
+    node.port.onmessage = ({ data }: MessageEvent<CeoVoicePcmChunk>) => {
+      if (graph.stopped) return;
+      options.onChunk({
+        pcm: bytesToBase64(new Uint8Array(data.pcm.buffer)),
+        durationMs: CEO_VOICE_CHUNK_MS,
+        level: data.level,
+      });
+    };
+    node.onprocessorerror = () => lose("failed");
+    graph.node = node;
+    graph.source?.connect(node);
+    // The processor outputs silence; the connection keeps the graph pulling audio through it.
+    node.connect(context.destination);
   } catch {
-    if (signal.aborted) return ABORTED;
+    // Whatever broke, the mic it already holds is let go.
     stop();
-    return { kind: "failed", problem: "failed" };
+    stopTracks(first.stream);
+    return failed();
   }
-  if (graph.stopped) return signal.aborted ? ABORTED : { kind: "failed", problem: "failed" };
-  const node = new AudioWorkletNode(context, "t3-ceo-voice-mic", { channelCount: 1 });
-  node.port.onmessage = ({ data }: MessageEvent<CeoVoicePcmChunk>) => {
-    if (graph.stopped) return;
-    options.onChunk({
-      pcm: bytesToBase64(new Uint8Array(data.pcm.buffer)),
-      durationMs: CEO_VOICE_CHUNK_MS,
-      level: data.level,
-    });
-  };
-  node.onprocessorerror = () => lose("failed");
-  graph.node = node;
-  graph.source?.connect(node);
-  // The processor outputs silence; the connection keeps the graph pulling audio through it.
-  node.connect(context.destination);
+  opening = false;
   // Not awaited: a browser holding audio back until a gesture would hold this open call forever.
   void context.resume().catch(() => {});
   navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);

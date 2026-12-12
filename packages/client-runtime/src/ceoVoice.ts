@@ -496,6 +496,8 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     // What this stream queued must not play over the next one, nor be reported to it.
     options.audio.clear();
     stopPlaybackReports();
+    // A spoken request went down with the stream; only a typed one still queued is answered.
+    if (queue.length === 0) stopWaiting();
     if (end.kind === "closed") {
       // The server ends the stream itself after `capped`, or when the session is over.
       setView({ phase: view.phase === "capped" ? "capped" : "ended", reconnecting: false });
@@ -636,7 +638,8 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     },
     typed: (text) => {
       const trimmed = text.trim().slice(0, MAX_TYPED_LENGTH);
-      if (closed || trimmed === "") return;
+      // Ended for good: nothing carries it, so no answer will come to wait for.
+      if (closed || trimmed === "" || view.phase === "ended" || view.phase === "capped") return;
       enqueueControl({ type: "typed", text: trimmed });
       awaitAnswer(true);
     },

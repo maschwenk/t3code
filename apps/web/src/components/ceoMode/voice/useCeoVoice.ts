@@ -29,13 +29,19 @@ export interface CeoVoiceControls {
   readonly view: CeoVoiceView | null;
   /** Why the mic is off although voice wanted it, until it is turned on again or voice goes off. */
   readonly micProblem: CeoMicProblem | null;
-  /** Voice stopped while the page was hidden; a gesture on the page brings it back. */
+  /** Voice stopped while the page was hidden; only `resume` brings it back. */
   readonly paused: boolean;
-  /** Per assistant bubble, the text that never played because the user talked over it. */
+  /** Per assistant bubble, the text that never played. */
   readonly unheard: CeoVoiceUnheard;
   readonly typed: (text: string) => void;
-  /** A deliberate key press or click in CEO mode: starts audio, and resumes or wakes the voice. */
-  readonly gesture: () => void;
+  /** Any key press or click in CEO mode: lets the browser start audio. Never wakes or resumes. */
+  readonly unlock: () => void;
+  /** The user acted on the cards or pressed a plain key on them: also wakes a sleeping voice. */
+  readonly wake: () => void;
+  /** From the click that turns voice on: its audio starts inside the click, as Safari requires. */
+  readonly startAudio: () => void;
+  /** The Resume button: brings back voice paused while the window was hidden. */
+  readonly resume: () => void;
   /** Opens a new voice session after one ended. */
   readonly retry: () => void;
 }
@@ -65,6 +71,9 @@ function createCeoVoiceStore() {
   };
   let live: CeoVoiceLive | null = null;
   let mic: CeoVoiceMic | null = null;
+  // Safari starts an audio context made outside a click suspended, and the voice would play to
+  // nothing: the click that turns voice on makes it, and the session plays through it.
+  let output: AudioContext | null = null;
   let stopWatching: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const publish = (patch: Partial<Pick<CeoVoiceSnapshot, "micProblem" | "paused">> = {}) => {
@@ -79,6 +88,17 @@ function createCeoVoiceStore() {
     if (keys.every((key) => Object.is(next[key], snapshot[key]))) return;
     snapshot = next;
     for (const listener of listeners) listener();
+  };
+  const openOutput = () => {
+    if (output === null || output.state === "closed") {
+      output = new AudioContext({ latencyHint: "interactive" });
+    }
+    if (output.state === "suspended") void output.resume().catch(() => {});
+    return output;
+  };
+  const unlock = () => {
+    live?.player.unlock();
+    mic?.unlock();
   };
   return {
     subscribe: (listener: () => void) => {
@@ -101,14 +121,24 @@ function createCeoVoiceStore() {
     refresh: () => publish(),
     pause: () => publish({ paused: true }),
     unpause: () => publish({ paused: false }),
-    gesture: () => {
-      if (snapshot.paused) {
-        if (document.visibilityState === "visible") publish({ paused: false });
-        return;
-      }
-      live?.player.unlock();
-      mic?.unlock();
+    openOutput,
+    closeOutput: () => {
+      const closing = output;
+      output = null;
+      void closing?.close().catch(() => {});
+    },
+    unlock,
+    wake: () => {
+      unlock();
       if (live?.session.getView().phase === "asleep") live.session.wake();
+    },
+    startAudio: () => {
+      if (!snapshot.paused) openOutput();
+    },
+    resume: () => {
+      if (!snapshot.paused || document.visibilityState !== "visible") return;
+      openOutput();
+      publish({ paused: false });
     },
   };
 }
@@ -168,31 +198,32 @@ export function useCeoVoice(options: {
   }, [on, store]);
 
   const active = on && !paused;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the billed voice session and its audio output while voice is on and shown, and closes both when that ends
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the billed voice session while voice is on and shown, and closes it when that ends
   useEffect(() => {
-    if (!active) return;
-    const context = new AudioContext({ latencyHint: "interactive" });
+    // Turned on while hidden: the pause above lands on the next render, and nothing opens first.
+    if (!active || document.visibilityState === "hidden") return;
     const heard = createCeoVoiceHeard();
     let opened: CeoVoiceSession | null = null;
-    const cut = (unplayedMs: number) => {
-      heard.cut(unplayedMs);
+    const cut = (unplayedMs: number, ended: boolean) => {
+      heard.cut(unplayedMs, ended);
       store.refresh();
     };
     const player = createCeoVoicePlayer({
-      context,
+      context: store.openOutput(),
       onPlayingChange: (playing) => opened?.playbackChanged(playing),
-      onDropped: cut,
+      onDropped: (unplayedMs) => cut(unplayedMs, false),
       cueMuted: ceoSoundsMuted,
     });
     const created = createCeoVoiceSession({
       transport: transport(environmentId),
       audio: {
         play: (pcm) => {
-          const durationMs = ceoPcm16DurationMs(pcm);
-          heard.audio(durationMs);
-          if (!player.play(pcm)) cut(durationMs);
+          const played = player.play(pcm);
+          heard.audio(ceoPcm16DurationMs(pcm), played);
+          if (!played) store.refresh();
         },
-        clear: () => cut(player.clear()),
+        // The server drops the rest of the answer, or the stream is over: its words can be judged.
+        clear: () => cut(player.clear(), true),
         setWorkingCue: (working) => player.setWorkingCue(working),
       },
       mode: startMuted() ? "read" : "talk",
@@ -227,9 +258,19 @@ export function useCeoVoice(options: {
       store.attach(null);
       store.setMicProblem(null);
       player.close();
-      void context.close().catch(() => {});
     };
   }, [environmentId, active, attempt, store]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the audio output, a device, once voice is off or paused, after the session above let go of it
+  useEffect(() => {
+    if (!active) {
+      store.closeOutput();
+      return;
+    }
+    return () => store.closeOutput();
+  }, [active, store]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases an audio output a click made for voice that then never came on, when the page goes
+  useEffect(() => () => store.closeOutput(), [store]);
 
   // A session that ended (lost for good, or closed by the machine) needs no mic.
   const alive = view !== null && view.phase !== "ended";
@@ -247,11 +288,16 @@ export function useCeoVoice(options: {
       onChunk: (chunk) => session.micAudio(chunk),
       onLost: (problem) => micFailed(problem),
       signal: controller.signal,
-    }).then((opened) => {
-      if (controller.signal.aborted) return;
-      if (opened.kind === "opened") store.setMic(opened.mic);
-      else if (opened.kind === "failed") micFailed(opened.problem);
-    });
+    }).then(
+      (opened) => {
+        if (controller.signal.aborted) return;
+        if (opened.kind === "opened") store.setMic(opened.mic);
+        else if (opened.kind === "failed") micFailed(opened.problem);
+      },
+      () => {
+        if (!controller.signal.aborted) micFailed("failed");
+      },
+    );
     return () => {
       controller.abort();
       store.setMic(null);
@@ -264,7 +310,13 @@ export function useCeoVoice(options: {
     paused,
     unheard,
     typed: (text) => session?.typed(text),
-    gesture: store.gesture,
-    retry: () => setAttempt((count) => count + 1),
+    unlock: store.unlock,
+    wake: store.wake,
+    startAudio: store.startAudio,
+    resume: store.resume,
+    retry: () => {
+      store.startAudio();
+      setAttempt((count) => count + 1);
+    },
   };
 }

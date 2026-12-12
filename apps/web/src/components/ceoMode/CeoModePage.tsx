@@ -165,7 +165,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const pickMode = (mode: CeoViewMode) => {
     setVoiceStopped(null);
     setViewMode(mode);
-    if (mode !== "text") voice.gesture();
+    if (mode !== "text" && showsCards) voice.startAudio();
   };
 
   const openThread = (target: CeoCard) =>
@@ -260,7 +260,8 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 keybindings={keybindings}
                 onMicToggle={() => pickMode(viewMode === "voice" ? "read_aloud" : "voice")}
                 onTyped={voice.typed}
-                onGesture={voice.gesture}
+                onUnlock={voice.unlock}
+                onResume={voice.resume}
                 onRetry={voice.retry}
               />
             )}
@@ -297,8 +298,9 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
               onWorkStarted={launchCardIntoFleet}
               onGesture={() => {
                 armCeoChime();
-                voice.gesture();
+                voice.unlock();
               }}
+              onEngage={voice.wake}
               chime={playCeoChime}
               onMicToggle={
                 viewMode === "text"

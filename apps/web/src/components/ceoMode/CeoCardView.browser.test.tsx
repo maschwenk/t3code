@@ -311,26 +311,37 @@ function Harness(props: {
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
   /** Voice is on: Space is the mic. */
   readonly onMicToggle?: () => void;
-  readonly onGesture?: () => void;
+  /** The voice waking for the user's return to the cards. */
+  readonly onEngage?: () => void;
+  /** A control off the card, such as the mode switch's Text button. */
+  readonly offCard?: () => void;
   readonly tally?: CeoSessionTallyStore;
 }) {
   const current = useSyncExternalStore(props.server.subscribe, props.server.getLine);
   const shown = useCeoShownCard(current);
   return (
-    <CeoCardView
-      line={current}
-      shown={shown}
-      keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-      canAct
-      act={props.server.act}
-      undo={props.server.undo}
-      onOpenThread={props.onOpenThread ?? (() => undefined)}
-      onWorkStarted={props.onWorkStarted ?? (() => undefined)}
-      onGesture={props.onGesture ?? (() => undefined)}
-      chime={props.chime ?? (() => undefined)}
-      onMicToggle={props.onMicToggle}
-      tally={props.tally}
-    />
+    <>
+      {props.offCard === undefined ? null : (
+        <button type="button" onClick={props.offCard}>
+          Text
+        </button>
+      )}
+      <CeoCardView
+        line={current}
+        shown={shown}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        canAct
+        act={props.server.act}
+        undo={props.server.undo}
+        onOpenThread={props.onOpenThread ?? (() => undefined)}
+        onWorkStarted={props.onWorkStarted ?? (() => undefined)}
+        onGesture={() => undefined}
+        onEngage={props.onEngage}
+        chime={props.chime ?? (() => undefined)}
+        onMicToggle={props.onMicToggle}
+        tally={props.tally}
+      />
+    </>
   );
 }
 
@@ -384,27 +395,70 @@ describe("CeoCardView with voice on", () => {
         }),
       ]),
     );
-    const gestures = vi.fn<() => void>();
+    const engaged = vi.fn<() => void>();
     await using screen = await render(
-      <Harness server={server} onGesture={gestures} onMicToggle={() => undefined} />,
+      <Harness server={server} onEngage={engaged} onMicToggle={() => undefined} />,
     );
     await expect.element(shownCardTitle()).toHaveTextContent("Ship the login fix");
 
     await userEvent.keyboard("{Meta>}{Tab}{/Meta}");
     await userEvent.keyboard("{Shift}");
     await userEvent.keyboard("{Escape}");
-    expect(gestures).not.toHaveBeenCalled();
+    expect(engaged).not.toHaveBeenCalled();
 
     await userEvent.keyboard("k");
-    expect(gestures).toHaveBeenCalledOnce();
+    expect(engaged).toHaveBeenCalledOnce();
     await userEvent.keyboard("r");
     await expect
       .element(screen.getByRole("textbox", { name: /Reply to Ship the login fix/ }))
       .toHaveFocus();
-    gestures.mockClear();
+    engaged.mockClear();
     await userEvent.keyboard("Looks good");
-    expect(gestures).not.toHaveBeenCalled();
+    expect(engaged).not.toHaveBeenCalled();
     expect(server.acts).toEqual([]);
+  });
+
+  it("leaves the voice asleep when the user leaves for the thread, and keys on a control off the card press that control", async () => {
+    const server = new FakeCeoServer(
+      line([
+        card("thread-a", "Ship the login fix", {
+          brief: readyBrief("thread-a", "The login fix passed.", ["Ship it", "Hold it"]),
+        }),
+      ]),
+    );
+    const engaged = vi.fn<() => void>();
+    const micToggles = vi.fn<() => void>();
+    const offCard = vi.fn<() => void>();
+    const opened = vi.fn<(card: CeoCard) => void>();
+    await using screen = await render(
+      <Harness
+        server={server}
+        onEngage={engaged}
+        onMicToggle={micToggles}
+        offCard={offCard}
+        onOpenThread={opened}
+      />,
+    );
+    await expect.element(shownCardTitle()).toHaveTextContent("Ship the login fix");
+
+    // Keyboard focus on the mode switch's Text button: Enter and Space press it, and only it.
+    (screen.getByRole("button", { name: "Text", exact: true }).element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    expect(offCard).toHaveBeenCalledTimes(2);
+    expect(micToggles).not.toHaveBeenCalled();
+    expect(engaged).not.toHaveBeenCalled();
+
+    // O, or the Open thread button, leaves for the thread and wakes nothing on the way out.
+    await userEvent.keyboard("o");
+    await screen.getByRole("button", { name: /Open thread/ }).click();
+    expect(opened).toHaveBeenCalledTimes(2);
+    expect(engaged).not.toHaveBeenCalled();
+
+    // On the page itself, Space is the mic again.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await userEvent.keyboard(" ");
+    expect(micToggles).toHaveBeenCalledOnce();
   });
 
   it("counts what the voice did in the session line once the cards run out", async () => {

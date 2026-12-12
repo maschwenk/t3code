@@ -33,13 +33,16 @@ export function CeoVoicePanel(props: {
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly onMicToggle: () => void;
   readonly onTyped: (text: string) => void;
-  /** A click on the panel: starts audio, and resumes or wakes the voice. */
-  readonly onGesture: () => void;
+  /** A click on the panel: lets the browser start audio. */
+  readonly onUnlock: () => void;
+  readonly onResume: () => void;
   readonly onRetry: () => void;
 }) {
   const gt = useGT();
   const { view } = props;
   const ended = view?.phase === "ended" && !view.textFallback ? view : null;
+  // Paused or ended, nothing listens or answers: no live mic to show, and typing would go nowhere.
+  const stopped = props.paused || ended !== null;
   const [draft, setDraft] = useState("");
   const micKey = shortcutLabelForCommand(props.keybindings, "ceo.mic", {
     context: { ceoModeOpen: true },
@@ -47,7 +50,7 @@ export function CeoVoicePanel(props: {
   const bubbles = view?.bubbles.filter((bubble) => bubble.text.trim() !== "") ?? [];
   const send = () => {
     const text = draft.trim();
-    if (text === "") return;
+    if (text === "" || stopped) return;
     props.onTyped(text);
     setDraft("");
   };
@@ -58,13 +61,13 @@ export function CeoVoicePanel(props: {
       className="flex shrink-0 flex-col gap-3 border-b px-4 py-3"
       data-ceo-voice-panel
       data-ceo-voice-phase={props.paused ? "paused" : (view?.phase ?? "starting")}
-      onPointerDown={props.onGesture}
+      onPointerDown={props.onUnlock}
     >
       <div className="flex min-w-0 items-center gap-2">
         <CeoVoiceStateLine view={view} paused={props.paused} micWanted={props.micWanted} />
         <div className="min-w-0 flex-1" />
         {props.paused ? (
-          <Button size="xs" variant="outline" onClick={props.onGesture} data-ceo-voice-resume>
+          <Button size="xs" variant="outline" onClick={props.onResume} data-ceo-voice-resume>
             <T>Resume</T>
           </Button>
         ) : null}
@@ -73,18 +76,20 @@ export function CeoVoicePanel(props: {
             <T>Try again</T>
           </Button>
         )}
-        <Button
-          size="xs"
-          variant={props.micWanted ? "default" : "outline"}
-          aria-pressed={props.micWanted}
-          aria-keyshortcuts={micKey ?? undefined}
-          onClick={props.onMicToggle}
-          data-ceo-voice-mic
-        >
-          {props.micWanted ? <MicIcon /> : <MicOffIcon />}
-          {props.micWanted ? <T>Mic on</T> : <T>Mic off</T>}
-          {micKey === null ? null : <Kbd aria-hidden>{micKey}</Kbd>}
-        </Button>
+        {stopped ? null : (
+          <Button
+            size="xs"
+            variant={props.micWanted ? "default" : "outline"}
+            aria-pressed={props.micWanted}
+            aria-keyshortcuts={micKey ?? undefined}
+            onClick={props.onMicToggle}
+            data-ceo-voice-mic
+          >
+            {props.micWanted ? <MicIcon /> : <MicOffIcon />}
+            {props.micWanted ? <T>Mic on</T> : <T>Mic off</T>}
+            {micKey === null ? null : <Kbd aria-hidden>{micKey}</Kbd>}
+          </Button>
+        )}
       </div>
       {props.micProblem === null ? null : (
         <p className="text-xs text-destructive-foreground" role="alert">
@@ -127,6 +132,7 @@ export function CeoVoicePanel(props: {
         <Input
           size="sm"
           value={draft}
+          disabled={stopped}
           aria-label={gt`Type to the voice`}
           placeholder={gt`Type to the voice, such as "go with option two"`}
           onChange={(event) => setDraft(event.currentTarget.value)}
@@ -135,7 +141,7 @@ export function CeoVoicePanel(props: {
           type="submit"
           size="icon-xs"
           variant="ghost"
-          disabled={draft.trim() === ""}
+          disabled={stopped || draft.trim() === ""}
           aria-label={gt`Send to the voice`}
         >
           <SendIcon />

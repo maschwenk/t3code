@@ -46,7 +46,7 @@ function fakeTimers() {
     }
     now = until;
   };
-  return { timers, advance };
+  return { timers, advance, pendingTimers: () => pending.length };
 }
 
 interface Connection {
@@ -447,6 +447,38 @@ describe("createCeoVoiceSession: the working cue", () => {
     // Talking past the cue is still heard.
     h.talk(120);
     expect(h.session.getView().working).toBe(false);
+  });
+
+  it("forgets a spoken request when its stream drops, so the next stream starts without the working sound", () => {
+    const h = harness();
+    h.state("live");
+    h.talk(400);
+    h.connections[0]!.emit({
+      type: "transcript",
+      turn: 0,
+      speaker: "user",
+      via: "voice",
+      text: "Skip this one.",
+    });
+    h.silence(720);
+    h.connections[0]!.end({ kind: "failed", reason: "lost", message: "dropped" });
+    h.clock.advance(1_000);
+    h.state("live");
+    h.clock.advance(5_000);
+    expect(h.audio.cue).toEqual([]);
+    expect(h.session.getView().working).toBe(false);
+  });
+
+  it("starts no wait for an answer to typing once the session has ended", () => {
+    const h = harness();
+    h.state("live");
+    h.connections[0]!.end({ kind: "closed" });
+    const sent = h.sends.length;
+    h.session.typed("Settle it");
+    expect(h.clock.pendingTimers()).toBe(0);
+    h.clock.advance(5_000);
+    expect(h.audio.cue).toEqual([]);
+    expect(h.sends).toHaveLength(sent);
   });
 
   it("stops when the user starts talking again, and waits while the session reconnects", () => {
