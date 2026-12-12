@@ -100,12 +100,26 @@ export const layerThreadTools = Layer.effect(
 
 const decodeContent = Schema.decodeUnknownEffect(CeoBriefContent);
 
-/** The agent's card with labels cut at a word and `null` fields at their defaults, decoded. */
+const hasText = (text: string | null | undefined): text is string => (text?.trim() ?? "") !== "";
+
+// The writer may leave the field out, and null would say the option does nothing outside the thread.
+const OUTSIDE_EFFECT_NOT_STATED =
+  "Not stated: the brief writer didn't say what this does outside the thread.";
+
+/**
+ * The agent's card with labels cut at a word and `null` fields at their defaults, decoded. An
+ * option that messages the agent but leaves out what it does outside the thread says so.
+ */
 function decodeCard(card: CeoBriefCardJson) {
   const { looseEnds, factsDigest, unverified, ...rest } = card;
-  const options = rest.options.map((option) => ({
+  const options = rest.options.map(({ outsideEffect, ...option }) => ({
     ...option,
     label: clipOptionLabel(option.label),
+    outsideEffect: hasText(outsideEffect)
+      ? outsideEffect
+      : outsideEffect !== null && hasText(option.messageToThread)
+        ? OUTSIDE_EFFECT_NOT_STATED
+        : null,
   }));
   const recommended =
     rest.recommended !== null && rest.recommended < options.length ? rest.recommended : null;
@@ -119,7 +133,7 @@ function decodeCard(card: CeoBriefCardJson) {
   });
 }
 
-const sendsMessage = (option: CeoBriefOption) => (option.messageToThread?.trim() ?? "") !== "";
+const sendsMessage = (option: CeoBriefOption) => hasText(option.messageToThread);
 
 /** The verdict that picking this option carries out. */
 function verdictOf(option: CeoBriefOption, settled: boolean): CeoBriefVerdict {

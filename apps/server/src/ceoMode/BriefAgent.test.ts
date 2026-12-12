@@ -75,13 +75,15 @@ const agentCard: Record<string, unknown> = JSON.parse(`{
       "label": "Merge pull request 42 now that every check passed and review is done",
       "messageToThread": "Merge example/repo#42 and confirm the release job starts.",
       "then": "keep",
-      "snoozeUntil": null
+      "snoozeUntil": null,
+      "outsideEffect": "Merges example/repo#42 into main on GitHub in your name."
     },
     {
       "label": "Hold until tomorrow",
       "messageToThread": null,
       "then": "snooze",
-      "snoozeUntil": "2026-12-11T08:00:00-05:00"
+      "snoozeUntil": "2026-12-11T08:00:00-05:00",
+      "outsideEffect": null
     }
   ],
   "recommended": 0,
@@ -126,20 +128,18 @@ interface VerdictCase {
 const verdictCases: ReadonlyArray<VerdictCase> = [
   {
     case: "the pick leaves a settled thread settled while the verdict says unsettle",
-    card: {
-      verdict: "unsettle",
-      options: [
-        { label: "Leave it settled", messageToThread: null, then: "settle", snoozeUntil: null },
+    card: JSON.parse(`{
+      "verdict": "unsettle",
+      "options": [
+        { "label": "Leave it settled", "messageToThread": null, "then": "settle" },
         {
-          label: "Take the retry limit from settings",
-          messageToThread:
-            "Read the retry limit from settings instead of the constant, then settle.",
-          then: "keep",
-          snoozeUntil: null,
-        },
+          "label": "Take the retry limit from settings",
+          "messageToThread": "Read the retry limit from settings instead of the constant, then settle.",
+          "then": "keep"
+        }
       ],
-      recommended: 0,
-    },
+      "recommended": 0
+    }`),
     settled: true,
     verdict: "settle",
     recommended: 0,
@@ -385,9 +385,13 @@ it.layer(layerTest)("BriefAgent", (it) => {
             const [merge, hold] = written.content.options;
             expect(merge?.label).toBe("Merge pull request 42 now that every check…");
             expect(merge?.label.length).toBeLessThanOrEqual(48);
+            expect(merge?.outsideEffect).toBe(
+              "Merges example/repo#42 into main on GitHub in your name.",
+            );
             expect(hold).toMatchObject({
               after: "snooze",
               snoozeUntil: "2026-12-11T08:00:00-05:00",
+              outsideEffect: null,
             });
             expect(written.content.looseEnds).toHaveLength(1);
             // Its verdict agrees with its pick, so it stands as written.
@@ -479,6 +483,41 @@ it.layer(layerTest)("BriefAgent", (it) => {
             });
           }),
       ),
+  );
+
+  it.effect("says so when the writer left out what a message does outside the thread", () =>
+    withAgentWriter(
+      {
+        output: resultMessage({
+          ...agentCard,
+          options: JSON.parse(`[
+            {
+              "label": "Post the release note",
+              "messageToThread": "Post the release note in the team channel.",
+              "then": "keep"
+            },
+            { "label": "Hold until tomorrow", "messageToThread": null, "then": "snooze" },
+            {
+              "label": "Rebase the branch",
+              "messageToThread": "Rebase the branch on main and push it.",
+              "then": "keep",
+              "outsideEffect": null
+            }
+          ]`),
+        }),
+      },
+      ({ writer }) =>
+        Effect.gen(function* () {
+          const written = yield* writer.write(request);
+          expect(written.writerKind).toBe("agent");
+          const [post, hold, rebase] = written.content.options;
+          // Null would tell the user the post does nothing outside the thread.
+          expect(post?.outsideEffect).toMatch(/^Not stated/);
+          expect(hold?.outsideEffect).toBeNull();
+          // The writer said the rebase does nothing outside the thread.
+          expect(rebase?.outsideEffect).toBeNull();
+        }),
+    ),
   );
 
   it.effect.each(verdictCases)(
