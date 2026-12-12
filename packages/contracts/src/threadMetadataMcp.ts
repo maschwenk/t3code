@@ -51,12 +51,12 @@ export const ThreadMetadataMcpUpdateInput = Schema.Struct({
   icon: Schema.optional(
     Schema.NullOr(ThreadIcon).annotate({
       description:
-        "Required only when action is set_icon; null clears it. {kind:'phosphor', value, color} or {kind:'emoji', value}.",
+        "set_icon only; null clears. A phosphor value is a common Phosphor icon name, e.g. rocket-launch.",
     }),
   ),
   force: Schema.optional(
     Schema.Boolean.annotate({
-      description: "set_icon only: replace an icon the user chose. Only when the user asked.",
+      description: "set_icon only: replace an icon the user chose, when they asked.",
     }),
   ),
   clientRequestId: Schema.optional(ThreadMetadataClientRequestId),

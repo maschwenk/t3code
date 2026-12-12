@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - This is a build-time code generator.
 
 // Regenerates the Phosphor glyphs thread icons can use. Run `vp run icons:thread-glyphs` after
-// changing the lists below, then commit both generated files.
+// changing the lists below (it formats them too), then commit both generated files.
 
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -292,7 +292,7 @@ const fillDir = NodePath.join(
   "../assets/fill",
 );
 
-const byName = new Map(icons.map((icon) => [icon.name, icon]));
+const byName = new Map<string, (typeof icons)[number]>(icons.map((icon) => [icon.name, icon]));
 const names = [...new Set([...GENERAL, ...MORE])];
 const missing = names.filter((name) => !byName.has(name));
 if (missing.length > 0) throw new Error(`Not Phosphor icons: ${missing.join(", ")}`);
@@ -336,4 +336,4 @@ NodeFS.writeFileSync(
     "\n};\n",
 );
 
-console.log(`${names.length} glyphs`);
+process.stdout.write(`${names.length} glyphs\n`);

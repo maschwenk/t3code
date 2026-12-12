@@ -22,7 +22,7 @@
     "screenshots:mobile": "node scripts/mobile-showcase.ts",
     "icons:export": "node scripts/export-brand-icons.ts",
     "icons:check": "node scripts/export-brand-icons.ts --check",
-    "icons:thread-glyphs": "node scripts/generate-thread-icon-glyphs.ts",
+    "icons:thread-glyphs": "node scripts/generate-thread-icon-glyphs.ts && vp fmt packages/shared/src/threadIconGlyphs.ts apps/server/src/threadIcons/threadIconCatalog.ts",
     "i18n:check": "node scripts/i18n-check.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "icons:export:android": "node scripts/export-android-icons.ts",

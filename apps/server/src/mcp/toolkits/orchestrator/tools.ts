@@ -269,7 +269,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
 
 const ThreadUpdateTool = Tool.make("t3_thread_update", {
   description:
-    "Rename a thread (`action:'rename'` with `title`), regenerate its title, or set the icon shown before its title (`action:'set_icon'` with `icon`: {kind:'phosphor', value:'rocket-launch', color} for a common Phosphor icon name, color one of red, orange, amber, green, teal, cyan, blue, indigo, violet, purple, pink, graphite; or {kind:'emoji', value:'🚀'}; null clears it). An icon the user chose stays unless they asked you to change it (`force: true`). Omit `threadId` for this thread. Workspace and branch cannot change here.",
+    "Rename a thread (`action:'rename'` with `title`), regenerate its title, or set the icon before its title (`action:'set_icon'`). Omit `threadId` for this thread. Workspace and branch cannot change here.",
   // Keeps the input's action/field check, which rebuilding the struct would drop.
   parameters: ThreadMetadataMcpUpdateInput.mapFields(
     Struct.assign({ environmentId: OrchestratorMcpEnvironmentTarget }),
