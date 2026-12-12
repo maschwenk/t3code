@@ -1,4 +1,5 @@
 import {
+  type CeoBriefContent,
   type CeoLineReason,
   isListedThreadLineage,
   OrchestrationV2AutoSettlementSource,
@@ -195,6 +196,8 @@ export interface LineInput {
   readonly skipped: ReadonlyMap<ThreadId, string>;
   /** Threads with an action in its undo window stay off the line. */
   readonly held: ReadonlySet<ThreadId>;
+  /** Threads whose ready brief says to leave them settled, with the brief key it was written for. */
+  readonly leaveSettled: ReadonlyMap<ThreadId, string>;
 }
 
 export interface LineCard extends StalledThread {
@@ -206,8 +209,8 @@ const byThreadId = (left: StalledThread, right: StalledThread) =>
 
 /**
  * The line: threads waiting on the user first, oldest question first; then the rest newest first
- * with the backlog interleaved; then skipped threads in the order they were skipped. A skip lasts
- * until the thread changes.
+ * with the backlog interleaved; then settled-too-early threads whose brief says to leave them
+ * settled; then skipped threads, in skip order, until the thread changes.
  */
 export function buildLine(input: LineInput): ReadonlyArray<LineCard> {
   const stalled = input.threads.flatMap((shell) => {
@@ -217,6 +220,9 @@ export function buildLine(input: LineInput): ReadonlyArray<LineCard> {
   });
   const skippedAt = new Map([...input.skipped.keys()].map((threadId, index) => [threadId, index]));
   const isSkipped = (entry: StalledThread) => input.skipped.get(entry.shell.id) === entry.briefKey;
+  const leftSettled = (entry: StalledThread) =>
+    entry.reason === "settled_too_early" &&
+    input.leaveSettled.get(entry.shell.id) === entry.briefKey;
   const waiting = stalled
     .filter((entry) => !isSkipped(entry) && entry.reason === "waiting")
     .sort((left, right) => left.sinceMs - right.sinceMs || byThreadId(left, right));
@@ -232,24 +238,26 @@ export function buildLine(input: LineInput): ReadonlyArray<LineCard> {
     );
   return [
     ...waiting.map((entry) => ({ ...entry, skipped: false })),
-    ...interleaveBacklog(rest).map((entry) => ({ ...entry, skipped: false })),
+    ...interleaveBacklog(rest.filter((entry) => !leftSettled(entry))).map((entry) => ({
+      ...entry,
+      skipped: false,
+    })),
+    ...rest.filter(leftSettled).map((entry) => ({ ...entry, skipped: false })),
     ...skipped.map((entry) => ({ ...entry, skipped: true })),
   ];
 }
 
-const PROMISE_PATTERNS: ReadonlyArray<RegExp> = [
-  /\bI['’]ll (?:check|follow up|look|report|ping|update|verify|confirm|watch|keep an eye|let you know|circle back)\b/i,
-  /\bfollow[- ]?up\b/i,
-  /\bnext steps?\b/i,
-  /\bonce (?:it|this|that|the (?:pr|pull request|fix|change|deploy)) (?:merges|is merged|lands|deploys|ships|is deployed|goes out)\b/i,
-  /\bafter (?:the |it )?(?:deploy|merge|release|rollout)s?\b/i,
-  /\bscheduled an? (?:reminder|check|follow)/i,
-  /\bleft (?:it )?for later\b/i,
-  /\bnot (?:yet )?installed\b/i,
-  /\b(?:on hold|held)\b/i,
-  /\bdraft\b/i,
-  /\bTODO\b/,
-];
+/** Whether a brief's pick settles and sends nothing, or, with no pick, its verdict is to settle. */
+export function recommendsLeavingSettled(brief: CeoBriefContent): boolean {
+  if (brief.recommended === null) return brief.verdict === "settle";
+  const pick = brief.options[brief.recommended];
+  return (
+    pick !== undefined && pick.after === "settle" && (pick.messageToThread?.trim() ?? "") === ""
+  );
+}
+
+/** The agent promising more work of its own, such as "I'll check CI" or "Next, I will rerun it". */
+const PROMISE = /\bI(?:['’]ll| will| am going to|['’]m going to)\b(?! not\b)/i;
 
 const CODE_OR_LINK = /```[\s\S]*?```|`[^`\n]*`|https?:\/\/\S+/g;
 
@@ -265,7 +273,7 @@ export function replySignal(reply: string | undefined): ReplySignal {
   const prose = reply.replace(CODE_OR_LINK, " ");
   // A question to the user is near the end of the reply.
   if (prose.slice(-600).includes("?")) return "asks";
-  return PROMISE_PATTERNS.some((pattern) => pattern.test(prose)) ? "promises" : null;
+  return PROMISE.test(prose) ? "promises" : null;
 }
 
 /**
