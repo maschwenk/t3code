@@ -17,14 +17,21 @@ const documentViewedAtom = Atom.make((get) => {
   return isDocumentViewed();
 }).pipe(Atom.withLabel("document-viewed"));
 
-const threadVisitTracker = createThreadVisitTracker({
+const visitTracking = {
   threadShellAtom: environmentThreadShells.threadShellAtom,
   sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
   visit: threadEnvironment.visit,
-  markLocalVisit: (ref, visitedAt) =>
+  markLocalVisit: (ref: ScopedThreadRef, visitedAt: string) =>
     useUiStateStore.getState().markThreadVisited(scopedThreadKey(ref), visitedAt),
+};
+
+const threadVisitTracker = createThreadVisitTracker({
+  ...visitTracking,
   viewingAtom: documentViewedAtom,
 });
+
+// Dealing with a thread counts whether or not the window is in front, as when the voice answers.
+const dealtWithTracker = createThreadVisitTracker(visitTracking);
 
 // The visit watermark is the one part of the chat view that follows the
 // shell's updatedAt, which ticks while a run streams. The tracker subscribes to
@@ -40,5 +47,5 @@ export function ThreadVisitWatermark(props: { readonly threadRef: ScopedThreadRe
 export function useRecordThreadVisit(): (threadRef: ScopedThreadRef) => void {
   const registry = use(RegistryContext);
   // The tracker sends the open and visit as it mounts, and the call outlives the mount.
-  return (threadRef) => registry.mount(threadVisitTracker(threadRef))();
+  return (threadRef) => registry.mount(dealtWithTracker(threadRef))();
 }
