@@ -106,15 +106,21 @@ export function CeoVoicePanel(props: {
         </View>
       )}
       <View className="flex-row gap-2">
-        {props.problem === null ? null : (
+        {props.problem?.kind === "permission" ? (
           <Button
             size="compact"
             tone="primary"
-            label={props.problem.kind === "permission" ? gt`Open Settings` : gt`Try again`}
-            onPress={() => {
-              if (props.problem?.kind === "permission") void Linking.openSettings();
-              else props.onRetry();
-            }}
+            label={gt`Open Settings`}
+            onPress={() => void Linking.openSettings()}
+          />
+        ) : null}
+        {/* Back from Settings with the microphone allowed, Try again starts the voice. */}
+        {props.problem === null ? null : (
+          <Button
+            size="compact"
+            tone={props.problem.kind === "permission" ? "secondary" : "primary"}
+            label={gt`Try again`}
+            onPress={props.onRetry}
           />
         )}
         {paused ? (

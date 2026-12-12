@@ -47,6 +47,11 @@ describe("whether the card view offers voice on a machine", () => {
     expect(ceoVoiceOffered({ connected: false, voice: null }, true)).toBe(true);
     expect(ceoVoiceOffered({ connected: false, voice: false }, true)).toBe(false);
   });
+
+  it("keeps a running voice while a reconnected machine's settings load", () => {
+    expect(ceoVoiceOffered({ connected: true, voice: null }, true)).toBe(true);
+    expect(ceoVoiceOffered({ connected: true, voice: null }, false)).toBe(false);
+  });
 });
 
 describe("which card taps wake a sleeping voice", () => {
