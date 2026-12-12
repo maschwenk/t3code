@@ -7,19 +7,25 @@ import {
   type CeoLine,
   type CeoPendingQuestion,
   type CeoUndoResult,
+  EnvironmentId,
   ProjectId,
   RunId,
   RuntimeRequestId,
+  type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { useSyncExternalStore } from "react";
+import * as Effect from "effect/Effect";
+import { Atom } from "effect/reactivity";
+import { type ReactNode, useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, fakeTimers, render } from "../../../test/render";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { ThreadVisitWatermark, useRecordThreadVisit } from "../chat/ThreadVisitWatermark";
 import {
   CEO_TYPING_PAUSE_MS,
   type CeoActVia,
@@ -28,6 +34,50 @@ import {
   type CeoWorkStarted,
   useCeoShownCard,
 } from "./CeoCardView";
+import { CEO_VISIT_DWELL_MS, CeoVisitAfterDwell } from "./CeoVisitAfterDwell";
+
+const mocks = vi.hoisted(() => ({
+  visitRun: vi.fn<
+    (
+      registry: unknown,
+      call: {
+        readonly environmentId: string;
+        readonly input: { readonly threadId: string; readonly visitedAt: string };
+      },
+    ) => Effect.Effect<void>
+  >(),
+}));
+
+// The thread's shell and the server's visit call, so a test sees what a visit would change.
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentThreadShells: {
+      ...actual.environmentThreadShells,
+      threadShellAtom: ((ref: ScopedThreadRef) => shellAtom(shellKey(ref))) as never,
+    },
+    threadEnvironment: {
+      ...actual.threadEnvironment,
+      visit: { label: "visit", run: mocks.visitRun } as never,
+    },
+  };
+});
+
+interface VisitedShell {
+  readonly environmentId: EnvironmentId;
+  readonly id: ThreadId;
+  readonly updatedAt: string;
+  readonly lastVisitedAt: string;
+  readonly latestRun: { readonly completedAt: string };
+}
+
+const shellKey = (ref: { readonly environmentId: string; readonly threadId: string }) =>
+  `${ref.environmentId}:${ref.threadId}`;
+// Kept alive so a shell set before its tracker mounts is still there when it does.
+const shellAtom = Atom.family((_key: string) =>
+  Atom.make<VisitedShell | null>(null).pipe(Atom.keepAlive),
+);
 
 const AS_OF = "2026-12-11T15:00:00.000Z";
 /** Five seconds after `AS_OF`: the end of an undo window opened then. */
@@ -307,21 +357,50 @@ function Harness(props: {
   readonly chime?: () => void;
   readonly onOpenThread?: (card: CeoCard) => void;
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
+  readonly onAnswered?: (card: CeoCard) => void;
+  /** What the page shows beside the card on screen. */
+  readonly renderBeside?: (card: CeoCard) => ReactNode;
 }) {
   const current = useSyncExternalStore(props.server.subscribe, props.server.getLine);
   const shown = useCeoShownCard(current);
   return (
-    <CeoCardView
-      line={current}
-      shown={shown}
-      keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-      canAct
-      act={props.server.act}
-      undo={props.server.undo}
-      onOpenThread={props.onOpenThread ?? (() => undefined)}
-      onWorkStarted={props.onWorkStarted ?? (() => undefined)}
-      onGesture={() => undefined}
-      chime={props.chime ?? (() => undefined)}
+    <>
+      {shown.card === null ? null : props.renderBeside?.(shown.card)}
+      <CeoCardView
+        line={current}
+        shown={shown}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        canAct
+        act={props.server.act}
+        undo={props.server.undo}
+        onOpenThread={props.onOpenThread ?? (() => undefined)}
+        onWorkStarted={props.onWorkStarted ?? (() => undefined)}
+        onAnswered={props.onAnswered ?? (() => undefined)}
+        onGesture={() => undefined}
+        chime={props.chime ?? (() => undefined)}
+      />
+    </>
+  );
+}
+
+const VISITS_ENVIRONMENT = EnvironmentId.make("environment-ceo-visits");
+const visitRef = (threadId: string): ScopedThreadRef => ({
+  environmentId: VISITS_ENVIRONMENT,
+  threadId: ThreadId.make(threadId),
+});
+
+/** CEO mode's page as far as visits go: the thread beside the card, and answers recorded. */
+function VisitingPage(props: { readonly server: FakeCeoServer }) {
+  const recordVisit = useRecordThreadVisit();
+  return (
+    <Harness
+      server={props.server}
+      renderBeside={(shownCard) => (
+        <CeoVisitAfterDwell threadId={shownCard.threadId}>
+          <ThreadVisitWatermark threadRef={visitRef(shownCard.threadId)} />
+        </CeoVisitAfterDwell>
+      )}
+      onAnswered={(target) => recordVisit(visitRef(target.threadId))}
     />
   );
 }
@@ -797,5 +876,167 @@ describe("CeoCardView", () => {
     server.arrive(card("thread-y", "Review the dependency bump"));
     await expect.element(shownCardTitle()).toHaveTextContent("Review the dependency bump");
     expect(chime).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows what each option sends, all of it on request, and the loose ends nobody owns or that cost money first", async () => {
+    const sendsLong =
+      "Ship the search page behind its flag, run the end-to-end suite against the preview, " +
+      "and post the before and after screenshots in the pull request before you merge it.";
+    const written = readyBrief("thread-m", "The new search page works on the preview.", []);
+    if (written.status !== "ready") throw new Error("the brief should be written");
+    const brief: CeoBriefState = {
+      status: "ready",
+      brief: {
+        ...written.brief,
+        options: [
+          { label: "Ship it", messageToThread: sendsLong, after: "keep", snoozeUntil: null },
+          { label: "Call it done", messageToThread: null, after: "settle", snoozeUntil: null },
+        ],
+        looseEnds: [
+          {
+            kind: "pr",
+            what: "The docs pull request waits on review",
+            evidence: "Its pull request is open with no reviewer.",
+            coveredBy: "The nightly review",
+          },
+          {
+            kind: "branch",
+            what: "The spike branch was never deleted",
+            evidence: "The branch is still on the remote.",
+            coveredBy: null,
+          },
+          {
+            kind: "resource",
+            what: "A preview database is still running",
+            evidence: "The thread created it and never removed it.",
+            coveredBy: null,
+          },
+        ],
+      },
+    };
+    const server = new FakeCeoServer(line([card("thread-m", "Build the search page", { brief })]));
+    await using screen = await render(<Harness server={server} />);
+
+    const message = screen.getByText(sendsLong);
+    await expect.element(message).toBeVisible();
+    const lines = () => {
+      const element = message.element();
+      return Math.round(
+        element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight),
+      );
+    };
+    expect(lines()).toBe(1);
+    const more = screen.getByRole("button", { name: "Message for Ship it" });
+    await expect.element(more).toHaveAttribute("aria-expanded", "false");
+    // Only an option that sends something has a message to open.
+    await expect
+      .element(screen.getByRole("button", { name: "Message for Call it done" }))
+      .not.toBeInTheDocument();
+    await more.click();
+    await expect.element(more).toHaveAttribute("aria-expanded", "true");
+    expect(lines()).toBeGreaterThan(1);
+
+    const looseEnds = screen.getByRole("region", { name: "Loose ends" }).getByRole("listitem");
+    await expect.element(looseEnds.nth(0)).toHaveTextContent(/A preview database is still running/);
+    await expect.element(looseEnds.nth(0)).toHaveTextContent(/No owner.*Costs money/);
+    await expect.element(looseEnds.nth(1)).toHaveTextContent(/The spike branch was never deleted/);
+    await expect.element(looseEnds.nth(1)).toHaveTextContent(/No owner/);
+    await expect
+      .element(looseEnds.nth(2))
+      .toHaveTextContent(/The docs pull request waits on review/);
+    await expect.element(looseEnds.nth(2)).toHaveTextContent(/Covered by The nightly review/);
+
+    // Still one press to pick.
+    await userEvent.keyboard("1");
+    await expect.element(screen.getByText("All 18 working")).toBeVisible();
+    expect(server.acts).toEqual([
+      { threadId: "thread-m", action: { kind: "option", index: 0 }, via: "key" },
+    ]);
+  });
+
+  it("leaves a thread unvisited while its card is skipped past, and visits it once the card stays in front or is answered", async () => {
+    const lastVisit = "2026-12-11T14:00:00.000Z";
+    const finished = "2026-12-11T14:30:00.000Z";
+    const titles = [
+      "Tidy the changelog",
+      "Bump the test runner",
+      "Fix the date picker",
+      "Rename the config flag",
+      "Trim the bundle",
+    ];
+    const ids = titles.map((_, index) => `thread-visit-${index + 1}`);
+    // Each run finished after its last visit, so the sidebar marks it finished until a visit.
+    for (const id of ids) {
+      appAtomRegistry.set(shellAtom(shellKey(visitRef(id))), {
+        environmentId: VISITS_ENVIRONMENT,
+        id: ThreadId.make(id),
+        updatedAt: finished,
+        lastVisitedAt: lastVisit,
+        latestRun: { completedAt: finished },
+      });
+    }
+    const lastVisitedAt = () =>
+      ids.map((id) => appAtomRegistry.get(shellAtom(shellKey(visitRef(id))))?.lastVisitedAt);
+    mocks.visitRun.mockReset();
+    // The server moves the thread's watermark to the visit, as its shell then shows.
+    mocks.visitRun.mockImplementation((_registry, call) =>
+      Effect.sync(() => {
+        const atom = shellAtom(
+          shellKey({ environmentId: call.environmentId, threadId: call.input.threadId }),
+        );
+        const shell = appAtomRegistry.get(atom);
+        if (shell !== null) {
+          appAtomRegistry.set(atom, { ...shell, lastVisitedAt: call.input.visitedAt });
+        }
+      }),
+    );
+    let focused = true;
+    using _focus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    using _visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    vi.setSystemTime(Date.parse(AS_OF));
+    const server = new FakeCeoServer(
+      line(
+        ids.map((id, index) =>
+          card(id, titles[index] ?? id, {
+            brief: readyBrief(id, "It finished.", ["Ship it"]),
+          }),
+        ),
+      ),
+    );
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <VisitingPage server={server} />
+      </AppAtomRegistryProvider>,
+    );
+
+    // Five cards in three seconds: a glance at each, not a visit.
+    for (const title of titles) {
+      await expect.element(shownCardTitle()).toHaveTextContent(title);
+      await userEvent.keyboard("{ArrowRight}");
+      await act(() => vi.advanceTimersByTime(600));
+    }
+    await expect.element(shownCardTitle()).toHaveTextContent("Tidy the changelog");
+    expect(lastVisitedAt()).toEqual(ids.map(() => lastVisit));
+    expect(mocks.visitRun).not.toHaveBeenCalled();
+
+    // Time with the window in the back does not count toward staying on a card.
+    focused = false;
+    await act(() => window.dispatchEvent(new Event("blur")));
+    await act(() => vi.advanceTimersByTime(CEO_VISIT_DWELL_MS * 2));
+    focused = true;
+    await act(() => window.dispatchEvent(new Event("focus")));
+    expect(mocks.visitRun).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTime(CEO_VISIT_DWELL_MS));
+    await expect
+      .poll(lastVisitedAt)
+      .toEqual([finished, lastVisit, lastVisit, lastVisit, lastVisit]);
+
+    // An answer counts at once.
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(shownCardTitle()).toHaveTextContent("Bump the test runner");
+    await userEvent.keyboard("1");
+    await expect.element(shownCardTitle()).toHaveTextContent("Fix the date picker");
+    await expect.poll(lastVisitedAt).toEqual([finished, finished, lastVisit, lastVisit, lastVisit]);
   });
 });

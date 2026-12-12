@@ -4,6 +4,7 @@ import {
   type CeoCard,
   type CeoCardAction,
   type CeoLine,
+  type CeoLooseEnd,
   type CeoOptionKeybindingCommand,
   type KeybindingCommand,
   type ThreadId,
@@ -98,6 +99,8 @@ export interface CeoPick {
   readonly action: Extract<CeoCardAction, { readonly kind: "option" | "choice" }>;
   readonly label: string;
   readonly recommended: boolean;
+  /** What picking it sends the thread's agent as the user's message; null when it sends none. */
+  readonly message: string | null;
 }
 
 const sendsMessage = (option: CeoBriefOption) => (option.messageToThread?.trim() ?? "") !== "";
@@ -117,6 +120,7 @@ export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
         action: { kind: "choice", index },
         label: choice.label,
         recommended: false,
+        message: null,
       }));
     }
   }
@@ -124,22 +128,37 @@ export function ceoCardPicks(card: CeoCard): ReadonlyArray<CeoPick> {
   const allows = ceoCardAllows(card);
   const { options, recommended } = card.brief.brief;
   return options.flatMap((option, index): ReadonlyArray<CeoPick> => {
-    const taken = sendsMessage(option)
-      ? allows.reply
-      : option.after === "settle"
-        ? allows.settle
-        : option.after === "snooze"
-          ? allows.snooze
-          : true;
+    const message = sendsMessage(option) ? option.messageToThread : null;
+    const taken =
+      message !== null
+        ? allows.reply
+        : option.after === "settle"
+          ? allows.settle
+          : option.after === "snooze"
+            ? allows.snooze
+            : true;
     if (!taken) return [];
     return [
       {
         action: { kind: "option", index },
         label: option.label,
         recommended: recommended === index,
+        message,
       },
     ];
   });
+}
+
+/**
+ * The brief's loose ends, the ones nobody owns first and then the resources left running, which
+ * usually cost money: those are the ones that slip. Otherwise in the writer's order.
+ */
+export function ceoLooseEndsFirst(
+  looseEnds: ReadonlyArray<CeoLooseEnd>,
+): ReadonlyArray<CeoLooseEnd> {
+  const weight = (end: CeoLooseEnd) =>
+    (end.coveredBy === null ? 2 : 0) + (end.kind === "resource" ? 1 : 0);
+  return looseEnds.toSorted((a, b) => weight(b) - weight(a));
 }
 
 export type CeoKeyIntent =

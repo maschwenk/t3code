@@ -21,6 +21,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { useRecordThreadVisit } from "../chat/ThreadVisitWatermark";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
@@ -32,6 +33,7 @@ import { type CeoCallOutcome, CeoCardView, useCeoShownCard } from "./CeoCardView
 import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
 import { CeoThreadPane } from "./CeoThreadPane";
 import { CEO_VIEW_MODES_READY, type CeoViewMode, useCeoViewMode } from "./ceoViewMode";
+import { CeoVisitAfterDwell } from "./CeoVisitAfterDwell";
 
 const isCeoModeError = Schema.is(CeoModeError);
 
@@ -131,6 +133,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const act = useAtomCommand(ceoMode.act, { label: "CEO mode card action", reportFailure: false });
   const undo = useAtomCommand(ceoMode.undo, { label: "CEO mode undo", reportFailure: false });
   const [viewMode, setViewMode] = useCeoViewMode();
+  const recordVisit = useRecordThreadVisit();
   const line = live.data?.line ?? null;
   const fleet = live.data?.fleet ?? null;
   const shown = useCeoShownCard(line);
@@ -149,8 +152,13 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" data-ceo-mode>
       <CeoModeHeader>
         {line === null ? null : (
-          <p className="shrink-0 text-sm text-muted-foreground tabular-nums">
-            {gt`${{ toGo: line.toGo }} to go · ${{ working: line.working }} working`}
+          // At phone width the mode switch needs the room, so only the count of cards stays.
+          <p className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
+            {gt`${{ toGo: line.toGo }} to go`}
+            <span className="max-sm:hidden">
+              {" "}
+              <span aria-hidden>·</span> {gt`${{ working: line.working }} working`}
+            </span>
           </p>
         )}
         <div className="min-w-0 flex-1" />
@@ -198,10 +206,12 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
           {/* Below md there is room for one thing, and the card is that thing. */}
           {card === null ? null : (
             <div className="hidden min-h-0 min-w-0 flex-1 flex-col border-r md:flex">
-              <CeoThreadPane
-                threadRef={scopeThreadRef(environmentId, card.threadId)}
-                onOpenFull={() => openThread(card)}
-              />
+              <CeoVisitAfterDwell threadId={card.threadId}>
+                <CeoThreadPane
+                  threadRef={scopeThreadRef(environmentId, card.threadId)}
+                  onOpenFull={() => openThread(card)}
+                />
+              </CeoVisitAfterDwell>
             </div>
           )}
           <aside
@@ -242,6 +252,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 )
               }
               onOpenThread={openThread}
+              onAnswered={(target) => recordVisit(scopeThreadRef(environmentId, target.threadId))}
               onGesture={armCeoChime}
               chime={playCeoChime}
             />
