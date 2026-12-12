@@ -28,15 +28,34 @@ const card = (overrides: Partial<CeoCardContext> = {}): CeoCardContext => ({
   question: null,
   questionUnread: false,
   options: [
-    { label: "Merge it", messageToThread: "merge the PR", after: "keep", snoozeUntil: null },
+    {
+      label: "Merge it",
+      messageToThread: "merge the PR",
+      after: "keep",
+      snoozeUntil: null,
+      outsideEffect: null,
+    },
     {
       label: "Merge, check tomorrow",
       messageToThread: "merge it",
       after: "snooze",
       snoozeUntil: "2026-12-11T15:00:00.000Z",
+      outsideEffect: null,
     },
-    { label: "Done here", messageToThread: null, after: "settle", snoozeUntil: null },
-    { label: "Not now", messageToThread: null, after: "keep", snoozeUntil: null },
+    {
+      label: "Done here",
+      messageToThread: null,
+      after: "settle",
+      snoozeUntil: null,
+      outsideEffect: null,
+    },
+    {
+      label: "Not now",
+      messageToThread: null,
+      after: "keep",
+      snoozeUntil: null,
+      outsideEffect: null,
+    },
   ],
   settled: false,
   ...overrides,
@@ -282,7 +301,13 @@ describe("card actions", () => {
     assert.strictEqual(planCeoAction({ kind: "reply", text: " /LOGOUT " }, card()).kind, "refused");
     const logoutOption = card({
       options: [
-        { label: "Sign out", messageToThread: "/logout", after: "keep", snoozeUntil: null },
+        {
+          label: "Sign out",
+          messageToThread: "/logout",
+          after: "keep",
+          snoozeUntil: null,
+          outsideEffect: null,
+        },
       ],
     });
     assert.strictEqual(planCeoAction({ kind: "option", index: 0 }, logoutOption).kind, "refused");
