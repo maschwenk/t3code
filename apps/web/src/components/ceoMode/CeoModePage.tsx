@@ -35,7 +35,7 @@ import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
 import { createCeoSessionTally } from "./ceoSessionTally";
 import { CeoThreadPane } from "./CeoThreadPane";
 import { type CeoViewMode, ceoViewModesReady, useCeoViewMode } from "./ceoViewMode";
-import { CeoVisitAfterDwell } from "./CeoVisitAfterDwell";
+import { CeoVisitAfterDwell, useCeoVoiceActionVisit } from "./CeoVisitAfterDwell";
 import { launchCardIntoFleet } from "./motivators/ceoFleetLaunch";
 import { CeoVoicePanel, CeoVoiceStoppedNote } from "./voice/CeoVoicePanel";
 import { useCeoVoice } from "./voice/useCeoVoice";
@@ -144,6 +144,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const voiceAvailable = useCeoVoiceAvailable(environmentId);
   const [viewMode, setViewMode] = useCeoViewMode(voiceAvailable);
   const recordVisit = useRecordThreadVisit();
+  const visitOnVoiceAction = useCeoVoiceActionVisit(environmentId);
   const line = live.data?.line ?? null;
   const fleet = live.data?.fleet ?? null;
   const switchedOff = isCeoModeError(live.failure) && live.failure.reason === "disabled";
@@ -163,7 +164,10 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
       setVoiceStopped(ended);
       setViewMode("text");
     },
-    onAction: (action) => tally.countVoice(action),
+    onAction: (action) => {
+      tally.countVoice(action);
+      visitOnVoiceAction(action);
+    },
   });
   const voiceView = voice.view;
   // While voice is on, the screen shows the card it is on, so what is said acts on what is shown.

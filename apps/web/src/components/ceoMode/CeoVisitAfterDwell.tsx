@@ -1,8 +1,11 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { isDocumentViewed, subscribeDocumentActivity } from "../../lib/documentActivity";
 import { CountsAsVisitContext } from "../chat/backgroundThread";
+import { useRecordThreadVisit } from "../chat/ThreadVisitWatermark";
 
 /** How long a card stays in front of the user before its thread counts as visited. */
 export const CEO_VISIT_DWELL_MS = 5_000;
@@ -29,4 +32,17 @@ export function CeoVisitAfterDwell(props: {
       {props.children}
     </CountsAsVisitContext>
   );
+}
+
+/**
+ * An answer, settle or snooze the voice takes on a card counts as acting on it, as a click does, so
+ * its thread counts as visited at once. A skip or open (`done`) and a `stale` action change nothing.
+ */
+export function useCeoVoiceActionVisit(
+  environmentId: EnvironmentId,
+): (action: CeoVoiceAction) => void {
+  const recordVisit = useRecordThreadVisit();
+  return (action) => {
+    if (action.outcome === "pending") recordVisit(scopeThreadRef(environmentId, action.threadId));
+  };
 }

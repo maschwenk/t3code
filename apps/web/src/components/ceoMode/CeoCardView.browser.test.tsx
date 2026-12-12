@@ -1,3 +1,4 @@
+import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
 import {
   CEO_QUESTION_UNREAD_REASON,
   type CeoActResult,
@@ -17,7 +18,7 @@ import {
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
-import { type ReactNode, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -35,7 +36,11 @@ import {
   useCeoShownCard,
 } from "./CeoCardView";
 import { type CeoSessionTallyStore, createCeoSessionTally } from "./ceoSessionTally";
-import { CEO_VISIT_DWELL_MS, CeoVisitAfterDwell } from "./CeoVisitAfterDwell";
+import {
+  CEO_VISIT_DWELL_MS,
+  CeoVisitAfterDwell,
+  useCeoVoiceActionVisit,
+} from "./CeoVisitAfterDwell";
 
 const mocks = vi.hoisted(() => ({
   visitRun: vi.fn<
@@ -1222,5 +1227,85 @@ describe("CeoCardView", () => {
     await userEvent.keyboard("1");
     await expect.element(shownCardTitle()).toHaveTextContent("Fix the date picker");
     await expect.poll(lastVisitedAt).toEqual([finished, finished, lastVisit, lastVisit, lastVisit]);
+  });
+});
+
+/** What the voice reports it did, one action at a time, as `useCeoVoice` hands each to the page. */
+class FakeVoiceActions {
+  private readonly listeners = new Set<(action: CeoVoiceAction) => void>();
+
+  readonly subscribe = (listener: (action: CeoVoiceAction) => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  report(threadId: string, outcome: CeoVoiceAction["outcome"]) {
+    const pending = outcome === "pending";
+    const action: CeoVoiceAction = {
+      key: `voice-${threadId}`,
+      threadId: ThreadId.make(threadId),
+      title: threadId,
+      outcome,
+      summary: pending ? "Ship it" : "Skipped",
+      actionId: pending ? `action-${threadId}` : null,
+      undoUntilMs: pending ? Date.parse(COMMITS_AT) : null,
+    };
+    for (const listener of this.listeners) listener(action);
+  }
+}
+
+/** CEO mode's page as far as the voice's visits go. */
+function VoiceVisitingPage(props: { readonly voice: FakeVoiceActions }) {
+  const visitOnVoiceAction = useCeoVoiceActionVisit(VISITS_ENVIRONMENT);
+  useEffect(() => props.voice.subscribe(visitOnVoiceAction), [props.voice, visitOnVoiceAction]);
+  return null;
+}
+
+describe("CEO mode voice actions", () => {
+  it("visit a thread at once when the voice answers its card, but not when the voice skips it or changes nothing", async () => {
+    const lastVisit = "2026-12-11T14:00:00.000Z";
+    const finished = "2026-12-11T14:30:00.000Z";
+    const ids = ["thread-voice-answered", "thread-voice-skipped", "thread-voice-stale"];
+    // Each run finished after its last visit, so the sidebar marks it finished until a visit.
+    for (const id of ids) {
+      appAtomRegistry.set(shellAtom(shellKey(visitRef(id))), {
+        environmentId: VISITS_ENVIRONMENT,
+        id: ThreadId.make(id),
+        updatedAt: finished,
+        lastVisitedAt: lastVisit,
+        latestRun: { completedAt: finished },
+      });
+    }
+    const lastVisitedAt = () =>
+      ids.map((id) => appAtomRegistry.get(shellAtom(shellKey(visitRef(id))))?.lastVisitedAt);
+    mocks.visitRun.mockReset();
+    // The server moves the thread's watermark to the visit, as its shell then shows.
+    mocks.visitRun.mockImplementation((_registry, call) =>
+      Effect.sync(() => {
+        const atom = shellAtom(
+          shellKey({ environmentId: call.environmentId, threadId: call.input.threadId }),
+        );
+        const shell = appAtomRegistry.get(atom);
+        if (shell !== null) {
+          appAtomRegistry.set(atom, { ...shell, lastVisitedAt: call.input.visitedAt });
+        }
+      }),
+    );
+    const voice = new FakeVoiceActions();
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <VoiceVisitingPage voice={voice} />
+      </AppAtomRegistryProvider>,
+    );
+
+    await act(() => {
+      voice.report("thread-voice-skipped", "done");
+      voice.report("thread-voice-stale", "stale");
+      voice.report("thread-voice-answered", "pending");
+    });
+    await expect.poll(lastVisitedAt).toEqual([finished, lastVisit, lastVisit]);
+    expect(mocks.visitRun).toHaveBeenCalledOnce();
   });
 });
