@@ -38,6 +38,7 @@ export const CeoOptionThen = Schema.Literals(["keep", "snooze", "settle"]);
 export type CeoOptionThen = typeof CeoOptionThen.Type;
 
 export const CEO_OPTION_LABEL_MAX_LENGTH = 48;
+export const CEO_OPTION_OUTSIDE_EFFECT_MAX_LENGTH = 240;
 export const CEO_BRIEF_MAX_OPTIONS = 4;
 /** Why a card whose question CEO mode has not read takes only skip and open. */
 export const CEO_QUESTION_UNREAD_REASON =
@@ -52,6 +53,14 @@ export const CeoBriefOption = Schema.Struct({
   after: CeoOptionThen,
   /** With `after: "snooze"`: when the thread wakes. Null snoozes to 8 AM tomorrow. */
   snoozeUntil: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /**
+   * What picking it makes the agent do outside the thread in the user's name, such as posting a
+   * message, closing a pull request, creating a key or spending money. It quotes text to be posted,
+   * or says that text isn't visible. Null when the option does nothing outside the thread.
+   */
+  outsideEffect: Schema.NullOr(
+    Schema.String.check(Schema.isMaxLength(CEO_OPTION_OUTSIDE_EFFECT_MAX_LENGTH)),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 }).pipe(Schema.encodeKeys({ after: "then" }));
 export type CeoBriefOption = typeof CeoBriefOption.Type;
 

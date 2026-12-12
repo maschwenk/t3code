@@ -76,6 +76,10 @@ export function clipOptionLabel(label: string): string {
 const SUMMARY_WAIT = "20 seconds";
 const PILL_WAIT = "30 seconds";
 
+// Null would claim the option does nothing outside the thread, which this writer can't know.
+const UNCHECKED_OUTSIDE_EFFECT =
+  "Not checked: written from the run summary, so what this does outside the thread is unknown.";
+
 const SETTLED_NEEDS: Record<SettledTooEarlySignal, string> = {
   open_pull_request: "Settled with a pull request still open. Leave it settled?",
   asks: "Settled right after asking you something. Leave it settled?",
@@ -138,6 +142,7 @@ export const makeSummaryWriter: Effect.Effect<
       messageToThread: pill.message,
       after: "keep" as const,
       snoozeUntil: null,
+      outsideEffect: UNCHECKED_OUTSIDE_EFFECT,
     }));
     const headline = summary ?? thread.title;
     const needs =
