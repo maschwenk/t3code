@@ -178,13 +178,14 @@ export function ceoCardChoices(card: CeoCard): ReadonlyArray<CeoCardChoice> {
           ? allows.snooze
           : true;
     if (!taken) return [];
+    const outsideEffect = option.outsideEffect?.trim() ?? "";
     return [
       {
         label: option.label,
         action: { kind: "option", index },
         recommended: index === recommended,
         message: sends ? message : null,
-        outsideEffect: null,
+        outsideEffect: outsideEffect === "" ? null : outsideEffect,
       },
     ];
   });

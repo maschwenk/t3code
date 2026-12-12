@@ -44,8 +44,19 @@ const T0 = Date.parse("2026-12-11T15:00:00.000Z");
 const at = (secondsAfterT0: number) => new Date(T0 + secondsAfterT0 * 1000).toISOString();
 const CARD = { width: 360, height: 560 };
 
-function option(label: string, message: string | null, after: CeoBriefOption["after"]) {
-  return { label, messageToThread: message, after, snoozeUntil: null } satisfies CeoBriefOption;
+function option(
+  label: string,
+  message: string | null,
+  after: CeoBriefOption["after"],
+  outsideEffect: string | null = null,
+) {
+  return {
+    label,
+    messageToThread: message,
+    after,
+    snoozeUntil: null,
+    outsideEffect,
+  } satisfies CeoBriefOption;
 }
 
 function brief(threadId: string, overrides: Partial<CeoBrief> = {}): CeoBrief {
@@ -548,6 +559,32 @@ describe("what a card shows", () => {
       ["Hold at 10%", false, "Keep the flag at 10% and check again tomorrow."],
       ["Leave it settled", false, null],
     ]);
+  });
+
+  it("marks an answer that acts outside the thread, and a settle swipe still only settles", () => {
+    const posts = 'Posts on the community forum as you: "Version 2.4 is out."';
+    const announce = card("r", {
+      brief: {
+        status: "ready",
+        brief: brief("r", {
+          options: [
+            option("Publish now", "Publish the notes and post the announcement.", "keep", posts),
+            option("Wait for Friday", "Hold the notes until Friday.", "snooze", "  "),
+          ],
+          recommended: 0,
+        }),
+      },
+    });
+
+    expect(ceoCardChoices(announce).map((choice) => [choice.label, choice.outsideEffect])).toEqual([
+      ["Publish now", posts],
+      ["Wait for Friday", null],
+    ]);
+    // The recommended answer would post in the user's name; the swipe never picks it.
+    const swipe = ceoSwipeAction("right");
+    expect(swipe).toEqual({ kind: "settle" });
+    expect(ceoTallyKind(swipe, announce)).toBe("settled");
+    expect(ceoSwipeBlocked("right", ceoCardAllows(announce))).toBe(false);
   });
 
   it("lists the loose ends nobody owns or that are left running first", () => {
