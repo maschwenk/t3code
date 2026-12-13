@@ -6,6 +6,17 @@ import * as SqlClient from "effect/sql/SqlClient";
 // the latest; upstream's migrations from there run, and 136 adds the columns if missing.
 const FORK_RECORDED_IDS = [59, 68, 81, 99, 126] as const;
 
+/** Mirrors the startup delete for read-only preflight. The ledger is ordered by migration id. */
+export function reconciledForkHistory(
+  recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+) {
+  const last = recorded.at(-1);
+  return last?.name === "ScheduledTaskEndConditions" &&
+    FORK_RECORDED_IDS.some((id) => id === last.id)
+    ? recorded.slice(0, -1)
+    : recorded;
+}
+
 export const reconcileForkMigration = Effect.fn("reconcileForkMigration")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`

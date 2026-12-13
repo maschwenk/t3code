@@ -65,6 +65,8 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly accountEmail?: string;
+  readonly defaultInstance?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -74,7 +76,9 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
     yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), { recursive: true });
     yield* fs.writeFileString(
       path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
-      "instance-token",
+      input.accountEmail
+        ? JSON.stringify({ id_token_email: input.accountEmail })
+        : "instance-token",
     );
   }
   const executablePath = path.join(root, "agy");
@@ -82,6 +86,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   yield* fs.chmod(executablePath, 0o755);
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
+    defaultInstance: input.defaultInstance ?? true,
     authMethod: "oauth-personal",
     environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
     executable: Effect.succeed({
@@ -155,6 +160,27 @@ describe("Antigravity usage limits", () => {
         });
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
+        const named = yield* probeWith({
+          defaultInstance: false,
+          signedIn: false,
+          script: `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+        });
+        expect(named.windows).toHaveLength(0);
+        expect(named.unavailable?.reason).toBe("unsupported");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("deduplicates the same account across CLI and live session readings", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const cli = yield* probeWith({
+          accountEmail: "Someone@Example.com",
+          script: `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+        });
+        const session = yield* fixture();
+        const live = yield* session.probe;
+        expect(cli.credentialFingerprint).toBe(live.credentialFingerprint);
+        expect(JSON.stringify(cli)).not.toContain("example.com");
       }).pipe(Effect.scoped),
     );
 
@@ -273,6 +299,7 @@ describe("Antigravity usage limits", () => {
         }
         const usage = yield* makeAntigravityUsageProbe({
           profileDirectory,
+          defaultInstance: true,
           authMethod: authMethod ?? "oauth-personal",
           environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
           executable: Effect.die("not spawned"),
@@ -389,6 +416,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
   );
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
+    defaultInstance: false,
     authMethod: options.authMethod ?? "oauth-personal",
     environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
     executable: Effect.succeed({ executablePath: "agy", version: "1.5.21" }),

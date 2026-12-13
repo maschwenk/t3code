@@ -245,6 +245,7 @@ function antigravityUsageOutputToLimits(
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
+  readonly defaultInstance: boolean;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly isProcessAlive?: (pid: number) => boolean;
   readonly environment: NodeJS.ProcessEnv;
@@ -282,7 +283,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         )
       : Effect.undefined;
 
-  // Older runtimes expose quotas only through the language server of a running session.
+  // A running session can identify its own quotas even when the CLI has no profile sign-in.
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
   const crypto = yield* Digest.Digest;
   const isAlive = input.isProcessAlive ?? isProcessAlive;
@@ -330,7 +331,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     return summaryWindows((yield* decodeLocalSummary(response)).response, requestedAt);
   });
 
-  const readLegacySession = Effect.fn("AntigravityUsageProbe.readLegacySession")(function* (
+  const fingerprint = (email: string | undefined) =>
+    sha256(
+      email
+        ? `google-account-email\0${email.toLowerCase()}`
+        : `antigravity-profile\0${input.profileDirectory}`,
+    ).pipe(Effect.provideService(Digest.Digest, crypto));
+
+  const readLiveSession = Effect.fn("AntigravityUsageProbe.readLiveSession")(function* (
     checkedAt: string,
   ) {
     const email = (yield* accountEmail)?.toLowerCase();
@@ -338,12 +346,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       if (email && session.email !== email) continue;
       const windows = yield* readSession(session.port).pipe(Effect.orElseSucceed(() => []));
       if (windows.length === 0) continue;
-      const account = session.email
-        ? `google-account-email\0${session.email}`
-        : `antigravity-profile\0${input.profileDirectory}`;
-      const credentialFingerprint = yield* sha256(account).pipe(
-        Effect.provideService(Digest.Digest, crypto),
-      );
+      const credentialFingerprint = yield* fingerprint(session.email);
       hasReading = true;
       return {
         checkedAt,
@@ -367,6 +370,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     const hasToken = yield* fs.exists(tokenPath);
     if (!hasToken) {
       yield* fs.remove(usageTokenPath, { force: true });
+      // The terminal sign-in can belong to another account than this named instance.
+      if (!input.defaultInstance) return yield* readLiveSession(checkedAt);
       // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
       if (input.authMethod !== "oauth-personal") {
         return makeUnavailableUsageLimits({
@@ -381,7 +386,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       executable.version !== null &&
       compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
     ) {
-      return yield* readLegacySession(checkedAt);
+      return yield* readLiveSession(checkedAt);
     }
     yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
     if (hasToken) {
@@ -416,7 +421,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    if (Number(exitCode) === 0) {
+      const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
+      if (!hasToken || limits.unavailable) return limits;
+      const email = yield* accountEmail;
+      return email ? { ...limits, credentialFingerprint: yield* fingerprint(email) } : limits;
+    }
     if (/please sign in/i.test(stderr.text)) {
       return makeUnavailableUsageLimits({
         checkedAt,
@@ -426,7 +436,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
-      return yield* readLegacySession(checkedAt);
+      return yield* readLiveSession(checkedAt);
     }
     return yield* Effect.logWarning("Antigravity usage read failed.", {
       exitCode: Number(exitCode),

@@ -1,6 +1,7 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  defaultInstanceIdForDriver,
   AntigravitySettings,
   ProviderDriverKind,
   type ProviderInstallState,
@@ -1090,6 +1091,7 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     const usage = yield* makeAntigravityUsageProbe({
+      defaultInstance: instanceId === defaultInstanceIdForDriver(DRIVER),
       profileDirectory,
       authMethod: auth.authMethod,
       environment: processEnvironment,

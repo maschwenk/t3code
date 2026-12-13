@@ -98,6 +98,20 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
           .status,
       ).toBe("ready");
 
+      // Preflight must recognize the same fork schedule migration as startup without changing it.
+      db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 126");
+      insert.run(126, "ScheduledTaskEndConditions");
+      expect(preflight().status).toBe("ready");
+      expect(
+        db.prepare("SELECT name FROM effect_sql_migrations WHERE migration_id = 126").get(),
+      ).toMatchObject({
+        name: "ScheduledTaskEndConditions",
+      });
+      insert.run(127, "ScheduledRunPromptIndex");
+      expect(preflight().status).toBe("blocked");
+
+      db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 126");
+      for (const [id, name] of migrationManifest) if (id >= 126) insert.run(id, name);
       const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
       insert.run(newerId, "FromNightly");
       db.close();

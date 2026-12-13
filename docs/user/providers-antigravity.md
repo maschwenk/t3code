@@ -57,7 +57,7 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-- With a Google sign-in and [usage access](./usage.md) allowed, **Usage → Limits** shows your five-hour and weekly allowances for Gemini and the shared Claude/GPT pool. On Antigravity 1.5.22 or later, T3 Code runs `agy usage` with the instance's sign-in. On older versions, limits refresh while a session is running and keep the last reading when it ends.
+- With a Google sign-in and [usage access](./usage.md) allowed, **Usage → Limits** shows your five-hour and weekly allowances for Gemini and the shared Claude/GPT pool. On Antigravity 1.5.22 or later, T3 Code runs `agy usage` with the instance's sign-in. On older versions, or when a separate profile has no sign-in file, limits refresh while a session is running and keep the last reading when it ends. Only the default profile can use the terminal’s sign-in.
 - **Usage** shows tokens and cost from Antigravity's local history.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).
