@@ -1,4 +1,5 @@
 import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
+import { mFallback, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
@@ -163,6 +164,43 @@ describe("buildProjectGroups", () => {
     },
   );
 
+  it("translates default scratch names in separate groups and keeps custom titles", () => {
+    const bracketed: M = (encodedMsg, options) => {
+      const english = mFallback(encodedMsg, options);
+      return `[${english}]` as typeof english;
+    };
+    const groups = buildProjectGroups(
+      {
+        projects: [
+          makeProject("scratch-default", "/scratch/a", {
+            title: "No project",
+            isScratch: true,
+            repositoryIdentity: null,
+          }),
+          makeProject("scratch-named", "/scratch/b", {
+            title: "Sketches",
+            hasCustomTitle: true,
+            isScratch: true,
+            repositoryIdentity: null,
+          }),
+          makeProject("scratch-reset", "/scratch/c", {
+            title: "No project",
+            hasCustomTitle: true,
+            isScratch: true,
+            repositoryIdentity: null,
+          }),
+        ],
+        settings: settings("repository"),
+      },
+      bracketed,
+    );
+    expect(groups.map((group) => group.label)).toEqual([
+      "[No project]",
+      "Sketches",
+      "[No project]",
+    ]);
+  });
+
   it("preserves every physical clone as a selectable member in repository modes", () => {
     const projects = [
       makeProject("t3code", "/work/t3code"),
@@ -218,6 +256,16 @@ describe("buildProjectGroups", () => {
       "remote-app",
     );
     expect(representativeOf([archivedTool, app])).toBe("old-tool");
+
+    const archivedRoot = { ...root, archivedAt: "2026-04-01T00:00:00.000Z" };
+    expect(representativeOf([archivedRoot, app, remoteRoot])).toBe("remote-root");
+    expect(representativeOf([archivedRoot, remoteApp], environmentId)).toBe("remote-app");
+    expect(
+      representativeOf(
+        [archivedRoot, { ...remoteApp, archivedAt: "2026-04-01T00:00:00.000Z" }],
+        environmentId,
+      ),
+    ).toBe("workspace");
 
     // A new thread with no current or last-used project starts from the first project's group.
     const all = [archivedTool, app, remoteApp, remoteRoot, root];

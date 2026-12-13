@@ -57,6 +57,7 @@ const makeScope = (
 });
 
 interface ThreadFixture {
+  readonly linkOrigin?: OrchestrationV2ThreadProjection["thread"]["linkOrigin"];
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   readonly archivedAt?: string | null;
@@ -250,6 +251,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     }),
   );
   const refreshStatus = vi.fn((_: string) => Effect.die("refreshStatus stub"));
+  const refreshAfterCheckout = vi.fn((_: string) => Effect.void);
   const runForThread = vi.fn((input: { readonly worktreePath: string }) => {
     switch (options.setupScript ?? "started") {
       case "no-script":
@@ -317,6 +319,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         }),
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshStatus,
+          refreshAfterCheckout,
         } satisfies Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>),
         NodeServices.layer,
         NodeCrypto.layer,
@@ -342,6 +345,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     scope,
     listRefs,
     dispatch,
+    refreshAfterCheckout,
     fetchWorktreeBaseCommit,
     createWorktree,
     removeWorktree,
@@ -476,6 +480,23 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
+  it.effect("skips the setup script when the handoff lacks project command permission", () => {
+    const harness = makeHarness({
+      thread: {
+        linkOrigin: {
+          sessionId: "mcp-session:linked",
+          label: "Linked laptop",
+          access: "auto-accept-edits",
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/linked" });
+      expect(result.setupScript).toEqual({ status: "skipped" });
+      expect(harness.runForThread).not.toHaveBeenCalled();
+    });
+  });
+
   it.effect("runs the setup script even when interrupted during the binding dispatch", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
@@ -510,5 +531,22 @@ describe("t3_worktree_handoff", () => {
       expect(harness.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ path: null }));
       expect(result.worktreePath).toBe("/worktrees/project/feature/elsewhere");
     });
+  });
+});
+
+describe("t3_worktree_status", () => {
+  // regression: #51676 status returned the recorded branch after the agent switched it in the shell
+  it.effect("reports the branch Git has checked out in the thread's worktree", () => {
+    const harness = makeHarness({
+      thread: { branch: "feature/start", worktreePath: "/worktrees/project/feature/start" },
+      currentBranch: "feature/switched",
+      git: { currentBranch: () => Effect.succeed("feature/switched") },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const result = yield* service.status(harness.scope);
+      expect(result.branch).toBe("feature/switched");
+      expect(harness.refreshAfterCheckout).toHaveBeenCalledWith("/worktrees/project/feature/start");
+    }).pipe(Effect.provide(harness.layer));
   });
 });

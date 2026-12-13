@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createOrchestrationV2TurnItemVisibility,
   isOrchestrationV2TurnItemVisible,
+  looksLikeInterimNarration,
 } from "./orchestrationV2Timeline.ts";
 
 const runId = RunId.make("run:timeline-visibility");
@@ -182,5 +183,17 @@ describe.each([
         }),
       ).toBe(row.visible);
     }
+  });
+});
+
+describe("looksLikeInterimNarration", () => {
+  it.each([
+    ["Let me check the changed files.", true],
+    ["I'm still running the build.", true],
+    ["Let me know if you want changes.", false],
+    ["Let me summarise: the build passes.", false],
+    ["No files were changed.", false],
+  ])("%j is narration: %s", (text, expected) => {
+    expect(looksLikeInterimNarration(text)).toBe(expected);
   });
 });

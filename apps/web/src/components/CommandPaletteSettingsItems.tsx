@@ -42,7 +42,7 @@ export function useCommandPaletteSettingsItems(
         ...(item.fork ? ["fork"] : []),
       ],
       title: messages(item.title),
-      description: item.fork ? gt`Settings · ${{ section }} · Fork` : gt`Settings · ${{ section }}`,
+      description: item.fork ? gt`${{ section }} · Fork` : section,
       ...(item.secondary ? { secondary: true } : {}),
       icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
       run: async () => {

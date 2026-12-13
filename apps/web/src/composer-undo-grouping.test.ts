@@ -81,6 +81,20 @@ function composer(text = "") {
       }
       return api;
     },
+    surround: (from: number, to: number, open: string, close: string) => {
+      clock += 80;
+      dispatch(state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+      clock += 80;
+      const tr = state.tr.insertText(close, to).insertText(open, from);
+      tr.setSelection(TextSelection.create(tr.doc, from + open.length, to + open.length));
+      dispatch(tr);
+      return api;
+    },
+    moveTo: (pos: number) => {
+      clock += 80;
+      dispatch(state.tr.setSelection(TextSelection.create(state.doc, pos)));
+      return api;
+    },
     undo: () => (undo(state, dispatch), api),
   };
   return api;

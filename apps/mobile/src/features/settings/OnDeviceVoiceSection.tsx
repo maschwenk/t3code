@@ -8,7 +8,7 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Progress } from "../../components/ui/Progress";
 import { m } from "../../i18n/messages";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import { PARAKEET_DOWNLOAD_BYTES, parakeet, type ParakeetModule } from "../../native/parakeet";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";

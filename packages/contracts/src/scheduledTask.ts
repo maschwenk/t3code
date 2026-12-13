@@ -111,7 +111,13 @@ export function isWebhookDedupeTemplate(template: string): boolean {
   );
 }
 
-const WebhookDedupeTemplate = Schema.String.check(Schema.makeFilter(isWebhookDedupeTemplate));
+const WebhookDedupeTemplate = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      isWebhookDedupeTemplate(value) ||
+      "Expected at least one request placeholder ({{body.<path>}}, {{headers.<name>}}, {{query.<name>}} or {{request}}), such as {{body.id}}.",
+  ),
+);
 
 const ScheduledTaskWebhookDedupe = Schema.Struct({
   replayKey: Schema.optional(WebhookDedupeTemplate),
@@ -120,7 +126,7 @@ const ScheduledTaskWebhookDedupe = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 3600 })),
   ),
 }).annotate({
-  description: "Replay and coalesce key templates. Window in seconds, default 120.",
+  description: "Key templates such as {{body.id}}. Window in seconds, default 120.",
 });
 
 export const MAX_WEBHOOK_FILTERS = 16;
@@ -282,6 +288,8 @@ export const ScheduledTask = Schema.Struct({
   // Optional so a client can read a server that predates end conditions.
   endsAt: Schema.optional(Schema.NullOr(ScheduledTaskEndsAt)),
   maxRuns: Schema.optional(Schema.NullOr(ScheduledTaskMaxRuns)),
+  /** Shell command run before each scheduled run; the run starts only if it exits 0. */
+  gateScript: Schema.optional(TrimmedNonEmptyString),
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
   /** Why the task cannot run regardless of `enabled`, such as a managed policy refusing webhooks. */
   blockedByPolicy: Schema.optionalKey(Schema.String),
@@ -390,6 +398,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Omitted: keep the stored command, or none for a new task. Null clears it. */
+  gateScript: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   createdBy: Schema.optional(OrchestrationV2Actor),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   /** Null for no end. Omitted keeps the saved value, so older clients' edits preserve it. */

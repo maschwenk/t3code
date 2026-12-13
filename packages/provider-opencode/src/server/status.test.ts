@@ -34,6 +34,7 @@ import {
   OPENCODE_2_RESPONSES,
   replayOpenCodeServer,
 } from "./probeResponses.fixture.ts";
+import { DEFAULT_VARIANT_CHOICE_ID } from "@t3tools/shared/model";
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DEFAULT_VERSION_STDOUT = "opencode 1.14.19\n";
@@ -604,7 +605,7 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         ?.capabilities?.optionDescriptors?.[0];
       NodeAssert.deepEqual(
         variant?.type === "select" ? variant.options.map((option) => option.id) : [],
-        ["low", "medium", "high", "xhigh"],
+        [DEFAULT_VARIANT_CHOICE_ID, "low", "medium", "high", "xhigh"],
       );
       NodeAssert.equal(
         variant?.type === "select"
@@ -617,12 +618,13 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       )?.capabilities?.optionDescriptors?.[0];
       const goVariantIds =
         goVariant?.type === "select" ? goVariant.options.map((option) => option.id) : [];
-      NodeAssert.deepEqual(goVariantIds, ["low", "high", "max"]);
-      NodeAssert.ok(
-        goVariant?.type === "select" &&
-          goVariant.currentValue !== undefined &&
-          goVariantIds.includes(goVariant.currentValue),
-        "an OpenCode Go model gets a default reasoning variant it lists",
+      NodeAssert.deepEqual(goVariantIds, [DEFAULT_VARIANT_CHOICE_ID, "low", "high", "max"]);
+      NodeAssert.equal(
+        goVariant?.type === "select"
+          ? goVariant.options.find((option) => option.isDefault)?.id
+          : undefined,
+        "high",
+        "an OpenCode Go model badges the default reasoning variant T3 infers",
       );
       NodeAssert.equal(runtimeMock.state.sdkClientInputs.length, 0);
     }),

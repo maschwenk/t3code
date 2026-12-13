@@ -5,6 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../test/render";
 import { ProjectFavicon, type ProjectFaviconProject } from "./ProjectFavicon";
+import "../index.css";
 
 const state = vi.hoisted(() => ({
   favicon: undefined as Atom.Atom<string | null> | undefined,

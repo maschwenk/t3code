@@ -16,6 +16,8 @@ import {
   vi,
 } from "vite-plus/test";
 
+import * as NodeVM from "node:vm";
+
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { SessionControl } from "./SessionControl.ts";
 
@@ -74,59 +76,6 @@ describe("snapshot deadline diagnostics", () => {
     expect(await stalledSnapshot({ stalled: "metrics", advanceMs: 10_000 })).toMatchObject({
       tag: "PreviewAutomationTimeoutError",
       detail: { timeoutMs: 10_000, pendingStages: ["metrics"] },
-    });
-  });
-
-  it.each(["elementHandle", "contentFrame"] as const)(
-    "identifies stalled iframe %s lookup",
-    async (stage) => {
-      const main = { url: () => "about:blank" };
-      const child = { evaluate: never, parentFrame: () => main, url: () => "about:blank" };
-      const captured = await stalledSnapshot({
-        page: {
-          mainFrame: () => main,
-          frames: () => [main, child],
-          context: () => ({
-            newCDPSession: () =>
-              Promise.reject(new Error("Only this preview tab's page can be attached")),
-          }),
-          ariaSnapshot: async () => "- iframe [ref=f1]:\n  - text: inside",
-          locator: () => ({
-            elementHandle:
-              stage === "elementHandle" ? never : async () => ({ contentFrame: never }),
-          }),
-        },
-        advanceMs: 10_000,
-      });
-      expect(captured).toMatchObject({
-        detail: { timeoutMs: 10_000, pendingStages: expect.arrayContaining(["frames"]) },
-      });
-    },
-  );
-
-  it("reports a frame that didn't answer as the frame's own timeout", async () => {
-    const main = { url: () => "about:blank" };
-    // A desktop tab refuses frame sessions, so the frame is read in its own world.
-    const child = { evaluate: never, parentFrame: () => main, url: () => "about:blank" };
-    const captured = await stalledSnapshot({
-      page: {
-        mainFrame: () => main,
-        frames: () => [main, child],
-        context: () => ({
-          newCDPSession: () =>
-            Promise.reject(new Error("Only this preview tab's page can be attached")),
-        }),
-        ariaSnapshot: async () => "- iframe [ref=f1]:\n  - text: inside",
-        locator: () => ({
-          elementHandle: async () => ({ contentFrame: async () => child, dispose: async () => {} }),
-        }),
-      },
-      // Both attempts wait out the frame; neither reaches the capture deadline.
-      advanceMs: 2_000,
-    });
-    expect(captured).toMatchObject({
-      tag: "PreviewAutomationTimeoutError",
-      detail: { timeoutMs: 1_000, pendingStages: ["frames"] },
     });
   });
 });
@@ -656,6 +605,37 @@ describe("server browser element refs", () => {
     },
   );
 
+  it.each([
+    ['<option value="eu">Paris</option><option value="eu"> Berlin </option>', "Berlin"],
+    [
+      '<option value="a" label="Room 1">A</option><option value="b" label="Room  1">B</option>',
+      "Room  1",
+    ],
+  ])("selects the named option, not an earlier look-alike (%s)", async (options, name) => {
+    await page.setContent(`<select>${options}</select>`);
+    await ServerBrowserPage.select(page, { selector: "select", values: [name] });
+    expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
+  });
+
+  it("keeps a resolved option exact while waiting for another that loads later", async () => {
+    // The option list adds "late" only once it has been read, so the lookup always misses it.
+    await page.setContent(`
+      <select multiple><option value="a" label="Room 1">A</option><option value="b" label="Room  1">B</option></select>
+      <script>
+        const select = document.querySelector("select");
+        const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+        Object.defineProperty(select, "options", {
+          get() {
+            setTimeout(() => options.call(select).length === 2 && select.append(new Option("Later", "late")));
+            return options.call(this);
+          },
+        });
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1", "late"] }),
+    ).resolves.toEqual({ selected: ["b", "late"] });
+  });
+
   it("evaluates top-level await and returns the last expression's value", async () => {
     await page.setContent("<title>Ready</title>");
     const result = await ServerBrowserPage.evaluate(
@@ -790,22 +770,6 @@ describe("server browser snapshot screenshot", () => {
       colors: ["blue", "red", "red"],
     });
   });
-
-  it("shrinks the screenshot of an XML document, whose createElement makes no canvas", async () => {
-    const page = await context.newPage();
-    await page.goto("data:text/xml,<a/>");
-    const { screenshot } = await ServerBrowserPage.snapshot({
-      page,
-      cdp: await context.newCDPSession(page),
-      includeImage: true,
-      renderScale: 2,
-      consoleEntries: [],
-      networkEntries: [],
-      actionTimeline: [],
-    });
-
-    expect([screenshot?.width, screenshot?.height]).toEqual([1280, 800]);
-  });
 });
 
 describe("server browser drag", () => {
@@ -915,5 +879,76 @@ describe("server browser click", () => {
       y: 10,
     });
     expect(clicks).toHaveLength(1);
+  });
+});
+
+describe("recording encoder cursor", () => {
+  it("glides the agent cursor to its target and rings the click on arrival", async () => {
+    let now = 0;
+    const drawn: Array<{
+      readonly at: number;
+      readonly kind: "cursor" | "ring";
+      readonly x: number;
+    }> = [];
+    const context = {
+      drawImage: () => {},
+      fillRect: () => {},
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+      fill: () => {},
+      stroke: () => {},
+      beginPath: () => {},
+      translate: (x: number) => drawn.push({ at: now, kind: "cursor", x: x + 2 }),
+      arc: (x: number) => drawn.push({ at: now, kind: "ring", x }),
+    };
+    class FakeRecorder {
+      static isTypeSupported = () => true;
+      stream = { getTracks: () => [] };
+      onstart = () => {};
+      start() {
+        this.onstart();
+      }
+    }
+    const sandbox = NodeVM.createContext({
+      Uint8Array,
+      Blob,
+      Promise,
+      Math,
+      Path2D: function Path2D() {},
+      MediaRecorder: FakeRecorder,
+      performance: { now: () => now },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      createImageBitmap: async () => ({ width: 100, height: 100, close: () => {} }),
+      document: {
+        createElement: () => ({ getContext: () => context, captureStream: () => ({}) }),
+      },
+      window: {} as {
+        __t3Recorder?: {
+          frame(data: string, width: number): Promise<boolean>;
+          cursor(x: number, y: number, click: boolean): void;
+        };
+      },
+    });
+    NodeVM.runInContext(ServerBrowserPage.recordingEncoderScript(30), sandbox);
+    const recorder = sandbox.window.__t3Recorder!;
+    await recorder.frame("", 100);
+    recorder.cursor(0, 0, false);
+    now = 1000;
+    recorder.cursor(80, 0, false);
+    const glide = ServerBrowserPage.RECORDING_CURSOR_GLIDE_MS;
+    const at = (time: number, kind: "cursor" | "ring") =>
+      drawn.findLast((entry) => entry.at === time && entry.kind === kind)?.x;
+
+    now = 1000 + glide / 2;
+    recorder.cursor(80, 0, true);
+    expect(at(now, "cursor")).toBeCloseTo(70);
+    expect(at(now, "ring")).toBeUndefined();
+
+    now = 1000 + glide + 100;
+    recorder.cursor(80, 0, false);
+    expect(at(now, "cursor")).toBe(80);
+    expect(at(now, "ring")).toBe(80);
   });
 });

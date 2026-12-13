@@ -58,6 +58,23 @@ describe("parseElicitationForm", () => {
       q0_other: "Only on Fridays",
     });
 
+    // With allowOther, typed text still goes to the folded companion, not the choice.
+    const allowOther = parseElicitationForm(
+      {
+        type: "object",
+        properties: {
+          framework: { type: "string", enum: ["react", "vue"] },
+          framework_other: { type: "string" },
+        },
+      },
+      "Pick a framework",
+      { allowOther: true },
+    );
+    assert(allowOther !== undefined);
+    assert.deepStrictEqual(allowOther.content({ framework: "svelte" }), {
+      framework_other: "svelte",
+    });
+
     // A multi-select answer can carry options and free text together, so both fields stay.
     const multi = parseElicitationForm(
       {
@@ -92,24 +109,27 @@ describe("parseElicitationForm", () => {
           targets: { type: "array", minItems: 1, items },
           extras: { type: "array", items },
           platforms: { type: "array", minItems: 1, items },
+          pair: { type: "array", minItems: 2, items },
         },
-        required: ["targets"],
+        required: ["targets", "pair"],
       },
       "Choose",
     );
     assert(form !== undefined);
     assert.deepStrictEqual(
-      form.questions.map((question) => [question.id, question.required]),
+      form.questions.map((question) => [question.id, question.required, question.minSelections]),
       [
-        ["targets", true],
-        ["extras", undefined],
-        ["platforms", undefined],
+        ["targets", true, undefined],
+        ["extras", undefined, undefined],
+        ["platforms", undefined, undefined],
+        ["pair", true, 2],
       ],
     );
-    assert.deepStrictEqual(form.content({ targets: ["web"], extras: [], platforms: [] }), {
-      targets: ["web"],
-      extras: [],
-    });
+    assert.isUndefined(form.content({ targets: ["web"], pair: ["web"] }));
+    assert.deepStrictEqual(
+      form.content({ targets: ["web"], extras: [], platforms: [], pair: ["web", "mobile"] }),
+      { targets: ["web"], extras: [], pair: ["web", "mobile"] },
+    );
   });
 
   it("marks optional number and integer fields as not required and omits blank answers", () => {

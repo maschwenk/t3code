@@ -455,7 +455,9 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
           .pipe(Effect.flip, Effect.forkChild);
       const missing = yield* read("missing");
       yield* TestClock.adjust("500 millis");
-      assert.include((yield* Fiber.join(missing)).detail, "No GitHub credential on the server");
+      const noCredential = yield* Fiber.join(missing);
+      assert.include(noCredential.detail, "No GitHub credential on the server");
+      assert.strictEqual(noCredential.reason, "missing-tool");
       signedIn = true;
       const limited = yield* read("limited");
       yield* TestClock.adjust("500 millis");
@@ -465,7 +467,63 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
         "rate limit exceeded. Requests resume at 1970-01-01 00:02:03 UTC.",
       );
       assert.propertyVal(error.cause, "retryAt", 123_000);
+      assert.strictEqual(error.reason, "rate-limited");
     }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("names why GitHub would not open a pull request", () => {
+    let refusal: GitHubRequestPolicy.GitHubApiError =
+      new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "createPullRequest",
+        status: 422,
+        githubErrors: ["No commits between main and feature"],
+      });
+    const { layer } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      api: { rest: () => Effect.fail(refusal) },
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
+      yield* fs.writeFileString(bodyFile, "Body");
+      const gh = yield* GitHubSourceControlProvider.make;
+      const create = gh
+        .createChangeRequest({
+          cwd: "/repo",
+          baseRefName: "main",
+          headSelector: "feature",
+          title: "Title",
+          bodyFile,
+        })
+        .pipe(Effect.flip);
+      const invalid = yield* create;
+      assert.strictEqual(invalid.reason, "invalid");
+      assert.strictEqual(
+        invalid.detail,
+        "GitHub returned an error: No commits between main and feature",
+      );
+      refusal = new GitHubRequestPolicy.GitHubApiRequestError({
+        host: "github.com",
+        operation: "createPullRequest",
+        cause: new Error("ECONNRESET"),
+      });
+      assert.strictEqual((yield* create).reason, "unreachable");
+      // GraphQL refuses on an HTTP 200, naming the refusal in the errors' types.
+      refusal = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "createPullRequest",
+        status: 200,
+        githubErrorTypes: ["FORBIDDEN"],
+      });
+      assert.strictEqual((yield* create).reason, "forbidden");
+      refusal = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "createPullRequest",
+        status: 500,
+      });
+      assert.isUndefined((yield* create).reason);
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 });
 
@@ -853,50 +911,6 @@ it("reports every gh login and leads with the account Settings pin", () => {
     { host: "github.com", account: "work", active: false, authenticated: true },
     { host: "ghe.acme.test", account: "jm", active: true, authenticated: false, error: "expired" },
   ]);
-});
-
-it("reports unauthenticated when Settings turn off every signed-in host", () => {
-  const auth = GitHubSourceControlProvider.parseGitHubAuth(multiAccountStatus(), {
-    hosts: { "github.com": { enabled: false } },
-    tokens: {},
-    signIns: {},
-    apiHosts: {},
-  });
-  assert.strictEqual(auth.status, "unauthenticated");
-  assert.deepStrictEqual(
-    auth.detail,
-    Option.some(
-      "Every GitHub host gh is signed in to is turned off in Settings → Source control & issues.",
-    ),
-  );
-});
-
-it("names the environment token that overrides the Settings choice", () => {
-  const auth = GitHubSourceControlProvider.parseGitHubAuth(
-    multiAccountStatus([
-      {
-        state: "success",
-        active: false,
-        host: "github.com",
-        login: "bot",
-        tokenSource: "GH_TOKEN",
-      },
-    ]),
-    {
-      hosts: { "github.com": { account: "work", enabled: true } },
-      tokens: {},
-      signIns: {},
-      apiHosts: {},
-    },
-  );
-  assert.deepStrictEqual(auth.account, Option.some("bot"));
-  assert.deepStrictEqual(
-    auth.detail,
-    Option.some(
-      "Using GH_TOKEN from the server environment; it overrides the account chosen in Settings.",
-    ),
-  );
-  assert.strictEqual(auth.accounts?.[2]?.environmentVariable, "GH_TOKEN");
 });
 
 it.live.each(["git@code.example.test:team/project.git"])(

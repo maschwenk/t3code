@@ -11,10 +11,20 @@ const { Children, harness } = vi.hoisted(() => ({
     connectPress: vi.fn(),
     cameraPermission: null as { granted: boolean } | null,
     onBarcodeScanned: undefined as ((result: { data: string }) => void) | undefined,
+    isFocused: true,
+    navigation: {
+      canGoBack: () => true,
+      goBack: vi.fn(),
+      dispatch: vi.fn(),
+      isFocused: () => harness.isFocused,
+    },
+    leaveSettingsPage: vi.fn(),
+    haptics: vi.fn(async () => {}),
   },
 }));
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: Children,
   Pressable: Children,
   Linking: { openSettings: vi.fn() },
@@ -30,8 +40,8 @@ vi.mock("react-native-svg", () => ({
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
-  useIsFocused: () => true,
-  useNavigation: () => ({ canGoBack: () => true, goBack: vi.fn(), dispatch: vi.fn() }),
+  useIsFocused: () => harness.isFocused,
+  useNavigation: () => harness.navigation,
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
@@ -44,7 +54,7 @@ vi.mock("expo-camera", () => ({
   useCameraPermissions: () => [harness.cameraPermission, vi.fn()],
 }));
 vi.mock("expo-haptics", () => ({
-  notificationAsync: vi.fn(async () => {}),
+  notificationAsync: harness.haptics,
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
@@ -74,9 +84,26 @@ vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
-vi.mock("../settings/components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("../settings/components/SettingsScreen", () => ({
+  SettingsScreen: ({
+    children,
+    actions,
+  }: {
+    children?: ReactNode;
+    actions?: ReadonlyArray<{ disabled?: boolean; onPress?: () => void }>;
+  }) => (
+    <>
+      <button
+        aria-label="submit"
+        disabled={actions?.[0]?.disabled}
+        onClick={actions?.[0]?.onPress}
+      />
+      {children}
+    </>
+  ),
+}));
 vi.mock("../settings/settings-navigation", () => ({
-  leaveSettingsPage: vi.fn(),
+  leaveSettingsPage: harness.leaveSettingsPage,
   openSettings: vi.fn(),
 }));
 vi.mock("../layout/workspace/workspace-selection-store", () => ({

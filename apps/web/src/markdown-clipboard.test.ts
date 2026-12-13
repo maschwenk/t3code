@@ -42,6 +42,7 @@ class FakeText {
 class FakeElement {
   readonly nodeType = ELEMENT_NODE;
   checked = false;
+  nextSibling: FakeElement | FakeText | null = null;
   readonly childNodes: Array<FakeElement | FakeText> = [];
   readonly classList = {
     contains: (name: string) => this.classNames.includes(name),
@@ -66,6 +67,11 @@ class FakeElement {
   }
 
   append(...children: Array<FakeElement | FakeText>): this {
+    const previous = this.childNodes.at(-1);
+    if (previous instanceof FakeElement) previous.nextSibling = children[0] ?? null;
+    children.forEach((child, index) => {
+      if (child instanceof FakeElement) child.nextSibling = children[index + 1] ?? null;
+    });
     this.childNodes.push(...children);
     return this;
   }
@@ -167,6 +173,37 @@ describe("serializeRenderedMarkdownFragment", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    "Wrap formulas in $...$ to render them",
+    "Expand $HOME/$USER first",
+    "Café 🙂 costs $a$ or $b$",
+    "C:\\work\\file$a$.txt",
+    "$x C:\\a\\b$ and $y$",
+  ])("copies literal dollar signs that do not read back as math: %s", (value) => {
+    const container = new FakeElement("DIV").append(new FakeText(value));
+    const markdown = serializeRenderedMarkdownFragment(asNode(container));
+    for (const math of [true, false]) {
+      expect(readBack(markdown, { math }).children.map(inline)).toEqual([["text", value]]);
+    }
+  });
+
+  it.each([
+    ["H1", [new FakeText("one\ntwo")], "# one two", "one two"],
+    ["H2", [new FakeText("a"), new FakeElement("BR"), new FakeText("b")], "## a b", "a b"],
+    ["H3", [new FakeText("a"), new FakeElement("BR"), new FakeText("#")], "### a \\#", "a #"],
+  ])("keeps a multi-line %s as one copied heading", (tag, children, copied, text) => {
+    const heading = new FakeElement(tag).append(...children);
+    const markdown = serializeRenderedMarkdownFragment(
+      asNode(new FakeElement("DIV").append(heading)),
+    );
+    const tree = markdownTree(markdown);
+
+    expect({ markdown, blocks: elementsOf(tree).map(inline) }).toEqual({
+      markdown: copied,
+      blocks: [[tag.toLowerCase(), text]],
+    });
+  });
+
   it("keeps a multi-line code selection plain instead of inline-wrapping it", () => {
     const code = new FakeElement("CODE").append(new FakeText("first line\nsecond line"));
     const container = new FakeElement("DIV").append(code);
@@ -176,6 +213,7 @@ describe("serializeRenderedMarkdownFragment", () => {
 
   it.each([
     String.raw`see C:\me\.t3\shot.png`,
+    String.raw`edit C:\proj\pkg\__init__.py and C:/temp/**bold**.txt`,
     "a*word*b and a_word_b; ~~literal~~ and ~single~",
     "- item\n+ item\n* item",
     "a | b\n---|---",
@@ -235,7 +273,7 @@ describe("serializeRenderedMarkdownFragment", () => {
     );
     const expectedTable = "| - col | # col |\n| --- | --- |\n| - cell | 1. cell |";
     for (const [node, expected] of [
-      [el("DIV", el("H2", "Title", el("BR"), "- x")), "## Title\n\\- x"],
+      [el("DIV", el("H2", "Title", el("BR"), "- x")), "## Title - x"],
       [el("BODY", "- item"), "\\- item"],
       [
         el("DIV", el("DL", el("DT", "Term"), el("DD", "\n", el("UL", el("LI", "item"))))),
@@ -269,21 +307,39 @@ describe("serializeRenderedMarkdownFragment", () => {
     );
   });
 
-  it.each([["array[index]", "https://example.com"] as const])(
-    "keeps the link label and destination: %s",
-    (label, href) => {
-      const anchor = new FakeElement("A", [], { href }).append(new FakeText(label));
-      const container = new FakeElement("DIV").append(anchor);
-      const paragraph = readUserBack(serializeRenderedMarkdownFragment(asNode(container)));
-      expect(
-        paragraph.children.map((child) =>
-          child.type === "element"
-            ? [child.tagName, decodeURI(String(child.properties.href)), textOf(child)]
-            : [child.type, textOf(child)],
-        ),
-      ).toEqual([["a", href, label]]);
-    },
-  );
+  it("keeps a copied bare URL separate from a following wildcard", () => {
+    const url = "https://example.com/api/";
+    const anchor = new FakeElement("A", [], { href: url }).append(new FakeText(url));
+    const container = new FakeElement("DIV").append(
+      new FakeText("CORS allows "),
+      anchor,
+      new FakeText("* only"),
+    );
+
+    const paragraph = readUserBack(serializeRenderedMarkdownFragment(asNode(container)));
+    expect(elementsOf(paragraph)[0]?.properties.href).toBe(url);
+    expect(textOf(paragraph)).toBe(`CORS allows ${url}* only`);
+  });
+
+  it.each([
+    ["array[index]", "https://example.com"],
+    [String.raw`C:\work\[id]\page.tsx`, "https://example.com"],
+    ["C:/work/a]b", "https://example.com"],
+    ["C:]", "https://example.com"],
+    ["Setup", "#setup"],
+    ["#setup", "#setup"],
+  ] as const)("keeps the link label and destination: %s", (label, href) => {
+    const anchor = new FakeElement("A", [], { href }).append(new FakeText(label));
+    const container = new FakeElement("DIV").append(anchor);
+    const paragraph = readUserBack(serializeRenderedMarkdownFragment(asNode(container)));
+    expect(
+      paragraph.children.map((child) =>
+        child.type === "element"
+          ? [child.tagName, decodeURI(String(child.properties.href)), textOf(child)]
+          : [child.type, textOf(child)],
+      ),
+    ).toEqual([["a", href, label]]);
+  });
 
   it("copies a command and the prose after it as shown, without code fences", () => {
     const container = new FakeElement("DIV").append(
@@ -441,6 +497,56 @@ describe("copying a table as CSV", () => {
 
     expect(serializeTableElementToCsv(table as unknown as Element)).toBe(
       'Col A,Col B\nline 1 line 2,para 1 para 2\nvisible,"a, b"',
+    );
+  });
+
+  it("keeps each column's left, centre and right alignment in copied Markdown", () => {
+    // The chat renders a GFM column alignment as the cell's text-align style.
+    const th = (value: string, textAlign: string) =>
+      Object.assign(new FakeElement("TH").append(new FakeText(value)), { style: { textAlign } });
+    const table = new FakeElement("TABLE").append(
+      new FakeElement("THEAD").append(
+        row(th("الاسم", "left"), th("الوسط", "center"), th("المجموع", "right"), th("ملاحظة", "")),
+      ),
+      new FakeElement("TBODY").append(row(td(new FakeText("أحمد")), td(new FakeText("نعم")))),
+    );
+
+    // An RTL table moves an unmarked column to the right, so an explicit left must survive.
+    expect(serializeTableElementToMarkdown(table as unknown as Element).split("\n")[1]).toBe(
+      "| :--- | :---: | ---: | --- |",
+    );
+  });
+
+  it("keeps Markdown values under their headers when cells are merged", () => {
+    const text = (value: string) => td(new FakeText(value));
+    const table = new FakeElement("TABLE").append(
+      new FakeElement("THEAD").append(
+        row(
+          new FakeElement("TH", [], { colspan: "2" }).append(new FakeText("AB")),
+          new FakeElement("TH").append(new FakeText("C")),
+        ),
+      ),
+      new FakeElement("TBODY").append(
+        row(new FakeElement("TD", [], { colspan: "2" }).append(new FakeText("wide")), text("c1")),
+        row(
+          new FakeElement("TD", [], { rowspan: "2" }).append(
+            new FakeElement("STRONG").append(new FakeText("tall")),
+          ),
+          text("b2"),
+          text("c2"),
+        ),
+        row(text("b3"), text("c3")),
+      ),
+    );
+
+    expect(serializeTableElementToMarkdown(table as unknown as Element)).toBe(
+      [
+        "| AB |  | C |",
+        "| --- | --- | --- |",
+        "| wide |  | c1 |",
+        "| **tall** | b2 | c2 |",
+        "|  | b3 | c3 |",
+      ].join("\n"),
     );
   });
 

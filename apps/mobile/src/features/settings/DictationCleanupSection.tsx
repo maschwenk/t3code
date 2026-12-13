@@ -10,7 +10,7 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Progress } from "../../components/ui/Progress";
 import { m } from "../../i18n/messages";
 import { DEFAULT_DICTATION_STYLE, type DictationStyle } from "../../lib/dictationStyle";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import {
   CLEANUP_MODEL_DOWNLOAD_BYTES,
   dictationCleanup,

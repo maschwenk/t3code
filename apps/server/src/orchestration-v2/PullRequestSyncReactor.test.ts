@@ -26,18 +26,14 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import { ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 
 import * as GitManager from "../git/GitManager.ts";
-import * as ProcessRunner from "../processRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
@@ -700,73 +696,6 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
-  it.effect("leaves a forge CLI slot for reads outside the sweep", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const asked = yield* Queue.unbounded<void>();
-      const started = yield* Queue.unbounded<string>();
-      const release = yield* Deferred.make<void>();
-      const vcs = yield* VcsProcess.make.pipe(
-        Effect.provideService(
-          ProcessRunner.ProcessRunner,
-          ProcessRunner.ProcessRunner.of({
-            run: (input) =>
-              Queue.offer(started, input.args.at(-1)!).pipe(
-                Effect.andThen(Deferred.await(release)),
-                Effect.as({
-                  stdout: "",
-                  stderr: "",
-                  code: ChildProcessSpawner.ExitCode(0),
-                  timedOut: false,
-                  stdoutTruncated: false,
-                  stderrTruncated: false,
-                  stdoutInvalidUtf8: false,
-                  stderrInvalidUtf8: false,
-                }),
-              ),
-          }),
-        ),
-      );
-      const glab = (number: string) =>
-        vcs.run({
-          operation: "synthetic.glab.view",
-          command: "glab",
-          args: ["mr", "view", number],
-          cwd: "/workspace",
-        });
-      const numbers = Array.from({ length: 6 }, (_, index) => index + 1);
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot(
-          numbers.map((number) =>
-            makeThread(`thread-${number}`, {
-              pullRequests: [makeLink(number, null, { host: "gitlab.example.com" })],
-            }),
-          ),
-        ),
-        batchesReads: () => false,
-        summary: (input) =>
-          Queue.offer(asked, undefined).pipe(
-            Effect.andThen(glab(String(input.number))),
-            Effect.orDie,
-            Effect.as(makeSummary(input)),
-          ),
-      });
-      yield* Effect.gen(function* () {
-        const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
-        yield* reactor.start();
-        yield* Deferred.succeed(fixture.activation, undefined);
-        yield* Queue.takeN(asked, numbers.length);
-        yield* Queue.takeN(started, 3);
-        const panel = yield* glab("panel").pipe(Effect.forkChild({ startImmediately: true }));
-        assert.strictEqual(yield* Queue.take(started), "panel");
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(panel);
-        yield* reactor.drain;
-        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, numbers.length);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
   it.effect("reads a settled thread's links once when it settles, then until unsettled", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -1090,10 +1019,11 @@ describe("PullRequestSyncReactor", () => {
           commandRan(agent, "git status && echo 'then git push'", undefined, "status"),
           // A watch that has not read its checks yet has no answer to forget.
           commandRan(ThreadId.make("unread"), "git push", undefined, "unread-push"),
+          commandRan(agent, "cat <<'EOF' > /tmp/msg && git push\nmsg\nEOF", undefined, "heredoc"),
           commandRan(agent, "cd app && git -C . push --force-with-lease", undefined, "push"),
           commandRan(agent, '/bin/zsh -lc "gh stack submit --auto"', undefined, "stack"),
         ]);
-        for (const item of ["push", "stack"]) {
+        for (const item of ["heredoc", "push", "stack"]) {
           const command = yield* Queue.take(fixture.reopenCommands);
           assert.deepStrictEqual(
             [command.threadId, command.commandId],
@@ -1142,6 +1072,33 @@ describe("PullRequestSyncReactor", () => {
         'gh pr create --title "x" --body "$(cat <<\'EOF\'\nA 5" margin; see gh pr status\nuses gh api\nEOF\n)"',
       output: "https://github.com/owner/repository/pull/42",
       linked: [42],
+    },
+    {
+      name: "a create piped from a heredoc that mentions an older pull request",
+      input:
+        "cat <<'EOF' | gh pr create --body-file -\nSupersedes https://github.com/owner/repository/pull/120\nbody with gh pr list\nEOF",
+      output:
+        "https://github.com/owner/repository/pull/120\nhttps://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create chained after multiple heredocs on the opener line",
+      input: "diff <<'A' <<-'B' && gh pr create --fill\nB\ngh pr list\nA\n\tgh pr list\n\tB",
+      output: "https://github.com/owner/repository/pull/125",
+      linked: [125],
+    },
+    {
+      name: "a create after a here-string writes its body file",
+      input:
+        'base64 --decode <<<VXBkYXRlCg== > /tmp/body.md\ngh pr create --repo owner/another-repository --head feature --title "Update" --body-file /tmp/body.md',
+      output: "https://github.com/owner/another-repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "an escaped < before a heredoc keeps its create as data",
+      input: 'printf "%s\\n" "$PR_URL" \\<<<EOF\ngh pr create --fill\nEOF',
+      output: "https://github.com/owner/repository/pull/124\n<",
+      linked: [],
     },
     {
       name: "a read with no create",

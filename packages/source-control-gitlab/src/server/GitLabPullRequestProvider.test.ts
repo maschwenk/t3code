@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -119,7 +120,7 @@ it.effect.each(["merge"] as const)(
         url: `https://${selectedHost}/acme/web/-/merge_requests/7`,
         mutatedHosts: [selectedHost],
       });
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layerDigest)),
 );
 
 it.effect(
@@ -351,7 +352,7 @@ it.effect(
       expect(
         yield* Effect.result(provider.rerunChecks({ ...reference, checks: [limited] })),
       ).toMatchObject({ _tag: "Failure", failure: { reason: "rate-limited" } });
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layerDigest)),
 );
 
 describe("getChangeRequest base freshness", () => {
@@ -447,7 +448,7 @@ describe("merge request reads", () => {
 
   const countingProvider = Effect.gen(function* () {
     const calls = { detail: 0, mergeCapabilities: 0 };
-    const host = { viewerCanMerge: true };
+    const host = { viewerCanMerge: true, isDraft: false };
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
@@ -456,14 +457,22 @@ describe("merge request reads", () => {
           getMergeRequestDetail: (input) =>
             Effect.sync(() => {
               calls.detail += 1;
-              return { ...detail, number: input.number, viewerCanMerge: host.viewerCanMerge };
+              return {
+                ...detail,
+                number: input.number,
+                isDraft: host.isDraft,
+                viewerCanMerge: host.viewerCanMerge,
+              };
             }),
           getProjectMergeCapabilities: () =>
             Effect.sync(() => {
               calls.mergeCapabilities += 1;
               return { merge: true, squash: true, rebase: true };
             }),
-          runMergeRequestAction: () => Effect.void,
+          runMergeRequestAction: (input) =>
+            Effect.sync(() => {
+              if (input.action === "ready") host.isDraft = false;
+            }),
           setLabels: () => Effect.void,
         }),
       ),
@@ -491,6 +500,38 @@ describe("merge request reads", () => {
       yield* checks(reference);
 
       expect(calls.detail).toBe(2);
+    }),
+  );
+
+  it.effect("reads a merge request again in every checkout after a write in one", () =>
+    Effect.gen(function* () {
+      const { provider, calls, host } = yield* countingProvider;
+      const siblingCheckout = {
+        cwd: "/other",
+        repository: "ACME/Web",
+        host: "GitLab.com",
+        number: 7,
+      };
+      const otherRepo = { ...siblingCheckout, repository: "acme/api" };
+      const otherMr = { ...siblingCheckout, number: 8 };
+      const otherHost = { ...siblingCheckout, host: "other.gitlab.test" };
+
+      host.isDraft = true;
+      expect((yield* provider.getChangeRequest(reference)).isDraft).toBe(true);
+      expect((yield* provider.getChangeRequest(siblingCheckout)).isDraft).toBe(true);
+      expect((yield* provider.getChangeRequest(otherRepo)).isDraft).toBe(true);
+      expect((yield* provider.getChangeRequest(otherMr)).isDraft).toBe(true);
+      expect((yield* provider.getChangeRequest(otherHost)).isDraft).toBe(true);
+      expect(calls.detail).toBe(5);
+
+      yield* provider.runAction({ ...reference, action: "ready" });
+
+      expect((yield* provider.getChangeRequest(siblingCheckout)).isDraft).toBe(false);
+      expect((yield* provider.getChangeRequest(reference)).isDraft).toBe(false);
+      expect((yield* provider.getChangeRequest(otherRepo)).isDraft).toBe(true);
+      expect((yield* provider.getChangeRequest(otherMr)).isDraft).toBe(true);
+      expect((yield* provider.getChangeRequest(otherHost)).isDraft).toBe(true);
+      expect(calls.detail).toBe(7);
     }),
   );
 

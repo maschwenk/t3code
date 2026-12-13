@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The synchronous shell probe runs real commands with isolated config files.
+// oxlint-disable effecttsgo/node-builtin-import -- The synchronous shell probe runs real commands with isolated config files.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -240,6 +240,25 @@ describe("mergePathValues", () => {
 });
 
 effectIt.layer(NodeServices.layer)("resolveCommandPath", (it) => {
+  it.effect("returns the listed casing of a Windows executable found by case folding", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-listed-casing-" });
+      const executable = path.join(cwd, "audit-command.cmd");
+      yield* fs.writeFileString(executable, "@echo off\n");
+
+      const resolved = yield* resolveCommandPath("audit-command", {
+        env: { PATH: cwd, PATHEXT: ".CMD" },
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(CommandResolutionCache, new Map()),
+        Effect.provideServiceEffect(PathDirectoryListings, makePathDirectoryListings),
+      );
+      expect(resolved).toBe(executable);
+    }),
+  );
+
   // Seconds; the tests below run their clock a minute later, past the window in which a listing is not kept.
   const AGED_MTIME = 4_102_444_800;
   const afterAgedMtime = TestClock.setTime((AGED_MTIME + 60) * 1000);

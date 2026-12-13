@@ -46,7 +46,7 @@ export function ReadAloudSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   return (
-    <SettingsSection id="voice-read-aloud" title={gt`Read aloud`}>
+    <SettingsSection id="voice-read-aloud" title={gt`Read aloud on your phone`}>
       {speaking.length === 0 ? (
         <SettingsRow
           {...searchableSetting("read-aloud-voice")}

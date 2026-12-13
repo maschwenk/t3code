@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off - Browser audio callbacks, outside an Effect runtime.
 import {
   type CeoVoiceAction,
   type CeoVoiceSession,

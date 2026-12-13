@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - verifies generated remote scripts using real shell and Node processes.
+// oxlint-disable effecttsgo/node-builtin-import -- verifies generated remote scripts using real shell and Node processes.
 import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
@@ -11,6 +11,12 @@ import { DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+
+// Installed JDKs at these fixed paths would win over the fixtures, so the Java cases run without them.
+const hostFreeEnvironment = remoteDeviceEnvironment
+  .replace(":/opt/homebrew/bin:/usr/local/bin", "")
+  .replace(" /opt/android-studio/jbr", "")
+  .replace(" /Applications/Android\\ Studio.app/Contents/jbr/Contents/Home", "");
 
 const executable = async (file: string, body = "exit 0") => {
   await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
@@ -72,6 +78,33 @@ it.effect("uses the SDK the probe accepted for later SSH commands", () =>
   }),
 );
 
+it.effect("finds Android Studio Java on macOS when the java launcher has no JDK", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) === "win32") return;
+    yield* Effect.promise(async () => {
+      const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-java-"));
+      try {
+        // The macOS java launcher exits with an error when no JDK is installed.
+        await executable(
+          NodePath.join(home, "bin/java"),
+          "echo 'Unable to locate a Java Runtime.' >&2; exit 1",
+        );
+        const javaHome = NodePath.join(
+          home,
+          "Applications/Android Studio.app/Contents/jbr/Contents/Home",
+        );
+        await executable(NodePath.join(javaHome, "bin/java"));
+        const result = await exec("/bin/sh", ["-c", `${hostFreeEnvironment}\necho "$JAVA_HOME"`], {
+          env: { HOME: home, PATH: NodePath.join(home, "bin"), JAVA_HOME: "" },
+        });
+        expect(result.stdout.trim()).toBe(javaHome);
+      } finally {
+        await NodeFSP.rm(home, { recursive: true, force: true });
+      }
+    });
+  }),
+);
+
 it.effect("preserves shell metacharacters and newlines in remote arguments", () =>
   Effect.gen(function* () {
     if ((yield* HostProcess.Platform) === "win32") return;
@@ -119,6 +152,14 @@ http.createServer((_request, response) => response.end("ok")).listen(Number(args
   console.log("  Local:   http://localhost/" + (token ? "?token=" + token : ""));
   console.log("state-dir=" + process.env.EXPO_DEVICE_HUB_STATE_DIR);
 });`,
+        );
+
+        // Earlier hub runs log multibyte text, such as Apple's curly-quoted CoreDevice errors.
+        await NodeFSP.mkdir(state, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(state, "hub.log"),
+          "“Get Display Info” is not supported\n".repeat(20),
+          { mode: 0o600 },
         );
 
         const started = run("start");

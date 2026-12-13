@@ -2,6 +2,7 @@ import type { NextStepPill } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { useEffect, useRef } from "react";
 
+import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -71,6 +72,7 @@ export function NextStepPillsRow({
   readonly onSettle: () => void;
   readonly onSnooze: () => void;
 }) {
+  const view = useOwnerWindow();
   const rowRef = useRef<HTMLDivElement>(null);
   const gt = useGT();
 
@@ -81,16 +83,20 @@ export function NextStepPillsRow({
       const index = nextStepPickIndex(event);
       const pill = index === null ? undefined : pills[index];
       const form = rowRef.current?.closest("form");
-      if (pill === undefined || !(event.target instanceof Node) || !form?.contains(event.target)) {
+      if (
+        pill === undefined ||
+        !isElementOfAnyWindow(event.target) ||
+        !form?.contains(event.target)
+      ) {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
       onSend(pill);
     };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [pills, onSend]);
+    view.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => view.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [pills, onSend, view]);
 
   return (
     <div

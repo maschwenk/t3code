@@ -297,6 +297,58 @@ export declare namespace PullRequestSearch {
   export type Result = typeof PullRequestSearch.result.Type
 }
 
+/** The connection type for PullRequest. */
+export const PullRequestConnection = Schema.Struct({
+  /** Information to aid in pagination. */
+  pageInfo: PageInfo,
+  /** A list of nodes. */
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestRow)))
+})
+export interface PullRequestConnection extends Schema.Struct.Type<typeof PullRequestConnection.fields> {}
+
+/** A repository contains the content for a project. */
+export const PullRequestListRepositoryRepository = Schema.Struct({
+  /** A list of pull requests that have been opened in the repository. */
+  pullRequests: PullRequestConnection
+})
+export interface PullRequestListRepositoryRepository extends Schema.Struct.Type<typeof PullRequestListRepositoryRepository.fields> {}
+
+/** `query PullRequestList` */
+export const PullRequestList = GraphQL.query("PullRequestList", {
+  document: {
+    variables: [
+      { name: "owner", body: "String!" },
+      { name: "name", body: "String!" },
+      { name: "states", body: "[PullRequestState!]" },
+      { name: "first", body: "Int!" },
+      { name: "after", body: "String" },
+      { name: "stats", body: "Boolean!" }
+    ],
+    selections: [
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequests(first:$", "first", " after:$", "after", " states:$", "states", " orderBy:{field:CREATED_AT direction:DESC}){pageInfo{hasNextPage endCursor}nodes{...", "PullRequestRow", "}}}"] }
+    ],
+    fragments: [
+      { name: "PullRequestRow", body: ["on PullRequest{number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}}"] }
+    ]
+  },
+  variables: {
+    owner: Schema.String,
+    name: Schema.String,
+    states: Schema.optional(Schema.NullOr(Schema.Array(Shared.PullRequestState))),
+    first: Shared.Int,
+    after: Schema.optional(Schema.NullOr(Schema.String)),
+    stats: Schema.Boolean
+  },
+  result: Schema.Struct({
+    /** Lookup a given repository by the owner and repository name. */
+    repository: Schema.NullOr(PullRequestListRepositoryRepository)
+  })
+})
+export declare namespace PullRequestList {
+  export type Variables = typeof PullRequestList.variables.Type
+  export type Result = typeof PullRequestList.result.Type
+}
+
 /** A repository pull request. */
 export const PullRequestSearchWithStacksSearchNodesPullRequest = Schema.Struct({
   __typename: Schema.Literal("PullRequest"),
@@ -354,57 +406,5 @@ export declare namespace PullRequestSearchWithStacks {
   export type Result = typeof PullRequestSearchWithStacks.result.Type
 }
 
-/** The connection type for PullRequest. */
-export const PullRequestConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: PageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestRow)))
-})
-export interface PullRequestConnection extends Schema.Struct.Type<typeof PullRequestConnection.fields> {}
-
-/** A repository contains the content for a project. */
-export const PullRequestListRepositoryRepository = Schema.Struct({
-  /** A list of pull requests that have been opened in the repository. */
-  pullRequests: PullRequestConnection
-})
-export interface PullRequestListRepositoryRepository extends Schema.Struct.Type<typeof PullRequestListRepositoryRepository.fields> {}
-
-/** `query PullRequestList` */
-export const PullRequestList = GraphQL.query("PullRequestList", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "states", body: "[PullRequestState!]" },
-      { name: "first", body: "Int!" },
-      { name: "after", body: "String" },
-      { name: "stats", body: "Boolean!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequests(first:$", "first", " after:$", "after", " states:$", "states", " orderBy:{field:CREATED_AT direction:DESC}){pageInfo{hasNextPage endCursor}nodes{...", "PullRequestRow", "}}}"] }
-    ],
-    fragments: [
-      { name: "PullRequestRow", body: ["on PullRequest{number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}}"] }
-    ]
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    states: Schema.optional(Schema.NullOr(Schema.Array(Shared.PullRequestState))),
-    first: Shared.Int,
-    after: Schema.optional(Schema.NullOr(Schema.String)),
-    stats: Schema.Boolean
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(PullRequestListRepositoryRepository)
-  })
-})
-export declare namespace PullRequestList {
-  export type Variables = typeof PullRequestList.variables.Type
-  export type Result = typeof PullRequestList.result.Type
-}
-
 /** Every operation in pullRequestListings.graphql. */
-export const PullRequestListingsGraphQLGroup = GraphQLGroup.make(PullRequestSearch, PullRequestSearchWithStacks, PullRequestList)
+export const PullRequestListingsGraphQLGroup = GraphQLGroup.make(PullRequestSearch, PullRequestList, PullRequestSearchWithStacks)

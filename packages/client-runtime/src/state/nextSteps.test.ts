@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- Tests exercise the local calendar day after now.
+// oxlint-disable effecttsgo/global-date -- Tests exercise the local calendar day after now.
 import {
   MessageId,
   type OrchestrationV2Run,

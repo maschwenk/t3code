@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - sherpa-onnx is a CommonJS native addon and its model ships as a tar.bz2.
+// oxlint-disable effecttsgo/node-builtin-import -- sherpa-onnx is a CommonJS native addon and its model ships as a tar.bz2.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import * as NodeUtil from "node:util";

@@ -16,7 +16,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
@@ -158,10 +157,10 @@ function makeLayer(
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     {
       databaseLayer: layerDatabase,
-      textGeneration: Layer.mock(TextGeneration.TextGeneration)({
+      textGeneration: {
         generateThreadTitle: (input) =>
           Effect.succeed({ title: `Renamed: ${input.message.split("\n").at(-1)}` }),
-      }),
+      },
     },
   );
   // The orchestrator rejects one thread's regeneration, as it does for a

@@ -1,8 +1,27 @@
 import { EnvironmentId, type VcsRef } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-const mocks = vi.hoisted(() => ({ resolvedQueries: new Set<string>() }));
+const mocks = vi.hoisted(() => ({
+  resolvedQueries: new Set<string>(),
+  refreshLocalStatus: vi.fn(),
+}));
+const statusAtom = Atom.make<AsyncResult.AsyncResult<unknown, never>>(
+  AsyncResult.initial(true),
+).pipe(Atom.keepAlive);
+
+vi.mock("../state/vcs", async (original) => {
+  const actual = await original<typeof import("../state/vcs")>();
+  return {
+    ...actual,
+    vcsEnvironment: { ...actual.vcsEnvironment, status: () => statusAtom },
+  };
+});
+
+vi.mock(import("../state/use-atom-command"), () => ({
+  useAtomCommand: () => mocks.refreshLocalStatus,
+}));
 
 const REFS: VcsRef[] = ["develop", "main", "origin/main", "origin/feature/main-nav"].map(
   (name) => ({ name, current: false, isDefault: false, worktreePath: null }),
@@ -41,10 +60,13 @@ vi.mock(import("../state/queries"), async (original) => ({
 
 import "~/index.css";
 import { render } from "../../test/render";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { WorktreeBaseBranchPicker } from "./WorktreeBaseBranchPicker";
 
 function setup() {
   mocks.resolvedQueries = new Set([""]);
+  mocks.refreshLocalStatus.mockReset();
+  appAtomRegistry.set(statusAtom, AsyncResult.initial(true));
 }
 
 describe("WorktreeBaseBranchPicker", () => {

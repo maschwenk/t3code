@@ -5,9 +5,12 @@ import {
   isWorktreeChangeBlocked,
   resolveBranchSelectionTarget,
   resolveDraftEnvModeAfterBranchChange,
+  resolveEnvironmentSelectionAfterBranchChange,
+  resolveBranchToolbarValue,
   resolveConfirmedSelectedRef,
   resolveLocalCheckoutBranchMismatch,
   sanitizeNewRefName,
+  shouldIncludeBranchPickerItem,
   isBranchHoldCurrent,
 } from "./BranchToolbar.logic";
 
@@ -30,6 +33,36 @@ describe("resolveDraftEnvModeAfterBranchChange", () => {
         effectiveEnvMode: "local",
       }),
     ).toBe("worktree");
+  });
+});
+
+describe("resolveEnvironmentSelectionAfterBranchChange", () => {
+  it.each([
+    ["a remote base keeps Auto balance", false, true, undefined, "auto"],
+    ["a remote base keeps a hand-picked machine", false, true, "manual", "manual"],
+    ["the default base fill keeps Auto balance", true, false, "auto", "auto"],
+    ["a local branch pins its machine", false, false, "auto", "manual"],
+  ] as const)("%s", (_label, automatic, remoteBase, current, expected) => {
+    expect(resolveEnvironmentSelectionAfterBranchChange({ automatic, remoteBase, current })).toBe(
+      expected,
+    );
+  });
+});
+
+describe("resolveBranchToolbarValue", () => {
+  it.each([
+    ["the checkout's branch", "local", null, "feature", "feature"],
+    ["the thread's branch until status loads", "local", null, undefined, "main"],
+    ["the new worktree's base, not the checkout's", "worktree", null, null, "main"],
+  ] as const)("shows %s", (_label, envMode, activeWorktreePath, currentGitBranch, expected) => {
+    expect(
+      resolveBranchToolbarValue({
+        envMode,
+        activeWorktreePath,
+        activeThreadBranch: "main",
+        currentGitBranch,
+      }),
+    ).toBe(expected);
   });
 });
 
@@ -195,6 +228,21 @@ describe("isWorktreeChangeBlocked", () => {
       ).toBe(blocked);
     },
   );
+});
+
+describe("shouldIncludeBranchPickerItem", () => {
+  it("matches a Greek branch when the lowercased query ends in final sigma", () => {
+    for (const normalizedQuery of ["feature/ΟΣ".toLowerCase(), "feature/οσ"]) {
+      expect(
+        shouldIncludeBranchPickerItem({
+          itemValue: "feature/ΟΣΑ",
+          normalizedQuery,
+          createBranchItemValue: null,
+          checkoutPullRequestItemValue: null,
+        }),
+      ).toBe(true);
+    }
+  });
 });
 
 describe("isBranchHoldCurrent", () => {

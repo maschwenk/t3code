@@ -96,7 +96,9 @@ vi.mock(import("../hooks/useLogicalProjectEnvironments"), async (original) => ({
   ...(await original()),
   useLogicalProjectEnvironments: (() => []) as never,
 }));
-
+vi.mock(import("../state/use-atom-command"), () => ({
+  useAtomCommand: (() => async () => ({ _tag: "Success" })) as never,
+}));
 import {
   AddProjectToMachineDialogHost,
   openAddProjectToMachine,

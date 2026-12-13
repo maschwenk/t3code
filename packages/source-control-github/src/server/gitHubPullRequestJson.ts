@@ -19,6 +19,7 @@ import type {
   PullRequestMergeCapabilities,
   PullRequestMergeMethod,
   PullRequestMergeQueueRemoval,
+  PullRequestMergeQueueEntry,
   PullRequestOmittedFileStat,
   PullRequestMergeability,
   PullRequestReaction,
@@ -47,7 +48,6 @@ import type { ProviderChangeRequestSummary } from "@t3tools/source-control-core/
 import type * as GitHubSchema from "../../schema/github.graphql.ts";
 import type {
   PullRequestSummaryFields,
-  PullRequestSummaryWithStacksRepositoryPullRequestPullRequest as SummarizedPullRequestWithStacks,
   PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
 } from "./pullRequestBatches.graphql.ts";
 import {
@@ -389,6 +389,7 @@ export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
+  readonly mergeQueue?: PullRequestMergeQueueEntry;
 }
 
 export interface GitHubWorkflowRunApproval {
@@ -514,11 +515,40 @@ function toMergeMethod(value: string | null | undefined): PullRequestMergeMethod
   }
 }
 
+const MERGE_QUEUE_STATES = {
+  QUEUED: "queued",
+  AWAITING_CHECKS: "awaiting-checks",
+  MERGEABLE: "mergeable",
+  UNMERGEABLE: "unmergeable",
+  LOCKED: "locked",
+} as const satisfies Record<GitHubSchema.MergeQueueEntryState, PullRequestMergeQueueEntry["state"]>;
+
+interface MergeQueueEntryFields {
+  readonly state: GitHubSchema.MergeQueueEntryState;
+  readonly position: number;
+}
+
+// GitHub can enqueue a ready pull request without creating an auto-merge request.
+function autoMergeFields(
+  raw: Pick<DetailFields, "autoMergeRequest" | "isInMergeQueue" | "mergeQueueEntry">,
+) {
+  const autoMergeMethod = toMergeMethod(raw.autoMergeRequest?.mergeMethod);
+  const entry = raw.isInMergeQueue ? raw.mergeQueueEntry : null;
+  return {
+    ...(raw.autoMergeRequest === undefined
+      ? {}
+      : { autoMergeEnabled: raw.autoMergeRequest !== null || raw.isInMergeQueue === true }),
+    ...(autoMergeMethod === undefined ? {} : { autoMergeMethod }),
+    ...(entry
+      ? { mergeQueue: { state: MERGE_QUEUE_STATES[entry.state], position: entry.position } }
+      : {}),
+  };
+}
+
 export function toPullRequestActionSummary(
   raw: PullRequestActionSummary | null | undefined,
 ): ProviderChangeRequestSummary | undefined {
   if (raw == null) return undefined;
-  const autoMergeMethod = toMergeMethod(raw.autoMergeRequest?.mergeMethod);
   return {
     number: raw.number,
     title: raw.title,
@@ -532,8 +562,7 @@ export function toPullRequestActionSummary(
     closedAt: trimmed(raw.closedAt),
     author: toActor(raw.author),
     headSha: raw.headRefOid,
-    autoMergeEnabled: raw.autoMergeRequest !== null,
-    ...(autoMergeMethod === undefined ? {} : { autoMergeMethod }),
+    ...autoMergeFields(raw),
   };
 }
 
@@ -828,10 +857,11 @@ interface DetailFields extends ListItemFields {
     | { readonly mergeMethod?: string | null | undefined }
     | null
     | undefined;
+  readonly isInMergeQueue?: boolean | undefined;
+  readonly mergeQueueEntry?: MergeQueueEntryFields | null | undefined;
 }
 
 function toDetail(raw: DetailFields): GitHubPullRequestDetail {
-  const autoMergeMethod = toMergeMethod(raw.autoMergeRequest?.mergeMethod);
   return {
     ...toListItem(raw),
     ...(typeof raw.isCrossRepository === "boolean"
@@ -844,22 +874,15 @@ function toDetail(raw: DetailFields): GitHubPullRequestDetail {
     mergedAt: trimmed(raw.mergedAt),
     closedAt: trimmed(raw.closedAt),
     checks: toChecks(raw.statusCheckRollup),
-    ...(raw.autoMergeRequest === undefined
-      ? {}
-      : { autoMergeEnabled: raw.autoMergeRequest !== null }),
-    ...(autoMergeMethod === undefined ? {} : { autoMergeMethod }),
+    ...autoMergeFields(raw),
   };
 }
 
 const decodeUnknownList = decodeJsonResult(Schema.Array(Schema.Unknown));
 const decodeWorkflowRuns = decodeJsonResult(RawWorkflowRunsSchema);
 const decodeFileEntry = Schema.decodeUnknownExit(RawPullRequestFileSchema);
-const PullRequestListingRow = Schema.Struct({
-  ...PullRequestRow.fields,
-  stack: Schema.optionalKey(PullRequestRowStack.fields.stack),
-  stackEntry: Schema.optionalKey(PullRequestRowStack.fields.stackEntry),
-});
-const decodeRow = Schema.decodeUnknownExit(PullRequestListingRow);
+const decodeRow = Schema.decodeUnknownExit(PullRequestRow);
+const decodeRowStack = Schema.decodeUnknownExit(PullRequestRowStack);
 
 /** Decode rows individually so one invalid node cannot blank the entire listing. */
 const LenientRows = Schema.Struct({
@@ -919,7 +942,8 @@ function toRow(
   const decodedNode = decodeRow(entry);
   if (!Exit.isSuccess(decodedNode)) return null;
   const node = decodedNode.value;
-  const stack = toStackMembership(node);
+  const decodedStack = decodeRowStack(entry);
+  const stack = Exit.isSuccess(decodedStack) ? toStackMembership(decodedStack.value) : undefined;
   const reviewRequests = nodesOf(node.reviewRequests).flatMap(
     (request): ReadonlyArray<ReviewRequestFields> => {
       const reviewer = request.requestedReviewer;
@@ -1016,10 +1040,9 @@ export interface GitHubPullRequestSummary {
   readonly stack?: PullRequestStackMembership | null;
 }
 
-type SummarizedPullRequest = PullRequestSummaryFields | SummarizedPullRequestWithStacks;
-
-export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullRequestSummary {
-  const stack = "stack" in pr ? (toStackMembership(pr) ?? null) : undefined;
+export function toPullRequestSummary(
+  pr: PullRequestSummaryFields & Parameters<typeof toStackMembership>[0],
+): GitHubPullRequestSummary {
   return {
     number: pr.number,
     title: pr.title,
@@ -1038,7 +1061,7 @@ export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullReque
     reviewDecision: toReviewDecisionWithReviews(pr.reviewDecision, nodesOf(pr.latestReviews)),
     checksState: rollupChecksState(rollupStates(pr.commits)),
     mergeability: toMergeability(pr.mergeable),
-    ...(stack === undefined ? {} : { stack }),
+    ...(pr.stack === undefined ? {} : { stack: toStackMembership(pr) ?? null }),
   };
 }
 

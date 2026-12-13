@@ -95,14 +95,14 @@ export const make = Effect.gen(function* () {
   ) {
     const app = yield* api.appCredential(host);
     if (Option.isNone(app)) return Option.none<A>();
-    const response = yield* api.rest({ host, operation, path, allowReserve: true }).pipe(
-      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-        host,
-        ...(app.value.apiHost === undefined ? {} : { apiHost: app.value.apiHost }),
-        token: app.value.token,
-        credentialFingerprint: app.value.fingerprint,
-      }),
-    );
+    const response = yield* api
+      .rest({ host, operation, path, allowReserve: true })
+      .pipe(
+        Effect.provideService(
+          GitHubRequestPolicy.PinnedGitHubCredential,
+          GitHubRequestPolicy.pinCredential(host, app.value),
+        ),
+      );
     return Option.some(yield* Schema.decodeEffect(schema)(response.body));
   });
 

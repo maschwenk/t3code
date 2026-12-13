@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Tests host-side install helpers that use Node fs directly.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Tests host-side install helpers that use Node fs directly.
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

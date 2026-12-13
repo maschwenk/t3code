@@ -15,6 +15,7 @@ import {
   matchesPullRequestFilters,
   matchesPullRequestQuery,
   mergePullRequestLists,
+  samePullRequestListCursors,
   pullRequestEntryKey,
   groupPullRequestsByInvolvement,
   pullRequestStatsBatches,
@@ -28,6 +29,7 @@ import {
   applyPullRequestOverrides,
   settlePullRequestOverrides,
 } from "./pullRequestList.logic";
+import { pullRequestSurfaceId } from "~/rightPanelStore";
 import { pullRequestGroups } from "./pullRequestListGroups.logic";
 
 const VIEWERS = { "github.com": "Bilal" } as const;
@@ -303,6 +305,27 @@ describe("merging the environments' own listings", () => {
     expect(merged?.entries).toEqual([{ ...newer, environmentId: ENV_1 }]);
   });
 
+  it("tells a continuation answered with the cursors it asked with from one that moved on", () => {
+    const asked = { [ENV_1]: { "github.com acme/docs": "a", "github.com acme/web": "b" } };
+
+    expect(
+      samePullRequestListCursors(
+        { [ENV_1]: { "github.com acme/web": "b", "github.com acme/docs": "a" } },
+        asked,
+      ),
+    ).toBe(true);
+    expect(samePullRequestListCursors({ [ENV_1]: { "github.com acme/docs": "a" } }, asked)).toBe(
+      false,
+    );
+    expect(
+      samePullRequestListCursors(
+        { [ENV_1]: { "github.com acme/docs": "a", "github.com acme/web": "c" } },
+        asked,
+      ),
+    ).toBe(false);
+    expect(samePullRequestListCursors(asked, null)).toBe(false);
+  });
+
   it("keeps continuations from every project batch on the same environment", () => {
     const merged = mergePullRequestLists([
       [ENV_1, answer({ truncated: true, nextCursors: { "github.com acme/first": "cursor-1" } })],
@@ -365,6 +388,43 @@ describe("the priority groups against a paginated feed", () => {
     expect(
       groups.find((group) => group.key === "others")?.entries.map((row) => row.number),
     ).toEqual([6123]);
+  });
+
+  it("seeds tab statuses for priority rows the feed page does not hold", () => {
+    const newest = authoredRow(6039, "2026-08-11T08:00:00Z");
+    const olderAuthored = { ...authoredRow(5499, "2026-08-10T17:00:00Z"), isDraft: true };
+    const olderRequested = entry({
+      number: 5321,
+      updatedAt: "2026-08-09T12:00:00Z",
+      state: "merged",
+      viewerReviewRequested: true,
+    });
+
+    const { listedPullRequestTabStatuses } = pullRequestGroups({
+      known: [newest],
+      baseline: undefined,
+      providers: [],
+      viewers: VIEWERS,
+      involvement: "all",
+      localFilters: {},
+      hasLocalFilters: false,
+      text: "",
+      answeredLocally: false,
+      baselineEmpty: false,
+      held: undefined,
+      authored: [newest, olderAuthored],
+      reviewing: [olderRequested],
+      partitionsWanted: true,
+    });
+
+    expect(listedPullRequestTabStatuses[pullRequestSurfaceId(olderAuthored)]).toEqual({
+      state: "open",
+      isDraft: true,
+    });
+    expect(listedPullRequestTabStatuses[pullRequestSurfaceId(olderRequested)]).toEqual({
+      state: "merged",
+      isDraft: false,
+    });
   });
 });
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Runs in the isolated native worker, before an Effect runtime exists.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Runs in the isolated native worker, before an Effect runtime exists.
 import * as NodeTimersPromises from "node:timers/promises";
 import type { FrontProcess } from "./macNative.ts";
 import type { WorkerRequest } from "./protocol.ts";

@@ -5,12 +5,12 @@ import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
-import ScheduledTaskEndConditions from "./Migrations/126_ScheduledTaskEndConditions.ts";
+import ScheduledTaskEndConditions from "./Migrations/136_ScheduledTaskEndConditions.ts";
 
 const latestMigrationId = Math.max(...migrationManifest.map(([id]) => id));
 
 describe("fork migration upgrade", () => {
-  it.effect.each([59, 68, 81, 99])(
+  it.effect.each([59, 68, 81, 99, 126])(
     "runs upstream's %s and later on a database that took that id for end conditions",
     (forkId) =>
       Effect.gen(function* () {
@@ -57,9 +57,25 @@ describe("fork migration upgrade", () => {
           readonly ends_at: string | null;
           readonly max_runs: number | null;
           readonly thread_mode: string;
-        }>`SELECT ends_at, max_runs, thread_mode FROM scheduled_tasks WHERE task_id = 'task-1'`;
+          readonly run_count: number;
+          readonly pending_outcome_thread_id: string | null;
+          readonly pending_outcome_message_id: string | null;
+          readonly gate_script: string | null;
+        }>`
+          SELECT ends_at, max_runs, thread_mode, run_count,
+            pending_outcome_thread_id, pending_outcome_message_id, gate_script
+          FROM scheduled_tasks WHERE task_id = 'task-1'
+        `;
         assert.deepStrictEqual(tasks, [
-          { ends_at: "2026-11-02T00:00:00.000Z", max_runs: 5, thread_mode: "continue" },
+          {
+            ends_at: "2026-11-02T00:00:00.000Z",
+            max_runs: 5,
+            thread_mode: "continue",
+            run_count: 2,
+            pending_outcome_thread_id: null,
+            pending_outcome_message_id: null,
+            gate_script: null,
+          },
         ]);
         assert.deepStrictEqual(yield* runMigrations(), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

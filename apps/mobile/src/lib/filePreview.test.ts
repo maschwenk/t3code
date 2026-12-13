@@ -13,7 +13,7 @@ import { MediaVideoPlayer } from "../components/MediaVideoPlayer";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { acquireAudioSession, activateAudioSession, releaseAudioSession } from "./audioSession";
 import { ThreadFeed } from "../features/threads/ThreadFeed";
-import type { ThreadFeedEntry } from "./threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import type { MarkdownImageRenderer } from "../native/SelectableMarkdownText";
 import type { FilePreviewItem, FilePreviewSource } from "../components/ui/FilePreviewModal.types";
 
@@ -56,6 +56,21 @@ const audio = vi.hoisted(() => ({
   videoRequestListeners: new Set<(event: { isPlaybackRequested: boolean }) => void>(),
   navigate: vi.fn(),
   query: vi.fn(),
+}));
+vi.mock("../features/read-aloud/ReadAloudButton", () => ({
+  ReadAloudButton: () => null,
+  useReadAloudHighlight: () => null,
+}));
+vi.mock("../features/read-aloud/useReadAloudSettings", () => ({
+  useReadAloudSettings: () => ({ provider: "off" }),
+}));
+vi.mock("../features/read-aloud/playback", () => ({
+  readAloudController: {
+    getSnapshot: () => ({ id: null }),
+    subscribe: () => () => {},
+    isReading: () => false,
+    stop: vi.fn(),
+  },
 }));
 vi.mock("expo-audio", () => ({
   AudioModule: { setAudioSessionOwner: audio.setSessionOwner },
@@ -150,6 +165,10 @@ vi.mock("./videoAudioSession", () => ({
 }));
 vi.mock("../state/assets", () => ({
   useRefreshAssetUrl: () => audio.refresh,
+  useRefreshAssetUrlSuccess: () => async () => {
+    const url = await audio.refresh();
+    return url === null ? null : { url };
+  },
   useAssetUrlState: () => ({ _tag: "Success", url: "https://example.com/clip.mp4" }),
   assetEnvironment: {},
 }));
@@ -228,6 +247,12 @@ vi.mock("@legendapp/list/keyboard", () => ({
       createElement("div", { key: item.id }, props.renderItem({ item, index })),
     ),
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { dismiss: vi.fn() },
+}));
+vi.mock("react-native-nitro-modules", () => ({
+  NitroModules: { hasHybridObject: () => false },
+}));
 vi.mock("@legendapp/list/react-native", () => ({
   useViewabilityAmount: (callback: (token: { sizeVisible: number }) => void) =>
     useEffect(() => callback({ sizeVisible: 1 }), [callback]),
@@ -277,6 +302,7 @@ vi.mock("../components/ui/FilePreviewModal", () => ({
         })
       : null,
 }));
+vi.mock("../components/ui/Toast", () => ({ Toast: () => null }));
 vi.mock("../components/ui/VideoPreviewModal", () => ({ VideoPreviewModal: () => null }));
 vi.mock("../components/ComposerContextSheet", () => ({}));
 vi.mock("../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => vi.fn() }));

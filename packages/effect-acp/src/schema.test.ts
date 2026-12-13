@@ -33,4 +33,15 @@ describe("pinned ACP wire schemas", () => {
       expect(Schema.is(request)(titled([{ const: "api" }]))).toBe(false);
     }
   });
+
+  it("accepts any v1 config value tag except a boolean tag on a value id", () => {
+    const isSetConfig = Schema.is(V1.SetSessionConfigOptionRequest);
+    const request = { sessionId: "session-1", configId: "model", value: "fast" };
+
+    for (const type of [undefined, null, "future_tag", 1]) {
+      expect(isSetConfig(type === undefined ? request : { ...request, type })).toBe(true);
+    }
+    expect(isSetConfig({ ...request, type: "boolean" })).toBe(false);
+    expect(isSetConfig({ ...request, type: "boolean", value: true })).toBe(true);
+  });
 });

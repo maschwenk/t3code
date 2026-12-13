@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This tests real CLI isolation without constructing an Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- This tests real CLI isolation without constructing an Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";

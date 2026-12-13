@@ -472,6 +472,7 @@ export const make = Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changes);
         const snapshot = list(threadId).pipe(
           Effect.map((watches) => ({ watches })),
+          // oxlint-disable-next-line t3code/require-error-cause -- The watch list RPC reports only a message and keeps local database details private.
           Effect.mapError(() => new CommandWatchesError({ message: "Could not list watches." })),
         );
         return Stream.concat(

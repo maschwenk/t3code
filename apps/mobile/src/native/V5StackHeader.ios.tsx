@@ -158,8 +158,6 @@ export function V5StackHeader(props: {
   readonly column?: "primary" | "detail";
   /** The first screen of the detail column, which an expanded split shows without Back. */
   readonly detailRoot?: boolean;
-  /** The workspace's compose action, shown as its own group in this column's bar. */
-  readonly onCompose?: () => void;
   /** UIKit morphs search items that share an identifier between bars as columns change. */
   readonly searchIdentifier?: string;
 }) {
@@ -264,24 +262,12 @@ export function V5StackHeader(props: {
         detailRoot: props.detailRoot === true,
         leading,
         trailing,
-        compose: Boolean(props.onCompose),
+        compose: false,
         keyboardVisible,
       },
       messages,
     );
     trailing.splice(0, trailing.length, ...fitted);
-  }
-  if (props.onCompose) {
-    const compose: HeaderItem = {
-      type: "item",
-      id: "workspace-compose",
-      title: gt`New task`,
-      icon: { type: "sfSymbol", name: "square.and.pencil" },
-      onPress: props.onCompose,
-    };
-    if (trailing.length)
-      trailing.push({ type: "spacer", id: "compose-group", sizing: "fixed", width: 8 });
-    trailing.push(compose);
   }
   // The vertical bar has no keyboard accessory row, so it carries its own dismiss. A regular-width
   // primary column draws a horizontal bar beside the detail column's vertical one. The first

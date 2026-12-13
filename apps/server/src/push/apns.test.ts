@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- verifies the signature with the key's public half.
+// oxlint-disable effecttsgo/node-builtin-import -- verifies the signature with the key's public half.
 import * as NodeCrypto from "node:crypto";
 
 import { assert, describe, it } from "@effect/vitest";

@@ -112,7 +112,8 @@ final class VoiceCaptureRecorder: SharedObject {
   private var converter: AVAudioConverter?
   private var listener: VoiceCaptureListener?
   private var observers: [NSObjectProtocol] = []
-  private var limitFrames = Int.max
+  // A RIFF header stores the file size minus eight in a 32-bit field.
+  private let limitFrames = (Int(UInt32.max) - (WavWriter.headerSize - 8)) / 2
   private var recording = false
   private var power: Float = -160
   private var restarts = 0
@@ -141,13 +142,12 @@ final class VoiceCaptureRecorder: SharedObject {
   }
 
   /// Starts recording into the prepared file. A failure arrives as a status event.
-  func record(seconds: Double) {
+  func record() {
     queue.async { [self] in
       guard !recording, writer != nil else {
         emitStatus(finished: true, error: "The microphone is not prepared.")
         return
       }
-      limitFrames = max(1, Int(seconds * Double(WavWriter.sampleRate)))
       restarts = 0
       do {
         try startMicrophone()

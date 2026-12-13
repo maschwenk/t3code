@@ -92,7 +92,10 @@ vi.mock("expo-constants", () => ({
 }));
 
 vi.mock("react-native", () => ({
-  AppState: { currentState: "active" },
+  AppState: {
+    currentState: "active",
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
   Platform: {
     OS: "ios",
   },
@@ -147,6 +150,13 @@ describe("mobile connection storage", () => {
       labels: ["bug"],
       assignee: { login: "octocat", name: null },
     } as const;
+    const projectIssueView = {
+      ...validIssueView,
+      id: "project-assigned",
+      name: "Project assigned",
+      projectId: "proj-1",
+      projectEnvironmentId: "env-1",
+    } as const;
     mocks.setPreferencesJson(
       JSON.stringify({
         baseFontSize: 17,
@@ -159,14 +169,19 @@ describe("mobile connection storage", () => {
             controls: { ...validView.controls, sort: "unknown" },
           },
         ],
-        issueSavedViews: [validIssueView, { ...validIssueView, id: "invalid", involvement: "x" }],
+        issueSavedViews: [
+          validIssueView,
+          projectIssueView,
+          { ...validIssueView, id: "invalid", involvement: "x" },
+          { ...validIssueView, id: "invalid-project", projectId: "" },
+        ],
       }),
       10,
     );
     expect(await loadPreferences()).toEqual({
       baseFontSize: 17,
       pullRequestSavedViews: [validView],
-      issueSavedViews: [validIssueView],
+      issueSavedViews: [validIssueView, projectIssueView],
     });
   });
 

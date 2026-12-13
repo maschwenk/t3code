@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host-side dev tool; hashes the home path to name its token file and serves the bake-off page.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-side dev tool; hashes the home path to name its token file and serves the bake-off page.
 // Drives the running dev app's computer-use tools from a shell, for agents
 // whose own process lacks the macOS Accessibility and Screen Recording grants.
 // See docs/operations/development.md#computer-use.
@@ -21,6 +21,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 class DevHarnessError extends Schema.TaggedError<DevHarnessError>()("DevHarnessError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 const fail = (message: string) => Effect.fail(new DevHarnessError({ message }));
@@ -137,7 +138,8 @@ const makeHarness = Effect.fn("computerUseDev.makeHarness")(function* (
     Effect.flatMap(decodeJson),
     Effect.flatMap(Schema.decodeUnknownEffect(RuntimeState)),
     Effect.mapError(
-      () => new DevHarnessError({ message: `No running dev server found in ${runtimePath}.` }),
+      (cause) =>
+        new DevHarnessError({ cause, message: `No running dev server found in ${runtimePath}.` }),
     ),
   );
   if (runtime.devUrl === undefined)
@@ -196,14 +198,18 @@ const makeHarness = Effect.fn("computerUseDev.makeHarness")(function* (
       }),
       HttpClientRequest.bodyJson(body),
       Effect.flatMap(httpClient.execute),
-      Effect.mapError(() => new DevHarnessError({ message: `Could not reach ${runtime.origin}.` })),
+      Effect.mapError(
+        (cause) => new DevHarnessError({ cause, message: `Could not reach ${runtime.origin}.` }),
+      ),
     );
 
   const readRpc = Effect.fn("ComputerUseDev.readRpc")(function* (
     response: HttpClientResponse.HttpClientResponse,
   ) {
     const text = yield* response.text.pipe(
-      Effect.mapError(() => new DevHarnessError({ message: "Could not read the MCP response." })),
+      Effect.mapError(
+        (cause) => new DevHarnessError({ cause, message: "Could not read the MCP response." }),
+      ),
     );
     if (response.status < 200 || response.status >= 300)
       return yield* fail(`MCP request failed (${response.status}): ${text}`);
@@ -217,7 +223,9 @@ const makeHarness = Effect.fn("computerUseDev.makeHarness")(function* (
           .join("");
     const decoded = yield* decodeJson(payload).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(RpcResponse)),
-      Effect.mapError(() => new DevHarnessError({ message: `Unexpected MCP response: ${text}` })),
+      Effect.mapError(
+        (cause) => new DevHarnessError({ cause, message: `Unexpected MCP response: ${text}` }),
+      ),
     );
     if (decoded.error) return yield* fail(decoded.error.message);
     return decoded.result;
@@ -504,7 +512,7 @@ JSON.stringify({
 ]).pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(UserState))),
   Effect.mapError(
-    () => new DevHarnessError({ message: "Could not read the pointer and front app." }),
+    (cause) => new DevHarnessError({ cause, message: "Could not read the pointer and front app." }),
   ),
 );
 

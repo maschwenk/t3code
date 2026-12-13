@@ -138,6 +138,7 @@ const make = Effect.gen(function* () {
         Effect.timeout(request.timeoutMs),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- The request contains page content and a provider credential.
             new GoalDecisionError({
               reason: "transport",
               message: "Jev request failed or timed out.",
@@ -155,6 +156,7 @@ const make = Effect.gen(function* () {
     const body = yield* HttpClientResponse.schemaBodyJson(JevResponse)(response).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- The response may include private page content.
           new GoalDecisionError({
             reason: "response",
             message: "Jev returned an unexpected body.",

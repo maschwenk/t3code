@@ -175,6 +175,11 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             Stream.filter((view) => view !== EMPTY_COMMAND_OUTPUT),
           ),
       }),
+      promptSuggestion: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:prompt-suggestion",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion,
+        idleTtlMs: 0,
+      }),
       // The open thread's next-step pills, while its composer is mounted. Subscribing is what
       // asks for pills after a scheduled or automated run.
       nextSteps: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
@@ -242,6 +247,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     archivedShellSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:archived-shell-snapshot",
       tag: ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot,
+      execute: (input) =>
+        request(ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot, {
+          compactShell: true,
+          compactIds: true,
+          ...input,
+        }),
       // The shell reports archiving a thread, and deleting or changing an archived one, as a removal,
       // and replaces `removedAt` on each one.
       refreshTrigger: ({ environmentId }) => {
@@ -253,6 +264,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     threadFamily: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-family-for-delete",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+      execute: (input) =>
+        request(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, {
+          compactShell: true,
+          compactIds: true,
+          ...input,
+        }),
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),

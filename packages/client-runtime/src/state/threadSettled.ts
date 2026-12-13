@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- UI snooze presets use local calendar boundaries and Intl labels.
+// oxlint-disable effecttsgo/global-date -- UI snooze presets use local calendar boundaries and Intl labels.
 import * as DateTime from "effect/DateTime";
 import { isThreadMuted } from "@t3tools/contracts";
 import {
@@ -234,8 +234,11 @@ export interface SnoozePresetOptions {
   readonly locale?: string | undefined;
 }
 
+// toLocaleTimeString builds a new ICU formatter per call, which is slow on Hermes.
+let timeOfDayFormat: Intl.DateTimeFormat | undefined;
 function snoozeTimeOfDayLabel(date: Date): string {
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  timeOfDayFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  return timeOfDayFormat.format(date);
 }
 
 // Calendar-day advance instead of adding DAY_MS: fixed millisecond offsets

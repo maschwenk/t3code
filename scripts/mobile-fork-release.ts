@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Release tooling drives eas-cli and xcodebuild as subprocesses.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Release tooling drives eas-cli and xcodebuild as subprocesses.
 
 // T3 Fork TestFlight builds (`testflight`), installs straight onto your phone (`phone`),
 // over-the-air updates (`update`, `fingerprint`), and simulator builds for testing (`simulator`).

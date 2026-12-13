@@ -520,8 +520,13 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "global agents rule");
       yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");
       yield* fs.writeFileString(userSkillsJson, '{"entries":[]}');
+      const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
+      yield* fs.makeDirectory(path.dirname(profileMcpConfig), { recursive: true });
+      yield* fs.writeFileString(profileMcpConfig, "");
+      yield* fs.writeFileString(path.join(userGemini, "config", "mcp_config.json"), "{}");
 
       yield* prepare;
+      expect(yield* fs.readFileString(profileMcpConfig)).toBe("{}");
       expect(yield* fs.readFileString(profileAgents)).toBe("global agents rule");
       expect(yield* fs.readFileString(profileGemini)).toBe("global gemini rule");
       expect(yield* fs.readFileString(profileSkillsJson)).toBe('{"entries":[]}');

@@ -18,6 +18,35 @@ describe("composer rich text markdown", () => {
     }
   });
 
+  it.each(["The key sk-****abcd stopped working", "x~~~~y", "~~~a~~~", "~~a~~~", "~~~a~~"])(
+    "keeps an unpaired delimiter run literal in %j",
+    (text) => {
+      expect(parseInlineMarkdown(text)).toEqual([{ text, marks: [] }]);
+    },
+  );
+
+  it.each(["x = 2*(a+b)*c", 'say*"hi"*', "signal = (7 * 2**3 * 5)**4"])(
+    "keeps a delimiter run between a letter and punctuation literal in %j",
+    (text) => {
+      expect(parseInlineMarkdown(text)).toEqual([{ text, marks: [] }]);
+    },
+  );
+
+  it("styles emphasis beside CJK punctuation and emoji as the renderer does", () => {
+    expect(parseInlineMarkdown("**重要。**请阅读。")).toEqual([
+      { text: "重要。", marks: ["bold"] },
+      { text: "请阅读。", marks: [] },
+    ]);
+    expect(parseInlineMarkdown("*hi!*😀")).toEqual([
+      { text: "hi!", marks: ["italic"] },
+      { text: "😀", marks: [] },
+    ]);
+    expect(parseInlineMarkdown("😀*(a)*")).toEqual([
+      { text: "😀", marks: [] },
+      { text: "(a)", marks: ["italic"] },
+    ]);
+  });
+
   it("renders triple markers and nested styles", () => {
     expect(parseInlineMarkdown("***both***")).toEqual([
       { text: "both", marks: ["bold", "italic"] },
@@ -31,6 +60,19 @@ describe("composer rich text markdown", () => {
       { text: "a ", marks: ["bold"] },
       { text: "code", marks: ["bold", "code"] },
       { text: " c", marks: ["bold"] },
+    ]);
+    expect(parseInlineMarkdown("***a** b*")).toEqual([
+      { text: "a", marks: ["italic", "bold"] },
+      { text: " b", marks: ["italic"] },
+    ]);
+    expect(parseInlineMarkdown("___a__ b_")).toEqual([
+      { text: "a", marks: ["italic", "bold"] },
+      { text: " b", marks: ["italic"] },
+    ]);
+    expect(parseInlineMarkdown("***a** b")).toEqual([
+      { text: "*", marks: [] },
+      { text: "a", marks: ["bold"] },
+      { text: " b", marks: [] },
     ]);
   });
 
@@ -91,6 +133,10 @@ describe("composer rich text markdown", () => {
   it("keeps code span contents literal", () => {
     expect(parseInlineMarkdown("`**not bold**`")).toEqual([
       { text: "**not bold**", marks: ["code"] },
+    ]);
+    expect(parseInlineMarkdown("``a ` **b** `` **c**")).toEqual([
+      { text: "``a ` **b** `` ", marks: [] },
+      { text: "c", marks: ["bold"] },
     ]);
   });
 });

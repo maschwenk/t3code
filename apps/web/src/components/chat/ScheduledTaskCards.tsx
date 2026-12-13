@@ -30,6 +30,7 @@ import {
   scheduledTaskTiming,
   type ScheduledTaskCardPlacement,
 } from "@t3tools/client-runtime/scheduled-tasks";
+import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
 
 interface ScheduledTaskEditorRequest {
@@ -59,16 +60,24 @@ const ignoreScopeChange = () => {};
 export function ScheduledTaskEditorHost() {
   const request = useAtomValue(scheduledTaskEditorAtom);
   if (request === null) return null;
+  const close = () => {
+    if (appAtomRegistry.get(scheduledTaskEditorAtom) === request)
+      appAtomRegistry.set(scheduledTaskEditorAtom, null);
+  };
   return (
-    <SettingsScopeProvider search={ALL_ENVIRONMENTS_SCOPE} onChange={ignoreScopeChange}>
-      <ScheduledTaskEditorDialog
-        key={`${request.environmentId}:${request.task?.id ?? request.thread?.threadId ?? "new"}`}
-        initialEnvironmentId={request.environmentId}
-        task={request.task}
-        thread={request.thread ?? null}
-        onClose={() => appAtomRegistry.set(scheduledTaskEditorAtom, null)}
-      />
-    </SettingsScopeProvider>
+    <DialogWindow
+      key={`${request.environmentId}:${request.task?.id ?? request.thread?.threadId ?? "new"}`}
+      onWindowClosed={close}
+    >
+      <SettingsScopeProvider search={ALL_ENVIRONMENTS_SCOPE} onChange={ignoreScopeChange}>
+        <ScheduledTaskEditorDialog
+          initialEnvironmentId={request.environmentId}
+          task={request.task}
+          thread={request.thread ?? null}
+          onClose={close}
+        />
+      </SettingsScopeProvider>
+    </DialogWindow>
   );
 }
 

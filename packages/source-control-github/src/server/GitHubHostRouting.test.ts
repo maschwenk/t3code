@@ -970,15 +970,16 @@ describe("GitHubHostRouting", () => {
       }),
   );
 
-  it.effect(
-    "invalidates the pinned account's cached gh token on 401 so the next pinned request refreshes",
-    () =>
+  it.effect.each(["alice", "signed-out"])(
+    "refreshes a pinned proxy credential after a 401 when the selected gh login is %s",
+    (selectedAccount) =>
       Effect.gen(function* () {
         let aliceCalls = 0;
         const sentAuth: Array<string | undefined> = [];
         const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
           Effect.sync(() => {
             if (input.command === "gh") {
+              if (input.args[0] === "config") return TestSourceControlHost.processOutput("alice\n");
               const user = input.args[input.args.indexOf("--user") + 1];
               if (user === "alice") {
                 aliceCalls += 1;
@@ -1013,7 +1014,7 @@ describe("GitHubHostRouting", () => {
             sourceControlHosts: {
               github: {
                 apiHosts: { "ghes.example.com": "ghes-proxy.example.com" },
-                hosts: { "ghes-proxy.example.com": { enabled: true, account: "alice" } },
+                hosts: { "ghes-proxy.example.com": { enabled: true, account: selectedAccount } },
               },
             },
           }),
@@ -1035,13 +1036,10 @@ describe("GitHubHostRouting", () => {
           const failure = yield* rest
             .rest({ host: "ghes.example.com", operation: "user", path: "user" })
             .pipe(
-              Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-                host: "ghes.example.com",
-                ...(firstHeld.apiHost === undefined ? {} : { apiHost: firstHeld.apiHost }),
-                ...("account" in firstHeld ? { account: firstHeld.account } : {}),
-                token: firstHeld.token,
-                credentialFingerprint: firstHeld.fingerprint,
-              }),
+              Effect.provideService(
+                GitHubRequestPolicy.PinnedGitHubCredential,
+                GitHubRequestPolicy.pinCredential("ghes.example.com", firstHeld),
+              ),
               Effect.flip,
             );
           assert.strictEqual(failure._tag, "GitHubApiAuthenticationError");
@@ -1050,13 +1048,10 @@ describe("GitHubHostRouting", () => {
           const retried = yield* rest
             .rest({ host: "ghes.example.com", operation: "user", path: "user" })
             .pipe(
-              Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-                host: "ghes.example.com",
-                ...(secondHeld.apiHost === undefined ? {} : { apiHost: secondHeld.apiHost }),
-                ...("account" in secondHeld ? { account: secondHeld.account } : {}),
-                token: secondHeld.token,
-                credentialFingerprint: secondHeld.fingerprint,
-              }),
+              Effect.provideService(
+                GitHubRequestPolicy.PinnedGitHubCredential,
+                GitHubRequestPolicy.pinCredential("ghes.example.com", secondHeld),
+              ),
             );
           assert.strictEqual(retried.status, 200);
         }).pipe(Effect.provide(fullLayer));

@@ -18,6 +18,7 @@ import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Projects from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -40,6 +41,13 @@ const layerEnvironment = (overrides: {
 }) =>
   Layer.mergeAll(
     ThreadCommandExecutor.layer,
+    Layer.mock(McpSignIn.McpSignIn)({
+      // Saves as settings would; sign-in cleanup is McpSignIn's own concern, tested there.
+      saveServer: ({ name, config }) =>
+        overrides.updateSettings === undefined
+          ? Effect.die("updateSettings not mocked")
+          : overrides.updateSettings({ mcpServers: { [name]: config } }),
+    }),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId,
       requestNamespace: "provider:preferences",
@@ -261,4 +269,24 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
       ),
     ),
   );
+});
+
+it("preferences cuts writing-style instructions at a whole grapheme", () => {
+  const view = (customInstructions: string) =>
+    EnvironmentHandlers.preferences({
+      ...DEFAULT_SERVER_SETTINGS,
+      sourceControlWritingStyle: {
+        ...DEFAULT_SERVER_SETTINGS.sourceControlWritingStyle,
+        customInstructions,
+      },
+    }).sourceControlWritingStyle;
+
+  expect(view(`${"a".repeat(3999)}🇺🇸`)).toMatchObject({
+    customInstructions: "a".repeat(3999),
+    truncated: true,
+  });
+  expect(view(`${"a".repeat(3999)}ကါ`)).toMatchObject({
+    customInstructions: "a".repeat(3999),
+    truncated: true,
+  });
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off - Dependency-free host-side installer with no Effect runtime, like setup-worktree.ts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console -- Dependency-free host-side installer with no Effect runtime, like setup-worktree.ts.
 /** Build this checkout as "T3 Code (Fork)" (own bundle id, no update feed) and install it into
  * /Applications, saving a restore point first. macOS only; flags in docs/operations/06_fork.md.
  * `--rollback [<name>]` undoes an install; `--list-restore-points` lists them. */

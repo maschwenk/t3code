@@ -32,16 +32,6 @@ describe("pull requests route search", () => {
     expect(matchedSearch("/pull-requests?q=%224089%22")?.q).toBe("4089");
   });
 
-  it("cuts a long author and label before an emoji the limit would split", () => {
-    const author = "a".repeat(199);
-    const label = "b".repeat(199);
-    expect(
-      matchedSearch(
-        `/pull-requests?${new URLSearchParams({ author: `${author}😀`, labels: `${label}🐛` })}`,
-      ),
-    ).toMatchObject({ author, labels: [label] });
-  });
-
   it("keeps valid filters, sort, number, and ids", () => {
     expect(
       matchedSearch(

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalPerformance:off globalConsole:off -- Standalone benchmark, not a test timing assertion.
+// oxlint-disable effecttsgo/global-console -- Standalone benchmark, not a test timing assertion.
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { chromium } from "playwright-core";

@@ -61,7 +61,7 @@ function shell(
   };
 }
 
-it("ranks thread mentions like the palette and leaves out subagent threads", () => {
+it("ranks thread mentions like the palette and leaves out subagent, remote-delegate, and departed threads", () => {
   const items = matchComposerThreadItems({
     shells: [
       shell("newer-mid-word", "Remodel the settings page", {
@@ -73,6 +73,22 @@ it("ranks thread mentions like the palette and leaves out subagent threads", () 
           rootThreadId: ThreadId.make("word"),
           parentThreadId: ThreadId.make("word"),
           relationshipToParent: "subagent",
+        },
+      }),
+      shell("remote-delegate", "Model task", {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env-parent"),
+          threadId: ThreadId.make("parent"),
+          title: "Model task",
+        },
+      }),
+      shell("departed", "Model handoff", {
+        handoff: {
+          handoffId: "h-1",
+          state: "departed",
+          environmentId: EnvironmentId.make("env-dest"),
+          label: "Dest",
+          threadId: ThreadId.make("dest"),
         },
       }),
       shell("other-environment", "Model docs", { environmentId: EnvironmentId.make("env-other") }),
@@ -169,5 +185,16 @@ describe("matchComposerEnvironmentItems", () => {
         query: "",
       }),
     ).toEqual([]);
+    const labelsFor = (label: string, query: string) =>
+      matchComposerEnvironmentItems({
+        environments: [
+          { environmentId: EnvironmentId.make("env-other"), label, machine: "laptop" },
+        ],
+        linkedEnvironments: new Map(),
+        environmentId: EnvironmentId.make("env-here"),
+        query,
+      }).map((item) => item.label);
+    expect(labelsFor("Ada’s MacBook Pro", "ada's")).toEqual(["Ada’s MacBook Pro"]);
+    expect(labelsFor("Café Mac", "cafe")).toEqual(["Café Mac"]);
   });
 });

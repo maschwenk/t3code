@@ -23,12 +23,63 @@ describe("TanStack Source definition", () => {
     ).toEqual({ host: "source.tanstack.com", scope: "tanstack/ai", key: "12" });
   });
 
-  it.each(["@tanstack/router"])("keys %s as the API's owner/name", (repository) => {
-    expect(definition.canonicalRepositoryKey?.(`source.tanstack.com/${repository}`)).toBe(
-      "source.tanstack.com/tanstack/router",
-    );
-    expect(definition.canonicalRepositoryKey?.(`github.com/${repository}`)).toBeNull();
+  it("files a private pull request's companion link under the public repository", () => {
+    expect(
+      parsePullRequestUrl("https://source.tanstack.com/@acme/web.private/pull/42"),
+    ).toMatchObject({
+      host: "source.tanstack.com",
+      repository: "acme/web",
+      number: 42,
+      repositoryUrl: "https://source.tanstack.com/@acme/web",
+    });
+    expect(
+      definition.changeRequestUrl({
+        host: "source.tanstack.com",
+        repository: "acme/web.private",
+        number: 42,
+        webUrl: "https://source.tanstack.com/@acme/web.private",
+      }),
+    ).toBe("https://source.tanstack.com/@acme/web/pull/42");
   });
+
+  it("matches public links to a private companion checkout, on its own host only", () => {
+    const identity = {
+      canonicalKey: "source.tanstack.com/acme/web.private",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://source.tanstack.com/@acme/web.private.git",
+      },
+      displayName: "acme/web.private",
+      owner: "acme",
+      name: "web.private",
+    };
+    const inRepository = (link: Parameters<typeof definition.isChangeRequestInRepository>[1]) =>
+      definition.isChangeRequestInRepository(identity, link);
+    expect(inRepository(parsePullRequestUrl("https://source.tanstack.com/@acme/web/pull/1")!)).toBe(
+      true,
+    );
+    const commit = (repository: string) =>
+      definition.parseCommitUrl!(
+        new URL(
+          `https://source.tanstack.com/@${repository}/commit/cebaf84a4fe3776f27359ef1d978f0650d6b0e51`,
+        ),
+      )!;
+    expect(inRepository(commit("acme/web"))).toBe(true);
+    expect(inRepository(commit("acme/web.private"))).toBe(true);
+    expect(inRepository(commit("acme/api"))).toBe(false);
+    expect(inRepository({ host: "github.com", repository: "acme/web", number: 1 })).toBe(false);
+  });
+
+  it.each(["@tanstack/router", "tanstack/router.private"])(
+    "keys %s as the API's owner/name",
+    (repository) => {
+      expect(definition.canonicalRepositoryKey?.(`source.tanstack.com/${repository}`)).toBe(
+        "source.tanstack.com/tanstack/router",
+      );
+      expect(definition.canonicalRepositoryKey?.(`github.com/${repository}`)).toBeNull();
+    },
+  );
 
   it("claims repository assets on its own host, so private ones load through the server", () => {
     const media = (url: string) => definition.mediaUrl?.(new URL(url)) ?? null;

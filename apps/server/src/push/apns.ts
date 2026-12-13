@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- APNs only speaks HTTP/2, and outbound fetch here stays on HTTP/1.1; Effect's crypto has no ES256 signing.
+// oxlint-disable effecttsgo/node-builtin-import -- APNs only speaks HTTP/2, and outbound fetch here stays on HTTP/1.1; Effect's crypto has no ES256 signing.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp2 from "node:http2";
 

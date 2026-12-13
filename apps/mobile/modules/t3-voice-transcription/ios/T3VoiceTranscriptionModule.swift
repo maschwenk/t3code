@@ -142,8 +142,8 @@ public class T3VoiceTranscriptionModule: Module {
         try recorder.prepare()
       }
 
-      Function("record") { (recorder: VoiceCaptureRecorder, options: CaptureOptions?) in
-        recorder.record(seconds: options?.forDuration ?? 300)
+      Function("record") { (recorder: VoiceCaptureRecorder) in
+        recorder.record()
       }
 
       AsyncFunction("stop") { (recorder: VoiceCaptureRecorder) in
@@ -191,12 +191,7 @@ public class T3VoiceTranscriptionModule: Module {
   }
 }
 
-/// The options the dictation controller passes to `record`, as expo-audio takes them.
-struct CaptureOptions: Record {
-  @Field var forDuration: Double?
-}
-
-/// 16 kHz mono 16-bit PCM, capped just past the five-minute recording limit.
+/// 16 kHz mono 16-bit PCM.
 private func decodeRecording(_ uri: URL) throws -> Data {
   guard uri.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
   var opened: ExtAudioFileRef?
@@ -220,7 +215,6 @@ private func decodeRecording(_ uri: URL) throws -> Data {
       try check(ExtAudioFileRead(file, &frames, &buffers))
       if frames == 0 { break }
       let count = Int(frames) * 2
-      guard pcm.count + count <= 16_000 * 2 * 301 else { throw CocoaError(.fileReadTooLarge) }
       pcm.append(contentsOf: bytes.prefix(count))
     }
   }

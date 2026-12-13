@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { render, stubGlobal } from "../../../test/render";
 import { SidebarUpdatePill } from "./SidebarUpdatePill";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 
@@ -57,6 +57,27 @@ vi.mock("./useUpdateEverything", async () => {
   };
 });
 
+function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): DesktopUpdateState {
+  return {
+    enabled: true,
+    status: "available",
+    channel: "nightly",
+    currentVersion: "0.0.50-nightly.1",
+    hostArch: "arm64",
+    appArch: "arm64",
+    runningUnderArm64Translation: false,
+    availableVersion: "0.0.50-nightly.2",
+    downloadedVersion: null,
+    releaseNotes,
+    omittedReleaseCount: 0,
+    downloadPercent: null,
+    checkedAt: null,
+    message: null,
+    errorContext: null,
+    canRetry: false,
+  };
+}
+
 function setup(
   update: DesktopUpdateState | null,
   {
@@ -76,6 +97,22 @@ function setup(
 }
 
 describe("SidebarUpdatePill update everything", () => {
+  it("checks this app too when it has no update on offer", async () => {
+    const upToDate: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "up-to-date",
+      availableVersion: null,
+    };
+    const checkForUpdate = vi.fn(async () => ({ checked: true, state: upToDate }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(upToDate, { hasUpdates: true });
+    await using screen = await render(<SidebarUpdatePill />);
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(checkForUpdate).toHaveBeenCalledOnce();
+  });
+
   it("avoids an empty 0-machine table and disables Update when only skipped machines remain", async () => {
     setup(null, {
       hasUpdates: true,
@@ -97,5 +134,26 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(page.getByText("Update 0 machines?")).not.toBeInTheDocument();
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
+  });
+
+  it("still surfaces the update button for remote or provider updates when desktop updates are disabled", async () => {
+    const disabled: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      enabled: false,
+      status: "disabled",
+      availableVersion: null,
+      message: "Automatic updates on Linux require the AppImage or the .deb package.",
+    };
+    const checkForUpdate = vi.fn(async () => ({ checked: false, state: disabled }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(disabled, { isElectron: true, hasUpdates: true });
+    await using screen = await render(<SidebarUpdatePill />);
+
+    const button = screen.getByRole("button", { name: "Update everything" });
+    await expect.element(button).toBeVisible();
+    await userEvent.click(button);
+
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(checkForUpdate).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Extension files are copied and read by the imperative extension host, outside any Effect runtime.
-// @effect-diagnostics globalDate:off -- Staging directory names only need to be unique.
+// oxlint-disable effecttsgo/node-builtin-import -- Extension files are copied and read by the imperative extension host, outside any Effect runtime.
+// oxlint-disable effecttsgo/global-date -- Staging directory names only need to be unique.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

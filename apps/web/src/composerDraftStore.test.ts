@@ -74,6 +74,7 @@ import {
   composerFileNeedsReattach,
   hydrateImagesFromPersisted,
   partializeComposerDraftStoreState,
+  queuedRunEditDraftId,
   useComposerDraftStore,
   DraftId,
 } from "./composerDraftStore";
@@ -682,7 +683,9 @@ describe("composerDraftStore environment contexts", () => {
 
 describe("composerDraftStore project draft thread mapping", () => {
   const projectId = ProjectId.make("project-a");
+  const otherProjectId = ProjectId.make("project-b");
   const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, projectId);
+  const otherProjectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, otherProjectId);
   const remoteProjectRef = scopeProjectRef(OTHER_TEST_ENVIRONMENT_ID, projectId);
   const threadId = ThreadId.make("thread-a");
   const otherThreadId = ThreadId.make("thread-b");
@@ -699,6 +702,8 @@ describe("composerDraftStore project draft thread mapping", () => {
     const store = useComposerDraftStore.getState();
     const localThreadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
     const remoteThreadRef = scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, otherThreadId);
+    const localQueuedEditDraftId = queuedRunEditDraftId(localThreadRef, "run:local");
+    const remoteQueuedEditDraftId = queuedRunEditDraftId(remoteThreadRef, "run:remote");
     const originalRevokeObjectUrl = URL.revokeObjectURL;
     const revokeSpy = vi.fn<(url: string) => void>();
     URL.revokeObjectURL = revokeSpy;
@@ -713,6 +718,12 @@ describe("composerDraftStore project draft thread mapping", () => {
       store.addImage(localDraftId, makeImage({ id: "img-local", previewUrl: "blob:local-draft" }));
       store.setPrompt(localThreadRef, "local thread draft");
       store.setPrompt(remoteThreadRef, "remote thread draft");
+      store.setPrompt(localQueuedEditDraftId, "local queued edit");
+      store.addImage(
+        localQueuedEditDraftId,
+        makeImage({ id: "img-local-queued", previewUrl: "blob:local-queued-edit" }),
+      );
+      store.setPrompt(remoteQueuedEditDraftId, "remote queued edit");
       useComposerDraftStore.setState({
         rewindingThreadKeys: new Set([
           threadKeyFor(threadId, TEST_ENVIRONMENT_ID),
@@ -732,10 +743,48 @@ describe("composerDraftStore project draft thread mapping", () => {
       expect(next.getComposerDraft(remoteDraftId)?.prompt).toBe("remote thread draft");
       expect(next.getComposerDraft(localThreadRef)).toBeNull();
       expect(next.getComposerDraft(remoteThreadRef)?.prompt).toBe("remote thread draft");
+      expect(next.getComposerDraft(localQueuedEditDraftId)).toBeNull();
+      expect(next.getComposerDraft(remoteQueuedEditDraftId)?.prompt).toBe("remote queued edit");
       expect(revokeSpy).toHaveBeenCalledWith("blob:local-draft");
+      expect(revokeSpy).toHaveBeenCalledWith("blob:local-queued-edit");
     } finally {
       URL.revokeObjectURL = originalRevokeObjectUrl;
     }
+  });
+
+  it("keeps a group draft apart from the project's ordinary draft, through a reload", () => {
+    const store = useComposerDraftStore.getState();
+    const group = { id: "group-1", name: "Launch" };
+    const logicalKey = scopedProjectKey(projectRef);
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "ordinary draft");
+    store.setLogicalProjectDraftThreadId(logicalKey, projectRef, otherDraftId, {
+      threadId: otherThreadId,
+      group,
+    });
+
+    // An ordinary New thread still opens its own draft, and never the group's.
+    const next = useComposerDraftStore.getState();
+    expect(next.getDraftSessionByLogicalProjectKey(logicalKey)?.draftId).toBe(draftId);
+    expect(next.getComposerDraft(draftId)?.prompt).toBe("ordinary draft");
+    expect(next.getDraftSessionByLogicalProjectKey(logicalKey, group.id)?.draftId).toBe(
+      otherDraftId,
+    );
+
+    // The empty group draft keeps its group when it moves machine and when the app reloads.
+    next.setDraftThreadContext(otherDraftId, { projectRef: remoteProjectRef });
+    const state = useComposerDraftStore.getState();
+    const hydrated = useComposerDraftStore.persist.getOptions().merge!(
+      JSON.parse(JSON.stringify(partializeComposerDraftStoreState(state))),
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(hydrated.draftThreadsByThreadKey[otherDraftId]).toMatchObject({
+      environmentId: OTHER_TEST_ENVIRONMENT_ID,
+      logicalProjectKey: logicalKey,
+      group,
+    });
+    expect(hydrated.draftThreadsByThreadKey[draftId]?.group).toBeUndefined();
+    expect(hydrated.logicalProjectDraftThreadKeyByLogicalProjectKey[logicalKey]).toBe(draftId);
   });
 
   it("rotates a failed bootstrap thread id without losing its draft", () => {
@@ -844,29 +893,45 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
-  it("clears stale upload metadata when retargeting a draft to another environment", () => {
-    const store = useComposerDraftStore.getState();
-    const hydratedFile: ComposerFileAttachment = {
-      ...makeFile("file-cross-environment"),
-      file: null,
-      uploadedAttachmentId: "local-environment-upload",
-      uploadEnvironmentId: TEST_ENVIRONMENT_ID,
-    };
+  it.each(["setProjectDraftThreadId"] as const)(
+    "clears stale upload metadata when retargeting a draft to another environment via %s",
+    (method) => {
+      const store = useComposerDraftStore.getState();
+      const hydratedFile: ComposerFileAttachment = {
+        ...makeFile("file-cross-environment"),
+        file: null,
+        uploadedAttachmentId: "local-environment-upload",
+        uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+      };
+      const retarget = (target: typeof projectRef) => {
+        if (method === "setProjectDraftThreadId") {
+          store.setProjectDraftThreadId(target, draftId, { threadId });
+        } else {
+          store.setDraftThreadContext(draftId, { projectRef: target });
+        }
+      };
 
-    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
-    store.addFiles(draftId, [hydratedFile]);
+      store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+      store.addFiles(draftId, [hydratedFile]);
 
-    store.setProjectDraftThreadId(remoteProjectRef, draftId, { threadId });
+      retarget(otherProjectRef);
+      expect(store.getComposerDraft(draftId)?.files[0]).toMatchObject({
+        uploadedAttachmentId: "local-environment-upload",
+        uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+      });
 
-    const file = store.getComposerDraft(draftId)?.files[0];
-    expect(file).toMatchObject({
-      id: hydratedFile.id,
-      file: null,
-    });
-    expect(file?.uploadedAttachmentId).toBeUndefined();
-    expect(file?.uploadEnvironmentId).toBeUndefined();
-    expect(file && composerFileNeedsReattach(file)).toBe(true);
-  });
+      retarget(remoteProjectRef);
+
+      const file = store.getComposerDraft(draftId)?.files[0];
+      expect(file).toMatchObject({
+        id: hydratedFile.id,
+        file: null,
+      });
+      expect(file?.uploadedAttachmentId).toBeUndefined();
+      expect(file?.uploadEnvironmentId).toBeUndefined();
+      expect(file && composerFileNeedsReattach(file)).toBe(true);
+    },
+  );
 });
 
 function modelReconciliationHarness(
@@ -954,7 +1019,10 @@ function modelReconciliationHarness(
     catalogValueAtom,
     connectionPhaseAtom: () => Atom.make("connected" as const),
     snapshotAtom: () => visibleSnapshotAtom,
+    shellStateAtom: () => Atom.make({ status: "live" as const, removedAt: new Map() }),
+    threadFamilyAtom: () => Atom.make(AsyncResult.initial()),
     hiddenThreadTagsAtom: () => Atom.make(null),
+    threadGroupsEnabledAtom: () => Atom.make(true),
   });
   const selectedShell = shells.threadShellAtom({ environmentId, threadId: selectedThreadId });
   onTestFinished(registry.mount(selectedShell));
@@ -1659,6 +1727,14 @@ describe("composerDraftStore inline context references", () => {
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe(`look ${reviewLink} `);
     store.removeReviewComment(threadRef, "rc-1");
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe("look");
+
+    store.setPrompt(threadRef, "```ts\nconst x = 1;\n```");
+    store.addReviewComment(threadRef, reviewComment);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe(
+      `\`\`\`ts\nconst x = 1;\n\`\`\`\n${reviewLink} `,
+    );
+    store.removeReviewComment(threadRef, "rc-1");
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe("```ts\nconst x = 1;\n```");
   });
 });
 

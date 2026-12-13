@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - test fixture for the recording store, outside any Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- test fixture for the recording store, outside any Effect runtime.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

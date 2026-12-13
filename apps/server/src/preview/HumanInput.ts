@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalRandom:off - Playwright input runs outside the Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-random -- Playwright input runs outside the Effect runtime.
 
 import type { Page } from "playwright-core";
 

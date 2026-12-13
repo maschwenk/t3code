@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Host-side helpers for install-fork-desktop.ts, which has no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-side helpers for install-fork-desktop.ts, which has no Effect runtime.
 /**
  * Restore points for fork installs. Before the installer replaces the app it saves the old app
  * and copies of the data it reads, so `--rollback` can put both back. A newer build may migrate

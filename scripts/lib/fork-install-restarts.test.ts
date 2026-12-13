@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests host-side installer helpers that have no Effect runtime, using real processes.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests host-side installer helpers that have no Effect runtime, using real processes.
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";

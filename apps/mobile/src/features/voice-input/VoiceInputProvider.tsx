@@ -1,16 +1,21 @@
+import { StackActions } from "@react-navigation/native";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { AudioModule, RecordingPresets, type RecordingStatus } from "expo-audio";
 import { File } from "expo-file-system";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { msg } from "gt-react-native";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { Effect } from "effect";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { makeMutable } from "react-native-reanimated";
 
 import { m } from "../../i18n/messages";
+import { rootNavigationRef } from "../../lib/rootNavigation";
+import { isNewTaskDraftKey } from "../../state/new-task-draft-key";
+import { isQueuedEditDraftKey } from "../../state/queued-edit-draft-key";
 import { subscribeAppActive } from "../../lib/appState";
 import {
   composerDraftsLoadedAtom,
@@ -76,6 +81,17 @@ function composerDraftTarget(ownerKey: string): VoiceInputTarget {
   return {
     ownerKey,
     persistent: true,
+    open: () => {
+      const params = isNewTaskDraftKey(ownerKey)
+        ? { draft: { draftId: ownerKey } }
+        : isQueuedEditDraftKey(ownerKey)
+          ? null
+          : parseScopedThreadKey(ownerKey);
+      // A queued edit may no longer be open after a restart. Its recording is still in Voice.
+      rootNavigationRef.dispatch(
+        params ? StackActions.push("Thread", params) : StackActions.push("SettingsVoice"),
+      );
+    },
     readDraft: () => {
       const text = getComposerDraftSnapshot(ownerKey).text;
       return { ownerKey, text, selection: { start: text.length, end: text.length } };
@@ -243,11 +259,16 @@ export function useGlobalVoiceInput() {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   return {
     ...snapshot,
+    ownerFocused: snapshot.ownerKey !== null && snapshot.focusedOwners.has(snapshot.ownerKey),
     isAvailable: isTranscriberAvailable || getNativeShowcaseScene() !== null,
     audioLevels,
     isBusy: voiceInputBlocksSubmission(snapshot.state),
     session,
     stop: () => session.controller.stop(),
-    cancel: () => session.controller.cancel(),
+    cancel: useCallback(() => {
+      if (snapshot.state.phase === "error" && session.getSnapshot().state !== snapshot.state)
+        return;
+      session.cancel(snapshot.ownerKey);
+    }, [session, snapshot.ownerKey, snapshot.state]),
   };
 }

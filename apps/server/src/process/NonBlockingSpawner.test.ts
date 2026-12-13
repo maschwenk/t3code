@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the spawner's checks are node:fs/promises calls, which the test spies on.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -51,15 +50,20 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         yield* fileSystem.writeFileString(`${root}/${file}`, `#!/bin/sh\necho ${file} "$@"\n`);
         yield* fileSystem.chmod(`${root}/${file}`, mode);
       }
+      yield* fileSystem.writeFileString(`${root}/orphan`, `#!${root}/missing-interpreter\n`);
+      yield* fileSystem.chmod(`${root}/orphan`, 0o755);
       yield* fileSystem.makeDirectory(`${root}/target/subdir`);
       yield* fileSystem.makeDirectory(`${root}/dironly/tool`, { recursive: true });
+      yield* fileSystem.makeDirectory(`${root}/no-exec`);
+      yield* fileSystem.chmod(`${root}/no-exec`, 0o600);
       yield* fileSystem.symlink(`${root}/target/subdir`, `${root}/link`);
       const PATH = `${root}/stale:${root}/fresh`;
       const directory = ChildProcess.make(`${root}/dironly/tool`, []);
       // Kernels refuse to exec a directory with EACCES, which the spawner mirrors, or with
       // EISDIR, which no access check can predict.
+      const directoryOutcome = yield* outcome(directory).pipe(Effect.provide(NodeServices.layer));
       const directoryCases =
-        "reason" in (yield* outcome(directory).pipe(Effect.provide(NodeServices.layer)))
+        "reason" in directoryOutcome && directoryOutcome.reason === "PermissionDenied"
           ? {
               "a directory in PATH": ChildProcess.make("tool", [], {
                 env: { PATH: `${root}/dironly` },
@@ -118,6 +122,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         "a non-executable command": ChildProcess.make("tool", [], {
           env: { PATH: `${root}/stale` },
         }),
+        "a script whose interpreter is missing": ChildProcess.make(`${root}/orphan`, []),
         "a missing explicit path": ChildProcess.make("./missing", [], { cwd: root }),
         "a non-executable explicit path": ChildProcess.make(`${root}/stale/tool`, []),
         "a missing cwd": ChildProcess.make("true", [], { cwd: `${root}/missing` }),
@@ -125,6 +130,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         "a cwd through a missing directory": ChildProcess.make("true", [], {
           cwd: `${root}/missing/..`,
         }),
+        "a regular file cwd": ChildProcess.make("true", [], { cwd: `${root}/fresh/tool` }),
+        "an unsearchable cwd": ChildProcess.make("true", [], { cwd: `${root}/no-exec` }),
         ...directoryCases,
       };
       for (const [name, command] of Object.entries(commands)) {

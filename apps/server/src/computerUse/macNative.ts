@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Loaded only by the isolated native worker.
+// oxlint-disable effecttsgo/node-builtin-import -- Loaded only by the isolated native worker.
 /**
  * Direct macOS calls xa11y lacks: per-process events, window list, menu bar, hit test, takeover.
  * Posted pointer events reach a background window only with its number (fields 51, 91, 92), the

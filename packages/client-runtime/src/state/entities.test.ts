@@ -11,7 +11,12 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { presentThreadShell, resolveThreadWorkingStartedAt } from "./models.ts";
+import {
+  formatWorkingDurationLabel,
+  presentThreadShell,
+  resolveThreadWorkingStartedAt,
+  workingDurationShownMs,
+} from "./models.ts";
 import { v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { deriveLatestThreadRun, deriveThreadRuntime } from "./threadExecution.ts";
 import { isThreadWorking } from "./threadInbox.ts";
@@ -20,6 +25,19 @@ import { derivePendingThreadRequests } from "./threadRequests.ts";
 const environmentId = EnvironmentId.make("environment-v2");
 
 describe("V2 client presentation", () => {
+  it("changes the shown working duration exactly when its label changes", () => {
+    let changes = 0;
+    for (let ms = -1_000; ms <= 2 * 60 * 60 * 1_000; ms += 250) {
+      const shown = workingDurationShownMs(ms);
+      expect(formatWorkingDurationLabel(shown)).toBe(formatWorkingDurationLabel(ms));
+      const labelChanged = formatWorkingDurationLabel(ms) !== formatWorkingDurationLabel(ms - 250);
+      expect(shown !== workingDurationShownMs(ms - 250)).toBe(labelChanged);
+      if (labelChanged) changes++;
+    }
+    // Each second up to 59s, then each minute up to 2h 0m.
+    expect(changes).toBe(59 + 120);
+  });
+
   it("moves a running thread with any question out of Working", () => {
     for (const capability of [{ blocking: false }, { blocking: true }, {}]) {
       const shell = presentThreadShell(environmentId, {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off - Dependency-free host-side cutover tool with no Effect runtime, like setup-worktree.ts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console -- Dependency-free host-side cutover tool with no Effect runtime, like setup-worktree.ts.
 /**
  * One-time move of a dev server's `.t3/userdata` to `~/.t3`, where installed builds read it.
  *   node scripts/migrate-fork-userdata.ts [--from <main checkout .t3>] [--to <~/.t3>]

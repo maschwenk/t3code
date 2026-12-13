@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalDate:off processEnvInEffect:off - A standalone replay script over one SQLite file and a model endpoint, outside the server.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-date, effecttsgo/process-env-in-effect -- A standalone replay script over one SQLite file and a model endpoint, outside the server.
 /**
  * Replays recent turns where you sent the next message and scores how often one of the next-step
  * pills would have matched it in intent, judged by a stronger model. Read-only against the

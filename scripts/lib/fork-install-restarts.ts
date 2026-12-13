@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Host-side helpers for install-fork-desktop.ts, which has no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-side helpers for install-fork-desktop.ts, which has no Effect runtime.
 /**
  * What a fork install restart does to agent turns. Before the installer quits the app it records
  * the threads with a turn in flight; after the relaunch it checks that the server's own restart

@@ -8,7 +8,7 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { Progress } from "../../components/ui/Progress";
 import { m } from "../../i18n/messages";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import {
   PARAKEET_V2_DOWNLOAD_BYTES,
   parakeetV2,

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - a read-only report over one SQLite file.
+// oxlint-disable effecttsgo/node-builtin-import -- a read-only report over one SQLite file.
 /**
  * Labels past auto-settles by what happened next and, with --replay, reruns this checkout's rules
  * on recorded decisions. Read-only. `node apps/server/scripts/settle-audit.ts --help`

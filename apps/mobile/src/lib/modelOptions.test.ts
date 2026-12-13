@@ -22,6 +22,32 @@ import {
 } from "./modelOptions";
 
 describe("mobile model options", () => {
+  it("reuses options for the same config and rebuilds them for a pushed one", () => {
+    const provider = {
+      instanceId: "codex",
+      driver: "codex",
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [{ slug: "gpt-6", name: "GPT-6", isCustom: false, capabilities: null }],
+    };
+    const config = { providers: [provider] } as unknown as ServerConfig;
+    const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" };
+
+    const options = buildModelOptions(config, selection, undefined, null);
+    expect(buildModelOptions(config, { ...selection }, undefined, null)).toBe(options);
+    expect(buildModelOptions(config, null, undefined, null)).not.toBe(options);
+
+    const pushed = {
+      providers: [
+        { ...provider, models: [{ ...provider.models[0], slug: "gpt-7", name: "GPT-7" }] },
+      ],
+    } as unknown as ServerConfig;
+    expect(buildModelOptions(pushed, null, undefined, null).map((option) => option.label)).toEqual([
+      "GPT-7",
+    ]);
+  });
+
   it("distinguishes same-name OpenCode models without changing their routing", () => {
     const sources = [
       { id: "anthropic", label: "Anthropic" },
@@ -354,6 +380,47 @@ describe("synchronized mobile model visibility", () => {
         .filter((option) => option.providerKey === other)
         .map((option) => option.selection.model),
     ).toEqual(["hidden", "first", "second", "custom"]);
+  });
+
+  it("keeps a saved default alias on its catalog row and hides that row by its slug", () => {
+    const saved = {
+      instanceId: provider,
+      model: "antigravity-default",
+      options: [{ id: "thought_level", value: "high" }],
+    };
+    const withHidden = (hiddenModels: ReadonlyArray<string>) =>
+      ({
+        ...config,
+        settings: {
+          ...config.settings,
+          providerModelPreferences: { [provider]: { hiddenModels, modelOrder: [] } },
+        },
+        providers: config.providers.map((entry) => ({
+          ...entry,
+          driver: "antigravity",
+          models: models.map((model) =>
+            model.slug === "first" ? { ...model, isDefault: true, aliases: [saved.model] } : model,
+          ),
+        })),
+      }) as unknown as ServerConfig;
+    const slugs = (config: ServerConfig, includeHidden = false) =>
+      buildModelOptions(config, saved, provider, null, includeHidden).map((row) => row.slug);
+
+    const shown = withHidden([]);
+    expect(isModelSelectionUnavailable(shown, saved, null)).toBe(false);
+    expect(slugs(shown)).toEqual(["hidden", "first", "second", "custom"]);
+    expect(buildModelOptions(shown, saved, provider, null)[1]).toMatchObject({
+      isDefault: true,
+      selection: saved,
+    });
+
+    const hidden = withHidden(["first"]);
+    expect(slugs(hidden)).toEqual(["hidden", "second", "custom"]);
+    expect(buildModelOptions(hidden, saved, provider, null, true)[1]).toMatchObject({
+      slug: "first",
+      isHidden: true,
+      selection: saved,
+    });
   });
 
   describe("managed provider policy", () => {

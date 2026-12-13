@@ -4,16 +4,21 @@ import {
   type ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-
-import { foldSearchQuery, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import {
+  applyThreadPullRequestLinkUpdate,
+  linkedPullRequestMenuIcon,
+  linkedPullRequestMenuTitle,
+  openFirstPullRequestListLines,
   pullRequestListLines,
+  selectInlineLinkedPullRequests,
   threadPullRequestSearchTerms,
   resolveThreadCurrentPullRequest,
   resolveThreadPullRequestChains,
   resolveThreadPullRequestBadge,
+  threadPullRequestKeysEqual,
+  truncateEnd,
 } from "./threadPullRequests.ts";
 
 // Remove ES2023 array methods to match Hermes on mobile.
@@ -60,6 +65,27 @@ function link(
     ...input,
   };
 }
+
+describe("applyThreadPullRequestLinkUpdate", () => {
+  it("folds a TanStack Source companion link into its pull request", () => {
+    const source = (repository: string) =>
+      link(49038, {
+        host: "source.tanstack.com",
+        repository,
+        url: `https://source.tanstack.com/@${repository}/pull/49038`,
+      });
+    const companion = source("pingdotgg/t3code.private");
+    expect(threadPullRequestKeysEqual(companion, source("pingdotgg/t3code"))).toBe(true);
+    const updated = { ...source("pingdotgg/t3code"), snapshot: snapshot() };
+    const thread = {
+      pullRequests: [link(1), companion, source("pingdotgg/t3code")],
+    } as unknown as Parameters<typeof applyThreadPullRequestLinkUpdate>[0];
+    expect(applyThreadPullRequestLinkUpdate(thread, updated).pullRequests).toEqual([
+      link(1),
+      updated,
+    ]);
+  });
+});
 
 describe("resolveThreadCurrentPullRequest", () => {
   it("prefers the single open link over terminal ones", () => {
@@ -214,22 +240,6 @@ describe("threadSearchPullRequests", () => {
       [7, "Other change"],
     ]);
   });
-
-  it("finds a pasted PR link while a comment link to that PR stays linked", () => {
-    const pullRequests = threadSearchPullRequests({
-      branchPullRequest,
-      pullRequests: [
-        link(42, { url: "https://github.com/pingdotgg/t3code/pull/42#issuecomment-42" }),
-      ],
-    });
-    expect(
-      scoreThreadSearch(
-        foldSearchQuery("https://github.com/pingdotgg/t3code/pull/42/files"),
-        { title: "Unrelated", activityAt: null, pullRequests },
-        0,
-      ),
-    ).not.toBeNull();
-  });
 });
 
 describe("threadPullRequestSearchTerms", () => {
@@ -285,5 +295,138 @@ describe("pullRequestListLines and derived caching", () => {
       [4, 0, null],
       [5, 0, null],
     ]);
+  });
+});
+
+describe("selectInlineLinkedPullRequests", () => {
+  it("orders open chains ahead of done-only chains, caps inline at 3, and ignores dismissed tombstones", () => {
+    const openChainBase = link(10, {
+      snapshot: snapshot({
+        state: "merged",
+        headBranch: "stack-a",
+        baseBranch: "main",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    });
+    const openChainTip = link(11, {
+      snapshot: snapshot({
+        state: "open",
+        headBranch: "stack-b",
+        baseBranch: "stack-a",
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      }),
+    });
+    const newerMerged = link(12, {
+      snapshot: snapshot({
+        state: "merged",
+        headBranch: "solo-merged",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+    });
+    const newerClosed = link(13, {
+      snapshot: snapshot({
+        state: "closed",
+        headBranch: "solo-closed",
+        updatedAt: "2026-02-01T00:00:00.000Z",
+      }),
+    });
+    const dismissed = link(14, {
+      source: "stack-dismissed",
+      snapshot: snapshot({ state: "open", headBranch: "dismissed" }),
+    });
+
+    const allLinks = [newerMerged, newerClosed, openChainBase, openChainTip, dismissed];
+    expect(openFirstPullRequestListLines(allLinks).map((line) => line.link.number)).toEqual([
+      10, 11, 12, 13,
+    ]);
+
+    const plan = selectInlineLinkedPullRequests(
+      allLinks,
+      "https://github.com/pingdotgg/t3code/pull/11/",
+      "open_pr",
+    );
+    expect(plan.inline.map((line) => line.link.number)).toEqual([11, 10, 12]);
+    expect(plan.openCount).toBe(1);
+    expect(plan.totalCount).toBe(4);
+    expect(plan.hasOverflow).toBe(true);
+    expect(plan.quickActionDuplicatesLinkedPr).toBe(true);
+
+    expect(
+      selectInlineLinkedPullRequests(allLinks, openChainTip.url, "run_action")
+        .quickActionDuplicatesLinkedPr,
+    ).toBe(false);
+    expect(selectInlineLinkedPullRequests([dismissed], null, "open_pr")).toMatchObject({
+      inline: [],
+      openCount: 0,
+      totalCount: 0,
+      hasOverflow: false,
+      quickActionDuplicatesLinkedPr: false,
+    });
+  });
+
+  it("keeps an open stack tip inline after three merged layers", () => {
+    const links = [20, 21, 22, 23].map((number) =>
+      link(number, {
+        snapshot: snapshot({
+          state: number === 23 ? "open" : "merged",
+          headBranch: `change-${number}`,
+          baseBranch: number === 20 ? "main" : `change-${number - 1}`,
+        }),
+      }),
+    );
+    const plan = selectInlineLinkedPullRequests(links, links[3]!.url, "open_pr");
+    expect(plan.inline.map((line) => line.link.number)).toEqual([23, 20, 21]);
+    expect(plan.openCount).toBe(1);
+    expect(plan.totalCount).toBe(4);
+    expect(plan.hasOverflow).toBe(true);
+    expect(plan.quickActionDuplicatesLinkedPr).toBe(true);
+  });
+
+  it.each(["#discussion_r123", "/files"])("deduplicates a linked PR ending in %s", (suffix) => {
+    const entry = link(10, { snapshot: snapshot() });
+    const suffixed = { ...entry, url: `${entry.url}${suffix}` };
+    expect(
+      selectInlineLinkedPullRequests([suffixed], entry.url, "open_pr")
+        .quickActionDuplicatesLinkedPr,
+    ).toBe(true);
+    for (const url of [
+      "https://github.example.com/pingdotgg/t3code/pull/10",
+      "https://github.com/other/repo/pull/10",
+      "https://github.com/pingdotgg/t3code/pull/11",
+    ]) {
+      expect(
+        selectInlineLinkedPullRequests([suffixed], url, "open_pr").quickActionDuplicatesLinkedPr,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("linkedPullRequestMenuIcon, linkedPullRequestMenuTitle, and truncateEnd", () => {
+  it("maps PR states to native Apple SF Symbols and formats short labels", () => {
+    expect(linkedPullRequestMenuTitle(link(42))).toBe("PR #42");
+    expect(linkedPullRequestMenuIcon(link(42, { snapshot: snapshot({ state: "open" }) }))).toBe(
+      "arrow.triangle.pull",
+    );
+    expect(
+      linkedPullRequestMenuIcon(link(43, { snapshot: snapshot({ state: "open", isDraft: true }) })),
+    ).toBe("pencil.circle");
+    expect(linkedPullRequestMenuIcon(link(44, { snapshot: snapshot({ state: "merged" }) }))).toBe(
+      "arrow.triangle.merge",
+    );
+    expect(
+      linkedPullRequestMenuIcon(
+        link(45, { snapshot: snapshot({ state: "closed", isDraft: true }) }),
+      ),
+    ).toBe("xmark.circle");
+    expect(linkedPullRequestMenuIcon(link(46, { snapshot: null }))).toBe("arrow.triangle.pull");
+  });
+
+  it("truncates long strings without splitting surrogate pairs, combining marks, or flags", () => {
+    expect(truncateEnd("short", 10)).toBe("short");
+    expect(truncateEnd("hello world", 0)).toBe("");
+    expect(truncateEnd("hello world", 6)).toBe("hello…");
+    expect(truncateEnd("abc👩‍👩‍👧‍👦xyz", 7)).toBe("abc…");
+    expect(truncateEnd("abc🇺🇸def", 6)).toBe("abc…");
+    expect(truncateEnd("cafe\u0301 test", 5)).toBe("caf…");
   });
 });

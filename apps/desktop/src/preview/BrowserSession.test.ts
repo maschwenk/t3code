@@ -97,6 +97,7 @@ const layerDialog = Layer.succeed(ElectronDialog.ElectronDialog, {
       const answer = await showMessageBox(options, owner);
       return typeof answer === "number" ? { response: answer, checkboxChecked: false } : answer;
     }),
+  showMessageBoxSync: () => Effect.die("unused"),
   showErrorBox: (title, content) => Effect.sync(() => showErrorBox(title, content)),
 });
 const layer = BrowserSession.layer.pipe(

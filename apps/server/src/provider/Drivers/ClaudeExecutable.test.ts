@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- lays out fake launcher scripts and symlinks synchronously for the resolver to find
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -59,6 +59,38 @@ describe("resolveClaudeSdkExecutablePath", () => {
         ),
       ).toBe(WINGET_EXE);
     }),
+  );
+
+  it.effect("follows a pnpm global launcher to the hashed package's native binary", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const pnpmHome = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pnpm-home-" });
+        const binDir = NodePath.join(pnpmHome, "bin");
+        const shim = NodePath.join(binDir, "claude.CMD");
+        const target =
+          "global\\v11\\7674-1a16f3bff9d-6efed413fb25d243\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe";
+        NodeFS.mkdirSync(binDir);
+        NodeFS.writeFileSync(
+          shim,
+          [
+            "@SETLOCAL",
+            "@IF NOT DEFINED NODE_PATH (",
+            '  @SET "NODE_PATH=C:\\pnpm\\global\\v11\\hash\\node_modules\\.pnpm\\node_modules"',
+            ")",
+            `@"%~dp0\\..\\${target}"  %*`,
+            "",
+          ].join("\r\n"),
+        );
+        const packageExe = NodePath.win32.join(binDir, "..", target);
+
+        expect(
+          yield* resolveClaudeSdkExecutablePath("claude", {}).pipe(
+            withWindowsResolution({ resolvedCommand: shim, existingFiles: [packageExe] }),
+          ),
+        ).toBe(packageExe);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 

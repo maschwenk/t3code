@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Host-side helpers for install-fork-desktop.ts, which has no Effect runtime.
+// oxlint-disable effecttsgo/global-date -- Host-side helpers for install-fork-desktop.ts, which has no Effect runtime.
 /**
  * Everything else a restart can cut besides working turns: background commands and watchers,
  * delegated tasks, questions to the user, PR and command watches, and schedules. The installer

@@ -52,7 +52,7 @@ query PullRequestSummary($owner: String!, $name: String!, $number: Int!) {
   }
 }
 
-# github.com only: Enterprise Server rejects documents naming `stack` or `stackEntry`.
+# github.com only: Enterprise Server has no pull request stacks.
 query PullRequestSummaryWithStacks($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {

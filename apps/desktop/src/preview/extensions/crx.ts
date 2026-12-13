@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synchronous hashing for the extension id outside any Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous hashing for the extension id outside any Effect runtime.
 import * as NodeCrypto from "node:crypto";
 
 /**
@@ -11,7 +11,7 @@ export interface CrxPackage {
   readonly archive: Uint8Array;
 }
 
-// @effect-diagnostics-next-line extendsNativeError:off - a synchronous parser with no Effect runtime; callers wrap the throw.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- a synchronous parser with no Effect runtime; callers wrap the throw.
 export class CrxFormatError extends Error {}
 
 const readUint32 = (bytes: Uint8Array, offset: number): number => {

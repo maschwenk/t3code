@@ -1,7 +1,13 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { dispatchMenuAction, registerCommands, registerMenuAction } from "./dispatcher";
+import {
+  dispatchMenuAction,
+  hasCommandForKeyDown,
+  registerCommands,
+  runMainWindowCommand,
+  registerMenuAction,
+} from "./dispatcher";
 
 function bindings(entries: ReadonlyArray<[string, KeybindingCommand]>): ResolvedKeybindingsConfig {
   return entries.map(([key, command]) => ({
@@ -82,6 +88,26 @@ describe("command dispatcher", () => {
     expect(lower).toHaveBeenCalledOnce();
   });
 
+  it.each([{ key: "k", isComposing: true, keyCode: 75 }])(
+    "leaves a composing keydown to the IME: %o",
+    (composition) => {
+      const command = vi.fn();
+      using stack = new DisposableStack();
+      stack.defer(registerCommands({ "chat.new": command }, { keybindings }));
+
+      const event = new KeyboardEvent("keydown", {
+        ...composition,
+        cancelable: true,
+        bubbles: true,
+      });
+      window.dispatchEvent(event);
+
+      expect(command).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+      expect(hasCommandForKeyDown(event)).toBe(false);
+    },
+  );
+
   it("consumes a command chord pressed inside a confirmation without running its handler", () => {
     const command = vi.fn();
     const dialog = document.createElement("div");
@@ -99,6 +125,52 @@ describe("command dispatcher", () => {
 
     expect(command).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
+  });
+
+  it("gives a scope only the keys of its own window", () => {
+    // A thread pop-out's composer registers after the main window's; it must not take their keys.
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const popout = frame.contentWindow as Window & typeof globalThis;
+    const main = vi.fn();
+    const other = vi.fn();
+    using stack = new DisposableStack();
+    stack.defer(() => frame.remove());
+    stack.defer(registerCommands({ "chat.new": main }, { keybindings }));
+    stack.defer(registerCommands({ "chat.new": other }, { keybindings, view: popout }));
+
+    press("k");
+    expect(main).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
+
+    popout.dispatchEvent(
+      new popout.KeyboardEvent("keydown", { key: "k", cancelable: true, bubbles: true }),
+    );
+    expect(other).toHaveBeenCalledOnce();
+    expect(main).toHaveBeenCalledOnce();
+  });
+
+  it("runs only the named main-window command for a key pressed in a pop-out", () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const popout = frame.contentWindow as Window & typeof globalThis;
+    const main = vi.fn();
+    const mainThread = vi.fn();
+    const inPopout = vi.fn();
+    using stack = new DisposableStack();
+    stack.defer(() => frame.remove());
+    stack.defer(
+      registerCommands({ "chat.new": main, "thread.settle": mainThread }, { keybindings }),
+    );
+    stack.defer(registerCommands({ "chat.new": inPopout }, { keybindings, view: popout }));
+    const event = new popout.KeyboardEvent("keydown", { key: "k", cancelable: true });
+
+    expect(runMainWindowCommand("chat.new", event)).toBe(true);
+    expect(main).toHaveBeenCalledOnce();
+    // Not the pop-out's own scope, and not a command of the main window's thread.
+    expect(inPopout).not.toHaveBeenCalled();
+    expect(mainThread).not.toHaveBeenCalled();
+    expect(runMainWindowCommand("commandPalette.toggle", event)).toBe(false);
   });
 
   it("routes a menu action to its newest handler", () => {

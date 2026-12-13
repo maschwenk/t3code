@@ -148,9 +148,9 @@ export function toggleReadAloud(
   speak(current, prepared, text).catch(() => finish(current));
 }
 
-/** Stops speech that started from the scope, such as a thread the reader is leaving. */
-export function stopReadAloud(scope: string): void {
-  if (reading?.scope === scope) finish(reading);
+/** Passing a thread scope only stops that thread. Changing the provider stops any speech. */
+export function stopReadAloud(scope?: string): void {
+  if (reading && (scope === undefined || reading.scope === scope)) finish(reading);
 }
 
 function subscribe(listener: () => void): () => void {

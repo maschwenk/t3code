@@ -1,9 +1,9 @@
-import { render, type Screen } from "../../../test/render";
+import { act, render, type Screen } from "../../../test/render";
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, type StorageCleanupReport } from "@t3tools/contracts";
 import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -54,7 +54,8 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
       },
     }));
     return {
-      scope: { kind: "all" },
+      scope: { kind: "all", environmentIds: environments.map((entry) => entry.environmentId) },
+      environment: environments.length === 1 ? environments[0]! : null,
       environments,
       connectedEnvironments: environments,
       targets: state.targets,
@@ -66,6 +67,7 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   ...(await original()),
   useScopedSettings: (() => state.settings) as never,
   useScopedSettingsMixed: () => false,
+  useScopedSettingsWriteAllowed: () => true,
   useUpdateScopedSettings: () => state.update,
   useClearScopedSettings: () => vi.fn(),
 }));
@@ -94,6 +96,9 @@ vi.mock(import("../ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: vi.fn() } };
 });
 
+vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
+
+import { AppRouteModal } from "../AppRouteModal";
 import { StorageCleanupSections } from "./StorageSettings";
 
 function setup() {
@@ -130,6 +135,12 @@ const rule = "Delete old browser artifacts";
 const ruleSwitch = (screen: Screen) => screen.getByRole("switch", { name: rule });
 const daysInput = (screen: Screen) => screen.getByLabelText(`${rule} in days`);
 const saves = () => state.update.mock.calls.map(([patch]) => patch.storageCleanup);
+const withSavedAge = (days: number) => {
+  state.settings = {
+    ...state.settings,
+    storageCleanup: { ...state.settings.storageCleanup, browserArtifactsAfterDays: days },
+  };
+};
 
 it("saves a newly enabled retention rule only once its age is committed", async () => {
   setup();
@@ -142,7 +153,101 @@ it("saves a newly enabled retention rule only once its age is committed", async 
   await userEvent.fill(daysInput(screen), "30");
   await userEvent.keyboard("{Enter}");
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 30 }]);
+  await expect.element(daysInput(screen)).toHaveFocus();
   await expect.element(ruleSwitch(screen)).toBeChecked();
+});
+
+it("discards an unsaved edit to a saved retention age on Escape without closing Settings", async () => {
+  setup();
+  withSavedAge(30);
+  await using _screen = await render(
+    <RegistryProvider>
+      <AppRouteModal label="Settings">
+        <StorageCleanupSections />
+      </AppRouteModal>
+    </RegistryProvider>,
+    { router: "/settings/storage" },
+  );
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const input = page.getByLabelText(`${rule} in days`);
+  await expect.element(settings).toHaveFocus();
+
+  for (const edit of ["1", "", "+"]) {
+    await userEvent.fill(input, edit);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(settings).toHaveAttribute("data-open");
+    await expect.element(input).toHaveValue("30");
+    await expect.element(input).toHaveFocus();
+    expect(state.update).not.toHaveBeenCalled();
+  }
+
+  await userEvent.keyboard("5");
+  await expect.element(input).toHaveValue("5");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(input).toHaveValue("30");
+  await expect.element(input).toHaveFocus();
+  expect(state.update).not.toHaveBeenCalled();
+
+  const paste = (text: string) =>
+    act(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      input
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+    });
+
+  await paste("1");
+  await expect.element(input).toHaveValue("1");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(input).toHaveValue("30");
+  await expect.element(input).toHaveFocus();
+  expect(state.update).not.toHaveBeenCalled();
+
+  await paste("+");
+  await expect.element(input).toHaveValue("30");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
+});
+
+it("keeps Settings and the typed age open on an IME Escape", async () => {
+  setup();
+  withSavedAge(30);
+  await using _screen = await render(
+    <RegistryProvider>
+      <AppRouteModal label="Settings">
+        <StorageCleanupSections />
+      </AppRouteModal>
+    </RegistryProvider>,
+    { router: "/settings/storage" },
+  );
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const input = page.getByLabelText(`${rule} in days`);
+  await userEvent.fill(input, "5");
+
+  for (const composition of [
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ]) {
+    await act(() =>
+      input.element().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          ...composition,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await expect.element(settings).toHaveAttribute("data-open");
+    await expect.element(input).toHaveValue("5");
+  }
+  expect(state.update).not.toHaveBeenCalled();
 });
 
 it("saves a stepped first age only once it is committed", async () => {

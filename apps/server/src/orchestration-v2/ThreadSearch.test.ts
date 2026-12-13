@@ -1,12 +1,16 @@
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   type OrchestrationV2DomainEvent,
+  IssueTrackerKind,
+  type ThreadIssueLink,
   type ThreadLinkedPullRequest,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -67,10 +71,19 @@ const thread = (
     readonly deletedAt?: DateTime.Utc;
     readonly subagentOf?: ThreadId;
     readonly sideChatOf?: ThreadId;
+    readonly workflowStep?: boolean;
+    readonly delegatedFrom?: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+    };
+    readonly departed?: boolean;
+    readonly createdBy?: "user" | "agent" | "system";
     readonly title?: string;
     readonly settledAt?: DateTime.Utc;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
     readonly branchPullRequest?: ThreadLinkedPullRequest;
+    readonly issues?: ReadonlyArray<ThreadIssueLink>;
   } = {},
 ): OrchestrationV2DomainEvent => ({
   id: EventId.make(`created:${threadId}`),
@@ -79,8 +92,8 @@ const thread = (
   providerInstanceId,
   occurredAt: at(0),
   payload: {
-    createdBy: "user",
-    creationSource: "web",
+    createdBy: overrides.createdBy ?? "user",
+    creationSource: overrides.createdBy === "agent" ? "mcp" : "web",
     id: threadId,
     projectId,
     title: overrides.title ?? threadId,
@@ -92,7 +105,20 @@ const thread = (
     worktreePath: null,
     linkedPullRequest: overrides.linkedPullRequest ?? null,
     branchPullRequest: overrides.branchPullRequest ?? null,
+    ...(overrides.issues === undefined ? {} : { issues: overrides.issues }),
     activeProviderThreadId: null,
+    ...(overrides.delegatedFrom === undefined ? {} : { delegatedFrom: overrides.delegatedFrom }),
+    ...(overrides.departed === true
+      ? {
+          handoff: {
+            handoffId: "handoff-1",
+            state: "departed" as const,
+            environmentId: EnvironmentId.make("env-target"),
+            label: "Target",
+            threadId: ThreadId.make(`moved:${threadId}`),
+          },
+        }
+      : {}),
     lineage: overrides.subagentOf
       ? {
           parentThreadId: overrides.subagentOf,
@@ -106,7 +132,12 @@ const thread = (
             rootThreadId: overrides.sideChatOf,
             sideChat: true,
           }
-        : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        : {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: threadId,
+            ...(overrides.workflowStep === true ? { workflowStep: true } : {}),
+          },
     forkedFrom: null,
     createdAt: at(0),
     updatedAt: at(0),
@@ -128,6 +159,7 @@ const message = (
     readonly streaming?: boolean;
     readonly createdBy?: "user" | "agent";
     readonly runId?: RunId;
+    readonly scheduledTaskId?: string;
   } = {},
 ): OrchestrationV2DomainEvent => ({
   id: EventId.make(`message:${id}`),
@@ -138,6 +170,9 @@ const message = (
   payload: {
     createdBy: options.createdBy ?? (role === "user" ? "user" : "agent"),
     creationSource: role === "user" ? "web" : "provider",
+    ...(options.scheduledTaskId === undefined
+      ? {}
+      : { scheduledTaskId: ScheduledTaskId.make(options.scheduledTaskId) }),
     id: MessageId.make(id),
     threadId,
     runId: options.runId ?? null,
@@ -156,31 +191,33 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       for (const match of ['"needle"', null]) {
-        const plan = yield* sql<{
-          readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
-        assert.isFalse(
-          plan.some((row) => row.detail.includes("TEMP B-TREE")),
-          plan.map((row) => row.detail).join("\n"),
-        );
-        if (match !== null) {
-          assert.lengthOf(
-            plan.filter((row) =>
-              row.detail.startsWith("SEARCH messages USING INTEGER PRIMARY KEY"),
+        for (const beforeRowid of [undefined, 500]) {
+          const plan = yield* sql<{
+            readonly detail: string;
+          }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]", ...(beforeRowid === undefined ? {} : { beforeRowid }) })}`;
+          assert.isFalse(
+            plan.some((row) => row.detail.includes("TEMP B-TREE")),
+            plan.map((row) => row.detail).join("\n"),
+          );
+          if (match !== null) {
+            assert.lengthOf(
+              plan.filter((row) =>
+                row.detail.startsWith("SEARCH messages USING INTEGER PRIMARY KEY"),
+              ),
+              1,
+              plan.map((row) => row.detail).join("\n"),
+            );
+          }
+          // A cancelled run can hold tens of thousands of items; scanning them per hit took 50 s.
+          assert.isTrue(
+            plan.some(
+              (row) =>
+                row.detail.includes("orchestration_v2_projection_turn_items_message_ordinal_idx") &&
+                row.detail.includes("<expr>=?"),
             ),
-            1,
             plan.map((row) => row.detail).join("\n"),
           );
         }
-        // A cancelled run can hold tens of thousands of items; scanning them per hit took 50 s.
-        assert.isTrue(
-          plan.some(
-            (row) =>
-              row.detail.includes("orchestration_v2_projection_turn_items_message_ordinal_idx") &&
-              row.detail.includes("<expr>=?"),
-          ),
-          plan.map((row) => row.detail).join("\n"),
-        );
       }
     }),
   );
@@ -316,6 +353,86 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       assert.lengthOf((yield* search.search({ query: "renam ab" })).matches, 0);
     }),
   );
+
+  it.effect(
+    "excludes remote delegates, workflow steps, and departed moves from message and title search",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const search = yield* ThreadSearch.ThreadSearch;
+        const project = ProjectId.make("project:search-excluded-kinds");
+        const listed = ThreadId.make("thread:listed-pelican");
+        const delegate = ThreadId.make("thread:delegate-pelican");
+        const workflow = ThreadId.make("thread:workflow-pelican");
+        const departed = ThreadId.make("thread:departed-pelican");
+        yield* createProject(project);
+        yield* Effect.forEach(
+          [
+            thread(listed, project, { title: "Pelican rollout" }),
+            message(listed, "listed-pelican", "assistant", "pelican payload ready"),
+            thread(delegate, project, {
+              title: "Pelican rollout",
+              delegatedFrom: {
+                environmentId: EnvironmentId.make("env-origin"),
+                threadId: listed,
+                title: "Pelican rollout",
+              },
+            }),
+            message(delegate, "delegate-pelican", "assistant", "pelican payload ready"),
+            thread(workflow, project, { title: "Pelican step", workflowStep: true }),
+            message(workflow, "workflow-pelican", "assistant", "pelican payload ready"),
+            thread(departed, project, { title: "Pelican rollout", departed: true }),
+            message(departed, "departed-pelican", "assistant", "pelican payload ready"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        assert.deepEqual(
+          (yield* search.search({ query: "pelican" })).matches.map((m) => m.threadId),
+          [listed],
+        );
+        assert.deepEqual(
+          (yield* search.searchThreads({ query: "pelican" })).matches.map((m) => m.threadId),
+          [listed],
+        );
+      }),
+  );
+
+  it.effect("demotes untouched user-created scheduled threads below normal threads", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:scheduled-demotion");
+      const regular = ThreadId.make("thread:regular-plover");
+      const scheduled = ThreadId.make("thread:scheduled-plover");
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(regular, project),
+          message(regular, "regular-plover", "assistant", "We updated plover routing.", {
+            minute: 2,
+          }),
+          // User-created scheduled task stamps createdBy: "user" + scheduledTaskId on prompt.
+          thread(scheduled, project, { createdBy: "user" }),
+          message(scheduled, "sched-prompt", "user", "Run nightly check", {
+            minute: 5,
+            createdBy: "user",
+            scheduledTaskId: "task-nightly",
+          }),
+          message(scheduled, "sched-plover", "assistant", "Nightly plover check passed.", {
+            minute: 6,
+          }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const { matches } = yield* search.search({ query: "plover" });
+      assert.deepEqual(
+        matches.map((m) => m.threadId),
+        [regular, scheduled],
+      );
+    }),
+  );
 });
 
 it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
@@ -365,6 +482,7 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
       const labeled = ThreadId.make("thread:heron-label");
       const addressOnly = ThreadId.make("thread:heron-address");
       const mention = ThreadId.make("thread:heron-mention");
+      const escaped = ThreadId.make("thread:heron-escaped");
       yield* createProject(project);
       yield* Effect.forEach(
         [
@@ -379,6 +497,44 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
             "user",
             String.raw`Fix [\_\_init\_\_.py](pkg/__init__.py), [\_café\_.py](pkg/_caf%C3%A9_.py), [\~\~draft\~\~.md](./notes/~~draft~~.md), [&#91;TODO&#93;.md](notes/%5BTODO%5D.md), and [\&#91;lit\&#93;.md](./notes/%26%2391;lit%26%2393;.md)`,
           ),
+          thread(escaped, project),
+          message(
+            escaped,
+            "heron-citations",
+            "assistant",
+            String.raw`Updated [posts.\$postId.tsx](<src/routes/posts.$postId.tsx#L12>) and [\[\[...slug\]\].tsx](<src/pages/[[...slug]].tsx#L1>)`,
+          ),
+          message(
+            escaped,
+            "heron-controls",
+            "user",
+            String.raw`See \[kept](https://esc.dev/x), [v1\.2 \#3](https://release.dev/n) and [\[fix\](retention)](t3-thread://v1/t2)`,
+          ),
+          message(
+            escaped,
+            "heron-badge",
+            "user",
+            String.raw`Open [![\_badge\_](https://img.example/badge-artwork.png)](https://docs.example/releases) now`,
+          ),
+          message(
+            escaped,
+            "heron-code",
+            "user",
+            "Open [\\_caption\\_ `[sample](literalneedle)` now](https://example.test/outerneedle).",
+          ),
+          message(
+            escaped,
+            "heron-code-cr",
+            "user",
+            "See [\\_first\\_ `one](https://example.test/firsthidden).\r\rSee [\\_secondparagraph\\_ `two](https://example.test/secondhidden).",
+          ),
+          message(
+            escaped,
+            "heron-nested-tails",
+            "user",
+            String.raw`Inspect [\_\_nested\_\_.py](https://example.test/Foo_(bar_(baz))) and [quoted-plan](https://example.test/double-hidden "say \"v2\"") now`,
+          ),
+          message(escaped, "heron-multiline-tail", "user", "Keep [c](https://x.dev/multi-kept\n)"),
         ],
         projections.apply,
         { discard: true },
@@ -403,6 +559,45 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
         );
       }
       assert.deepEqual((yield* search.search({ query: "[lit" })).matches, []);
+      for (const [query, expectedSnippetPart] of [
+        ["posts.$postId.tsx", "posts.$postId.tsx"],
+        ["[[...slug]].tsx", "[[...slug]].tsx"],
+        ["esc.dev", String.raw`\[kept](https://esc.dev/x)`],
+        ["retention", "[fix](retention)"],
+        ["v1.2 #3", "v1.2 #3"],
+        ["_badge_", "Open _badge_ now"],
+        ["_caption_", "_caption_"],
+        ["literalneedle", "[sample](literalneedle)"],
+        ["_secondparagraph_", "_secondparagraph_"],
+        ["__nested__.py", "Inspect __nested__.py and quoted-plan now"],
+        ["multi-kept", "[c](https://x.dev/multi-kept )"],
+      ] as const) {
+        const hits = (yield* search.search({ query })).matches;
+        assert.deepEqual(
+          hits.map((match) => match.threadId),
+          [escaped],
+          query,
+        );
+        assert.isTrue(
+          hits[0]!.snippet.includes(expectedSnippetPart),
+          `${query}: expected ${hits[0]!.snippet} to include ${expectedSnippetPart}`,
+        );
+      }
+      for (const hidden of [
+        "src/pages",
+        "src/routes",
+        "t3-thread",
+        "release.dev",
+        "badge-artwork",
+        "docs.example",
+        "outerneedle",
+        "firsthidden",
+        "secondhidden",
+        "bar_(baz)",
+        "double-hidden",
+      ]) {
+        assert.deepEqual((yield* search.search({ query: hidden })).matches, [], hidden);
+      }
     }),
   );
 });
@@ -457,6 +652,24 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
         );
         for (const query of ["résumé 部署", "resume 部署", "résumé"]) {
           assert.include(yield* threadIds(query), resume, query);
+        }
+        // A short word's plain letter still finds that letter written as an accented capital.
+        const capitals = ThreadId.make("thread:capitals");
+        yield* Effect.forEach(
+          [thread(capitals, project), message(capitals, "capitals", "user", "Review résumé ÇÀ")],
+          projections.apply,
+          { discard: true },
+        );
+        assert.include(yield* threadIds("résumé ça"), capitals);
+        // A short accented or stroke word finds its plain spelling and sibling accents.
+        const latin = ThreadId.make("thread:latin");
+        yield* Effect.forEach(
+          [thread(latin, project), message(latin, "latin", "user", "Kestrel lo nè")],
+          projections.apply,
+          { discard: true },
+        );
+        for (const query of ["kestrel ło", "kestrel né"]) {
+          assert.include(yield* threadIds(query), latin, query);
         }
         // A word beats the same letters inside a longer word, even in an older message.
         const trust = ThreadId.make("thread:trust");
@@ -546,6 +759,36 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
           messageThreadIds: [],
         }),
         id("note"),
+      );
+      // A thread linked to the issue a query names comes before one that only mentions it.
+      yield* Effect.forEach(
+        [
+          thread(id("mentions-issue"), project, { title: "Kestrel 41 notes", settledAt: old }),
+          thread(id("linked-issue"), project, {
+            title: "Weekly notes",
+            settledAt: old,
+            issues: [
+              {
+                tracker: IssueTrackerKind.make("github"),
+                host: "github.com",
+                scope: "pingdotgg/t3code",
+                key: "41",
+                projectId: project,
+                url: "https://github.com/pingdotgg/t3code/issues/41",
+                source: "manual",
+                linkedAt: DateTime.formatIso(old),
+                displayKey: "#41",
+                title: "Crash on start",
+              },
+            ],
+          }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      assert.deepEqual(
+        yield* search.searchOlderSettled({ query: "#41", before, messageThreadIds: [] }),
+        [id("linked-issue"), id("mentions-issue")],
       );
     }),
   );
@@ -719,6 +962,7 @@ it.effect("starts snippets a few words before the match so one line shows it", (
     assert.equal(snippet(`needle${" ".repeat(473)}🚀 tail`, "needle"), "needle 🚀…");
     assert.equal(snippet(`match${" ".repeat(474)}🇺🇸 🇫🇷 rest`, "match"), "match 🇺🇸…");
     assert.equal(snippet(`match${" ".repeat(470)}👨‍👩‍👧 rest`, "match"), "match 👨‍👩‍👧…");
+    assert.equal(snippet(`needle${" ".repeat(473)}\r\n`, "needle"), "needle");
     // Nor before a mark or skin tone that would lose the character it belongs to.
     const thai = "ภาษาไทยเขียนต่อกันไม่เว้นวรรคระหว่างคำนะค้นหาคำนี้";
     assert.equal(snippet(thai, "ค้นหา"), "…นไม่เว้นวรรคระหว่างคำนะค้นหาคำนี้");
@@ -737,6 +981,30 @@ it.effect("starts snippets a few words before the match so one line shows it", (
       "Use bold and code here",
     );
     assert.equal(ThreadSearch.buildSearchSnippet("Call __init__ first", 0), "Call __init__ first");
+    // Stars that are not a bold pair stay: in code, around spaces, or alone in a glob.
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("Lint `src/**/*.ts` and **/*.tsx files", 0),
+      "Lint src/**/*.ts and **/*.tsx files",
+    );
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("Is `2**10` or 2 ** 10 slow, **really**?", 0),
+      "Is 2**10 or 2 ** 10 slow, really?",
+    );
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("```py\nf(**kwargs)\n```\n\n**/a and **b**", 0),
+      "py f(**kwargs) **/a and b",
+    );
+    // A bold span reaching past either end of the excerpt still loses its marks.
+    const longBold = `**needle ${"important text ".repeat(40)}end**`;
+    assert.match(snippet(longBold, "needle"), /^needle important text /);
+    assert.equal(
+      snippet(`Remember: **always run the formatter before the needle change** ok`, "needle"),
+      "…formatter before the needle change ok",
+    );
+    assert.equal(
+      snippet(`\`f(**a, ${"x".repeat(40)} needle **b)\` ok`, "needle"),
+      "…needle **b) ok",
+    );
     // Short text still moves a late match into view.
     assert.equal(snippet(`${"word ".repeat(20)}needle`, "needle"), "…word word word word needle");
   }),

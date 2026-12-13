@@ -159,3 +159,7 @@ it("accepts account plan slugs newer than the pinned protocol", () => {
     assert.equal(isGetAccountResponse(accountResponse), true);
   }
 });
+
+it("accepts a Google Cloud account, which the pinned protocol does not list", () => {
+  assert.equal(isGetAccountResponse({ account: { type: "gcp" }, requiresOpenaiAuth: false }), true);
+});

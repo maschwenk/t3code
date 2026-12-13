@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   shareDraft: vi.fn(),
   navigate: vi.fn(),
   copy: vi.fn(),
+  toast: vi.fn(),
 }));
 
 vi.mock("react", () => ({
@@ -24,7 +25,11 @@ vi.mock("react", () => ({
   useRef: <A>(current: A) => ({ current }),
   useState: <A>(initial: A) => [initial, () => {}],
 }));
-vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("react-native", () => ({
+  Alert: { alert: vi.fn() },
+  Platform: { OS: "android" },
+  ToastAndroid: { show: state.toast, SHORT: 0 },
+}));
 vi.mock("gt-react-native", async (importOriginal) => {
   const gt = await importOriginal<typeof import("gt-react-native")>();
   // The testing entry renders the English source with no provider and no React.
@@ -63,9 +68,10 @@ vi.mock("./attachmentDownload", () => ({
   downloadAttachmentForPreview: state.downloadPreview,
   shareLocalAttachment: state.shareLocal,
 }));
-vi.mock("./saveImageToLibrary", () => ({
-  canSaveImageToLibrary: (mimeType: string) => mimeType === "image/png",
-  saveImageToLibrary: state.saveImage,
+vi.mock("./saveToMediaLibrary", () => ({
+  mediaLibraryKind: (mimeType: string) =>
+    mimeType === "image/png" ? "image" : mimeType === "video/mp4" ? "video" : null,
+  saveToMediaLibrary: state.saveImage,
 }));
 vi.mock("expo-haptics", () => ({
   notificationAsync: async () => {},
@@ -128,7 +134,7 @@ it.each(["media-file"] as const)(
     expect(state.navigate).not.toHaveBeenCalled();
     expect(state.copy).toHaveBeenCalledWith("/repo/image.png");
     expect(media.actions.find(({ id }) => id === "save")?.disabled).toBe(true);
-    expect(media.actions.find(({ id }) => id === "save-image")?.disabled).toBe(true);
+    expect(media.actions.find(({ id }) => id === "save-to-library")?.disabled).toBe(true);
     expect(media.actions.find(({ id }) => id === "open-file")?.disabled).toBe(true);
   },
 );
@@ -162,7 +168,7 @@ it("saves a host image from its downloaded file, then removes the file", async (
   });
 
   useMediaActions(hostSource())
-    .actions.find(({ id }) => id === "save-image")!
+    .actions.find(({ id }) => id === "save-to-library")!
     .run();
   await disposed.promise;
 

@@ -13,6 +13,10 @@ describe("parseWslUncPath", () => {
       distro: "Ubuntu-22.04",
       linuxPath: "/home/josh/repo",
     });
+    expect(parseWslUncPath("\\\\wsl$\\Debian Dev\\tmp\\demo")).toEqual({
+      distro: "Debian Dev",
+      linuxPath: "/tmp/demo",
+    });
   });
 });
 

@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO.
+import * as NodeChildProcess from "node:child_process";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProjectId, type ProjectTrackedFolder } from "@t3tools/contracts";
@@ -7,8 +11,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
 
@@ -44,7 +50,34 @@ const layerFor = (project?: {
       }),
     ),
     Layer.provideMerge(TaskFolderStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    Layer.provideMerge(
+      GitVcsDriver.layer.pipe(
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-folders-" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
   );
+
+/** A real repository at `folder`, with one commit unless `unborn`. */
+const gitRepository = Effect.fnUntraced(function* (folder: string, unborn = false) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const run = (...args: ReadonlyArray<string>) =>
+    git.execute({ operation: "workspace-folders-test", cwd: folder, args });
+  yield* fileSystem.makeDirectory(folder, { recursive: true });
+  yield* run("init", "-b", "main");
+  if (unborn) return;
+  yield* run(
+    "-c",
+    "user.name=Workspace folders",
+    "-c",
+    "user.email=workspace-folders@example.test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "initial",
+  );
+});
 
 // Resolved, so a symlinked temp directory does not show up as a second spelling of each path.
 const makeTempDir = Effect.gen(function* () {
@@ -62,14 +95,16 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       const tmp = yield* makeTempDir;
       const root = path.join(tmp, "wrapper");
       const outside = path.join(tmp, "outside");
-      // Labels are cut at 128 UTF-16 units; an emoji across the cut is left out whole.
+      // Labels are cut at 128 UTF-16 units; an emoji or flag across the cut is left out whole.
       const cut = `${"a".repeat(127)}🚀`;
       const fits = `${"b".repeat(126)}🚀`;
+      const flag = `${"c".repeat(126)}🇩🇪`;
       const padded = `${" ".repeat(127)}🚀`;
       for (const folder of [
         ".git",
         `${cut}/.git`,
         `${fits}/.git`,
+        `${flag}/.git`,
         `${padded}/.git`,
         "api/.git",
         "web/.git",
@@ -128,6 +163,19 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           "",
         ].join("\n"),
       );
+      // Workspace files sorted first that list no folders do not hide the valid one.
+      yield* fileSystem.writeFileString(
+        path.join(root, "old.code-workspace"),
+        "{ this file is incomplete",
+      );
+      yield* fileSystem.writeFileString(
+        path.join(root, "settings.code-workspace"),
+        '{ "settings": {} }',
+      );
+      // A FIFO with no writer is skipped instead of blocking the scan.
+      if (!(yield* HostProcess.isWindows)) {
+        NodeChildProcess.execFileSync("mkfifo", [path.join(root, "pipe.code-workspace")]);
+      }
       yield* fileSystem.writeFileString(
         path.join(root, "team.code-workspace"),
         `{
@@ -180,6 +228,12 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             source: "child",
           },
           { path: path.join(root, fits), name: fits, isGitRepository: true, source: "child" },
+          {
+            path: path.join(root, flag),
+            name: "c".repeat(126),
+            isGitRepository: true,
+            source: "child",
+          },
           // One level below a plain folder is looked into.
           {
             path: path.join(root, "extra", "joined"),
@@ -270,6 +324,50 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "skips a FIFO t3.json or .gitmodules instead of blocking discovery",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceRoot = yield* makeTempDir;
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, "api", ".git"), {
+          recursive: true,
+        });
+        for (const name of ["t3.json", ".gitmodules"]) {
+          NodeChildProcess.execFileSync("mkfifo", [path.join(workspaceRoot, name)]);
+        }
+
+        const found = yield* WorkspaceFolders.discoverFolders(workspaceRoot);
+
+        assert.deepEqual(
+          found.map((folder) => folder.path),
+          [path.join(workspaceRoot, "api")],
+        );
+      }),
+  );
+
+  it.effect("leaves out the git dependencies Mix clones into deps/ without a t3.json", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      yield* fileSystem.writeFileString(path.join(workspaceRoot, "mix.exs"), "");
+      yield* fileSystem.writeFileString(path.join(workspaceRoot, ".gitignore"), "/deps/\n");
+      // `mix deps.get` clones `{:heroicons, github: ...}` here, with its own history.
+      for (const folder of [".git", "deps/heroicons/.git", "code/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+
+      const found = yield* WorkspaceFolders.discoverFolders(workspaceRoot);
+
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(workspaceRoot, "code")],
+      );
+    }),
+  );
+
   it.effect("reports each tracked folder's state and grants a thread the ones outside", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -303,7 +401,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           '[submodule "deep"]\n\tPATH = deep\n',
         );
       }
-      for (const directory of [inside.path, path.join(repository.path, ".git"), shared]) {
+      for (const directory of [inside.path, shared]) {
         yield* fileSystem.makeDirectory(directory, { recursive: true });
       }
       yield* fileSystem.symlink(shared, linked.path);
@@ -313,6 +411,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       yield* fileSystem.symlink(path.join(tmp, "elsewhere"), path.join(workspaceRoot, "ext"));
 
       yield* Effect.gen(function* () {
+        yield* gitRepository(repository.path);
         const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
         assert.deepEqual(yield* workspaceFolders.list({ projectId }), {
           folders: [
@@ -372,6 +471,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       );
     }),
   );
+
   it.effect("gives a task folder thread its worktrees, never the checkouts they came from", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

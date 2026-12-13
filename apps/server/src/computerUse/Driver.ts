@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Native addon isolation requires a killable child process.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Native addon isolation requires a killable child process.
 import * as NodeChildProcess from "node:child_process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -265,9 +265,7 @@ const make = Effect.gen(function* () {
     (worker) => Effect.promise(() => worker.close()),
   );
   const withSession: Driver["Service"]["withSession"] = (effect) =>
-    Effect.scoped(
-      Effect.flatMap(session, (worker) => Effect.provideService(effect, CurrentSession, worker)),
-    );
+    Effect.scoped(Effect.provideServiceEffect(effect, CurrentSession, session));
   const execute = Effect.fn("ComputerUse.Driver.execute")(function* (request: WorkerRequest) {
     const worker = yield* CurrentSession;
     if (worker) return yield* worker.execute(request);

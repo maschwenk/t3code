@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { formatBytes } from "./formatBytes";
+
+const runtime = vi.hoisted(() => ({ formattingLocale: "en" as string | undefined }));
+vi.mock("../i18n/runtime", () => ({ getFormattingLocale: () => runtime.formattingLocale }));
+
+afterEach(() => {
+  runtime.formattingLocale = "en";
+});
 
 describe("formatBytes", () => {
   it.each([

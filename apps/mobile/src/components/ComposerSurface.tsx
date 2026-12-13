@@ -44,9 +44,10 @@ const EXPANDED_EDITOR_INSET = 14;
 // Room under the expanded editor for the toolbar row.
 const EXPANDED_EDITOR_BOTTOM = 52;
 
+/** `hasContent`: a draft, or a placeholder that wraps (`placeholderHint`), so it may need the row. */
 export function useCompactComposerEditor(
   text: ScaledTextRole,
-  value: string,
+  hasContent: boolean,
   animate: boolean,
   // Lets the empty editor grow to show all of its placeholder, such as a prompt suggestion.
   growsWithPlaceholder = false,
@@ -67,7 +68,7 @@ export function useCompactComposerEditor(
   // A line that fits the expanded editor may still overflow its compact slot.
   // Compare its measured width too so widening cannot trigger a collapse loop.
   const isExpanded =
-    (value.length > 0 || growsWithPlaceholder) &&
+    hasContent &&
     (contentHeight > text.lineHeight * 1.5 ||
       (compactWidth > 0 && contentSize.width > compactWidth));
   const compactRowHeight = Math.max(44, minimum);

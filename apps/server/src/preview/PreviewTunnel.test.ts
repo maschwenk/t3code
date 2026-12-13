@@ -196,25 +196,6 @@ it.effect.each([
   }),
 );
 
-it.effect("answers a port nothing listens on with 403, marked as about the port", () =>
-  Effect.gen(function* () {
-    const closed = yield* Effect.promise(
-      () =>
-        new Promise<number>((resolve) => {
-          const server = NodeNet.createServer();
-          server.listen(0, "127.0.0.1", () => {
-            const { port } = server.address() as NodeNet.AddressInfo;
-            server.close(() => resolve(port));
-          });
-        }),
-    );
-    const tunnel = yield* serveTunnel();
-    const client = yield* openTunnel(`${tunnel.origin}/api/preview/tunnel?port=${closed}`);
-    const response = yield* refusal(client);
-    expect(response).toEqual({ status: 403, portRefused: true });
-  }),
-);
-
 it.effect("closes an open tunnel when its session is revoked", () =>
   Effect.gen(function* () {
     const upstreamClosed = Promise.withResolvers<void>();

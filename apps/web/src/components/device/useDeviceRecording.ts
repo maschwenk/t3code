@@ -8,7 +8,8 @@ import { renewDeviceHubAccess } from "~/state/device";
 import { type DeviceRecorder, startDeviceRecorder } from "./deviceRecorder";
 import { type DeviceActionBody, describeDeviceAction } from "./deviceRecording.logic";
 import { handOffDeviceRecording } from "./deviceRecordingHandoff";
-import { deviceScreenKey, observeDeviceInput } from "./deviceStreamSession";
+import { observeDeviceInput } from "./deviceStreamSession";
+import { deviceScreenKey } from "./deviceStreamScreen";
 
 /** Keeps the video under the attachment limit at the recorder's bitrate. */
 const MAX_DEVICE_RECORDING_MS = 3 * 60_000;

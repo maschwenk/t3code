@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off - Web Audio scheduling, outside an Effect runtime.
 import { base64Pcm16ToFloat32, CEO_VOICE_RATE } from "./ceoVoicePcm";
 
 /** How far ahead of now the first chunk after a pause starts, so it never starts late and clicks. */

@@ -19,6 +19,7 @@ import {
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
   reportEnvironmentDictation,
+  prewarmEnvironmentSpeech,
   transcribeEnvironmentPcm,
   VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
@@ -182,6 +183,20 @@ export function runSpeech<A, E>(
     { signal },
   );
 }
+
+/** The granted environment's connection while it can load a local speech model. */
+export const voicePrewarmConnectionAtom = Atom.make((get) => {
+  const grant = get(voiceGrantAtom);
+  return grant?.destination.kind === "environment"
+    ? get(voiceConnectionAtom(grant.destination.environmentId))
+    : null;
+});
+
+/** Loads the granted environment's model while a composer's mic is on screen. */
+export function prewarmVoiceDestination(prepared: PreparedConnection) {
+  prewarmEnvironmentSpeech(prepared, (effect) => runSpeech(effect));
+}
+
 /**
  * `canSend` holds while the person's choice of environment stands. Each request goes over the
  * environment's current connection, so a reconnect mid-dictation does not lose the recording.

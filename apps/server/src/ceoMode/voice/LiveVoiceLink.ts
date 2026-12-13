@@ -59,9 +59,7 @@ const open: LiveVoiceTransport["Service"]["open"] = Effect.fn("LiveVoiceTranspor
   function* (input) {
     const scope = yield* Scope.make();
     // Until the link is handed back, a failure or an interrupt anywhere closes its connection.
-    return yield* openIn(scope, input).pipe(
-      Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(scope, Exit.void))),
-    );
+    return yield* openIn(scope, input).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
   },
 );
 

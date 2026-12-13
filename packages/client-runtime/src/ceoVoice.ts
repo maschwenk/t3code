@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalDate:off - A real-time audio loop fed by native and Web Audio callbacks, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- A real-time audio loop fed by native and Web Audio callbacks, outside an Effect runtime.
 
 import {
   CEO_VOICE_MAX_EVENTS_PER_SEND,

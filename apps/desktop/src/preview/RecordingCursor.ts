@@ -1,5 +1,5 @@
 import type { DesktopPreviewRecordingInput } from "@t3tools/contracts";
-import { agentCursorMarkup, playAgentCursorClick } from "@t3tools/shared/agentCursor";
+import { AGENT_CURSOR_SCALE, playAgentCursorClick } from "@t3tools/shared/agentCursor";
 
 import {
   DEFAULT_RECORDING_INPUT_OPTIONS,
@@ -8,6 +8,7 @@ import {
   type RecordingInputOptions,
   type RecordingKeyPress,
 } from "./RecordingInput.ts";
+import { createSvg } from "./SvgIcon.ts";
 
 // Modal dialogs, popovers and fullscreen elements paint above any z-index, so the cursors live in
 // the top layer as manual popovers and move back to its front whenever the page adds to it.
@@ -31,8 +32,24 @@ export function installRecordingCursor(
   cursor.style.cssText =
     POPOVER_RESET +
     "position:fixed;left:0;top:0;width:16px;height:24px;pointer-events:none;z-index:2147483647;display:none;";
-  cursor.innerHTML =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="24" viewBox="0 0 16 24"><path d="M1 1v18l4-4 4 8 3-1.5-4-8H15Z" fill="black" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+  cursor.appendChild(
+    createSvg(document, [
+      "svg",
+      { width: "16", height: "24", viewBox: "0 0 16 24" },
+      [
+        [
+          "path",
+          {
+            d: "M1 1v18l4-4 4 8 3-1.5-4-8H15Z",
+            fill: "black",
+            stroke: "white",
+            "stroke-width": "1.5",
+            "stroke-linejoin": "round",
+          },
+        ],
+      ],
+    ]),
+  );
   const agentCursor = document.createElement("div");
   agentCursor.setAttribute("aria-hidden", "true");
   agentCursor.setAttribute("data-t3code-recording-agent-cursor", "");
@@ -40,7 +57,55 @@ export function installRecordingCursor(
   agentCursor.style.cssText =
     POPOVER_RESET +
     "position:fixed;left:0;top:0;pointer-events:none;z-index:2147483647;display:none;transition:transform 150ms ease-out,opacity 150ms ease-out;";
-  agentCursor.innerHTML = agentCursorMarkup("t3code-recording-agent-cursor");
+  // Guest pages may require Trusted Types, so draw the shared cursor without parsing HTML.
+  const px = (units: number) => `${units * AGENT_CURSOR_SCALE}px`;
+  const ring = document.createElement("span");
+  ring.setAttribute("data-agent-cursor-ring", "");
+  ring.style.cssText = `position:absolute;left:${px(-260)};top:${px(-260)};width:${px(520)};height:${px(520)};box-sizing:border-box;border-radius:50%;border:${px(36)} solid #c79ff7;box-shadow:0 0 0 1px rgba(34,34,34,.35);opacity:0;pointer-events:none;`;
+  const id = "t3code-recording-agent-cursor";
+  const d = "M39 59 L408 370 L186 371 L39 552 Z";
+  const arrow = createSvg(document, [
+    "svg",
+    { "data-agent-cursor-arrow": "", viewBox: "0 0 480 620" },
+    [
+      [
+        "defs",
+        {},
+        [
+          [
+            "linearGradient",
+            { id, gradientUnits: "userSpaceOnUse", x1: "0", y1: "0", x2: "360", y2: "480" },
+            [
+              ["stop", { offset: ".353", "stop-color": "#c79ff7" }],
+              ["stop", { offset: ".353", "stop-color": "#fff" }],
+              ["stop", { offset: ".387", "stop-color": "#fff" }],
+              ["stop", { offset: ".387", "stop-color": "#8ecdf0" }],
+              ["stop", { offset: ".578", "stop-color": "#8ecdf0" }],
+              ["stop", { offset: ".578", "stop-color": "#fff" }],
+              ["stop", { offset: ".615", "stop-color": "#fff" }],
+              ["stop", { offset: ".615", "stop-color": "#c79ff7" }],
+            ],
+          ],
+        ],
+      ],
+      [
+        "path",
+        {
+          d,
+          fill: "none",
+          stroke: "rgba(255,255,255,.92)",
+          "stroke-width": "66",
+          "stroke-miterlimit": "8",
+        },
+      ],
+      [
+        "path",
+        { d, fill: `url(#${id})`, stroke: "#222", "stroke-width": "38", "stroke-miterlimit": "8" },
+      ],
+    ],
+  ]);
+  arrow.style.cssText = `position:absolute;left:${px(-20)};top:${px(-20)};width:${px(480)};height:${px(620)};overflow:visible;transform-origin:${px(20)} ${px(20)};filter:drop-shadow(0 2px 3px rgba(0,0,0,.4));pointer-events:none;`;
+  agentCursor.append(ring, arrow);
   document.documentElement.append(style, cursor, agentCursor);
   const cursors = [cursor, agentCursor];
   const raise = () => {

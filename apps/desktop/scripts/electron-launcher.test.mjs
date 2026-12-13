@@ -1,12 +1,12 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeVM from "node:vm";
+import * as NodeOS from "node:os";
 
 import { assert, describe, it } from "vite-plus/test";
 
+import { devAppPattern } from "./dev-app-cleanup.ts";
 import { makeDevelopmentBootstrap, isDevAppMainProcess } from "./electron-launcher.mjs";
 
 describe("electron development launcher", () => {
@@ -75,105 +75,6 @@ describe("electron development launcher", () => {
   });
 });
 
-// Supply inert imports so the real startup runs without launching Electron or signalling processes.
-async function runDevElectronStartup({
-  desktopDir = "/repo/apps/desktop",
-  spawnSync,
-  spawn,
-  ...context
-}) {
-  const source = NodeFS.readFileSync(new URL("./dev-electron.mjs", import.meta.url), "utf8");
-  await NodeVM.runInNewContext(
-    `(async () => { ${source.replace(/^import\s[\s\S]*?;\n/gm, "")} })()`,
-    {
-      NodeChildProcess: {
-        execFileSync: () => undefined,
-        // The runner reads `ps` output to find stale dev apps, so default to an empty table.
-        spawnSync: spawnSync ?? (() => ({ stdout: "" })),
-        spawn: spawn ?? (() => new NodeEvents.EventEmitter()),
-      },
-      NodeFS: {
-        watch: () => ({ close: () => undefined }),
-        mkdirSync: () => undefined,
-        writeFileSync: () => undefined,
-        // The runner refuses to launch a bundle that lacks the runner handshake.
-        readFileSync: () => "--t3code-dev-runner-child",
-      },
-      NodeOS: { platform: () => "linux" },
-      NodePath,
-      desktopDir,
-      isDevAppMainProcess: () => false,
-      resolveMacLauncherPaths: () => ({ runtimeElectronBinaryPath: "electron" }),
-      createLaunchLimiter: () => ({ tryLaunch: () => true }),
-      resolveDevProtocolClient: () => null,
-      resolveElectronLaunchCommand: (args) => ({ electronPath: "electron", args }),
-      waitForResources: async () => undefined,
-      URL,
-      ...makeFakeClock(),
-      process: {
-        env: { VITE_DEV_SERVER_URL: "http://localhost:1234" },
-        execPath: "node",
-        pid: 1,
-        ppid: 1,
-        once: () => undefined,
-      },
-      ...context,
-    },
-  );
-}
-
-async function startupCleanupPattern(desktopDir) {
-  let pattern;
-  await runDevElectronStartup({
-    desktopDir,
-    spawnSync: (command, args) => {
-      if (command === "pkill" && args.includes("-f")) pattern = args.at(-1);
-      return { stdout: "" };
-    },
-  });
-  assert.isString(pattern);
-  return pattern;
-}
-
-function makeFakeClock() {
-  let now = 0;
-  let timers = [];
-  const schedule = (callback, delay, repeat) => {
-    const timer = { callback, due: now + (delay ?? 0), repeat: repeat ? (delay ?? 0) : null };
-    timer.handle = { unref: () => timer.handle, ref: () => timer.handle };
-    timers.push(timer);
-    return timer.handle;
-  };
-  const clear = (handle) => {
-    timers = timers.filter((timer) => timer.handle !== handle);
-  };
-  const flushMicrotasks = async () => {
-    for (let index = 0; index < 50; index += 1) await Promise.resolve();
-  };
-  return {
-    setTimeout: (callback, delay) => schedule(callback, delay, false),
-    setInterval: (callback, delay) => schedule(callback, delay, true),
-    clearTimeout: clear,
-    clearInterval: clear,
-    async advance(ms) {
-      const end = now + ms;
-      for (;;) {
-        await flushMicrotasks();
-        const next = timers
-          .filter((timer) => timer.due <= end)
-          .toSorted((a, b) => a.due - b.due)[0];
-        if (!next) break;
-        now = next.due;
-        if (next.repeat === null) clear(next.handle);
-        else next.due = now + Math.max(next.repeat, 1);
-        next.callback();
-      }
-      now = end;
-      await flushMicrotasks();
-    },
-  };
-}
-
 it
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Native pgrep is unavailable on Windows.
   .skipIf(NodeOS.platform() === "win32")
@@ -181,7 +82,7 @@ it
     "/tmp/t3-feature.one/apps/desktop",
     "/tmp/t3-feature.one [two](three)+?^${four}|back\\slash*/apps/desktop",
   ])("dev cleanup matches only the literal root argument: %s", async (desktopDir) => {
-  const pattern = await startupCleanupPattern(desktopDir);
+  const pattern = devAppPattern(desktopDir);
   const flag = `--t3code-dev-root=${desktopDir}`;
   const argvCases = [
     [flag],

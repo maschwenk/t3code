@@ -124,6 +124,9 @@ public class T3ComposerEditorModule: Module {
       Prop("growsWithPlaceholder") { (view: T3ComposerEditorView, growsWithPlaceholder: Bool) in
         view.setGrowsWithPlaceholder(growsWithPlaceholder)
       }
+      Prop("placeholderHint") { (view: T3ComposerEditorView, placeholderHint: String) in
+        view.setPlaceholderHint(placeholderHint)
+      }
       Prop("fontFamily") { (view: T3ComposerEditorView, fontFamily: String) in
         view.setFontFamily(fontFamily)
       }

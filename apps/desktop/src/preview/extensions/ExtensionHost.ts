@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalDate:off -- The extension host answers extension IPC and Electron events imperatively, outside any Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- The extension host answers extension IPC and Electron events imperatively, outside any Effect runtime.
 import type {
   PreviewExtension,
   PreviewExtensionAction,

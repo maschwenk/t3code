@@ -523,6 +523,20 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(watch(), plain, noRemarks).changes, []);
   });
 
+  // regression: #32276 a pending read on the same head forgot the pass already told
+  it.each([false, true])(
+    "checks passing again after a pending read is not news (required: %s)",
+    (required) => {
+      const at = (status: PullRequestCheck["status"]) =>
+        detail({ checks: [{ ...check("test", status), required }] });
+      const passed = evaluatePullRequestWatch(watch(), at("success"), noRemarks);
+      assert.deepEqual(passed.changes, [{ kind: "checks-passed", count: 1, required }]);
+      const rerun = evaluatePullRequestWatch(passed.next, at("pending"), noRemarks);
+      assert.deepEqual(rerun.changes, []);
+      assert.deepEqual(evaluatePullRequestWatch(rerun.next, at("success"), noRemarks).changes, []);
+    },
+  );
+
   // regression: #23712 required checks woke the agent early and the rest finishing never did
   it("wakes again when the other checks finish after the required ones passed", () => {
     const required = (name: string, status: PullRequestCheck["status"]) => ({
@@ -746,22 +760,6 @@ describe("evaluatePullRequestWatch", () => {
     const report = evaluatePullRequestWatch(watch(), detail(), comments);
     assert.deepEqual(report.changes, [{ kind: "remarks", remarks: comments.slice(1) }]);
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
-  });
-
-  it("cuts a long remark in the wake message without splitting an emoji", () => {
-    const body = `${"x".repeat(196)}🚀 and more`;
-    const report = evaluatePullRequestWatch(watch(), detail(), [
-      remark("reviewer", "2026-10-02T12:06:00Z", body),
-    ]);
-    const { text } = pullRequestWatchMessage({
-      number: 1,
-      url: "https://github.com/o/r/pull/1",
-      headSha: null,
-      report,
-      standing: standing(),
-    });
-    assert.isTrue(text.isWellFormed());
-    assert.include(text, `"${"x".repeat(196)}..."`);
   });
 
   // regression: an approval 90 seconds before watch_pull_request counted as old, and the

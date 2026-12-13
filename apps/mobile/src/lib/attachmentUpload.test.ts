@@ -5,6 +5,7 @@ import { beforeEach, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   canOperate: true,
+  checkHttpOrigin: Symbol("check-http-origin"),
   documentUri: "file:///documents",
   createAssetUrl: vi.fn(),
   createUploadUrl: Symbol("create-upload-url"),
@@ -67,6 +68,7 @@ vi.mock("../state/attachments", async () => {
           ),
       },
       remove: mocks.removeUpload,
+      checkHttpOrigin: mocks.checkHttpOrigin,
     },
   };
 });
@@ -525,6 +527,12 @@ describe("prepareTurnAttachments", () => {
         (yield* Effect.flip(prepare({ environmentId, attachments: [file] }))).message,
       ).toContain("Upload failed for 'report.pdf' (500).");
       expect(removeCallsFor(MINTED_ID)).toBe(1);
+      expect(mocks.runAtomCommand).not.toHaveBeenCalledWith(
+        expect.anything(),
+        mocks.checkHttpOrigin,
+        expect.anything(),
+        expect.anything(),
+      );
     }),
   );
 });

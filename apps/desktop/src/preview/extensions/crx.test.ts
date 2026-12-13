@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Test fixtures generate keys and signatures with Node's crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Test fixtures generate keys and signatures with Node's crypto.
 import * as NodeCrypto from "node:crypto";
 
 import { describe, expect, it } from "vite-plus/test";

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Playwright callbacks run outside the Effect runtime.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Playwright callbacks run outside the Effect runtime.
 
 import type { PreviewAutomationFillCardInput } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";

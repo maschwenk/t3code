@@ -45,7 +45,40 @@ describe("main app return location", () => {
     await settled(router, router.navigate({ href: "/usage" }));
     await userEvent.click(screen.getByRole("button", { name: "Close modal" }));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe(THREAD_PATH));
-    expect(go).not.toHaveBeenCalled();
+    // Only the thread's own entry, never the entry before this document.
+    expect(go.mock.calls).toEqual([[-1]]);
+  });
+
+  // Client navigation drops the trailing slash; only a page load keeps it in the pathname.
+  it("closes Usage loaded at its trailing-slash URL", async () => {
+    await using screen = await render(<ReturnControls />, { router: "/usage/" });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+
+    await userEvent.click(screen.getByRole("button", { name: "Close modal" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).not.toMatch(/^\/usage\/?$/));
+  });
+
+  it("does not return Back to a utility page loaded at its trailing-slash URL", async () => {
+    await using screen = await render(<ReturnControls />, { router: "/workflows/" });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+    await settled(router, router.navigate({ href: "/pull-requests" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).not.toBe("/pull-requests"));
+    expect(router.state.location.pathname).not.toMatch(/^\/workflows\/?$/);
+  });
+
+  it("closes Settings opened over agent sign-in approval to the page before it", async () => {
+    await using screen = await render(<ReturnControls />, { router: THREAD_PATH });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+
+    await settled(router, router.navigate({ href: "/approve-agent" }));
+    await settled(router, router.navigate({ href: "/settings/general" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close modal" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(THREAD_PATH));
   });
 
   it("leaves no stop on Settings for history back after it closes", async () => {

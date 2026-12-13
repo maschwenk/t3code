@@ -9,6 +9,7 @@ import {
   FLEET_STACK_SHOWN_MAX,
   fleetLinkAction,
   fleetLinkOffer,
+  fleetNameMatches,
   fleetSearch,
   fleetStacks,
   isRouteEdge,
@@ -257,6 +258,54 @@ describe("fleetLinkOffer", () => {
     }
   });
 
+  it("links again at every address the source saved, not one another host reports", () => {
+    const own = ["https://vm.example.ts.net", "https://vm.lan"];
+    const target = (cups: Partial<PeerLinkSummary>) => {
+      const result = fleetLinkOffer(
+        build([
+          environment("nucbox", [link("vm", { urls: ["https://vm.other.example"] })]),
+          environment("cups", [link("vm", { urls: own, ...cups })]),
+        ]),
+        node("cups"),
+        node("vm"),
+      );
+      return result.kind === "link" ? [result.renews, result.target] : result.kind;
+    };
+    expect(target({})).toEqual([
+      true,
+      {
+        kind: "address",
+        addresses: own,
+        saved: true,
+        expected: { environmentId: id("vm"), label: "vm" },
+      },
+    ]);
+    // The client's clock can run ahead of the source's: a link it thinks expired keeps its addresses.
+    expect(target({ status: "expired" })).toMatchObject([false, { addresses: own, saved: true }]);
+    // A link with no address of its own links again only at an address the user gives.
+    const [, empty] = target({ urls: [] }) as [boolean, object];
+    expect(empty).toMatchObject({ addresses: [], saved: false });
+    expect(empty).not.toHaveProperty("expected");
+  });
+
+  it("names no machine at another host's address while the source's links are unknown", () => {
+    for (const state of ["loading", "error", "unknown"] as const) {
+      const result = fleetLinkOffer(
+        build([
+          environment("nucbox", [link("vm", { access: "full-access" })]),
+          environment("cups", state),
+        ]),
+        node("cups"),
+        node("vm"),
+      );
+      expect(result, state).toMatchObject({
+        path: "pairing-code",
+        target: { addresses: ["https://vm.example.ts.net"], saved: false },
+      });
+      expect(result.kind === "link" && result.target, state).not.toHaveProperty("expected");
+    }
+  });
+
   it("links through a machine that holds a full-access link there and whose access the client manages", () => {
     const through = (hosts: ReadonlyArray<FleetEnvironmentInput>) => {
       const result = fleetLinkOffer(build(hosts), node("mbp"), node("vm"));
@@ -267,7 +316,9 @@ describe("fleetLinkOffer", () => {
       "through-link",
       {
         kind: "address",
-        address: "https://vm.example.ts.net",
+        addresses: ["https://vm.example.ts.net"],
+        saved: false,
+        expected: { environmentId: id("vm"), label: "vm" },
         through: { viaEnvironmentId: id("nucbox"), environmentId: id("vm"), label: "vm" },
       },
     ]);
@@ -281,6 +332,14 @@ describe("fleetLinkOffer", () => {
     }
     // Its own link is not a way to a new one.
     expect(through([environment("mbp", [full])])).toMatchObject(["pairing-code", {}]);
+    // A link it has gets its code through the other machine, and stays at its own address.
+    const own = link("vm", { urls: ["https://vm.lan"] });
+    expect(
+      through([
+        environment("nucbox", [{ ...full, urls: ["https://vm.other.example"] }]),
+        environment("mbp", [own]),
+      ]),
+    ).toMatchObject(["through-link", { addresses: ["https://vm.lan"], saved: true }]);
   });
 });
 
@@ -316,6 +375,11 @@ describe("selecting and finding machines", () => {
     expect(fleetSearch(graph, " FS-1 ").slice(0, 3)).toEqual(["fs-1", "fs-10", "fs-11"].map(node));
     expect(fleetSearch(graph, "")).toEqual([]);
     expect(fleetSearch(graph, "this browser")).toEqual([]);
+  });
+
+  it("matches names when the query leaves out accents", () => {
+    expect(fleetNameMatches("Büro-Mac", "buro")).toBe(true);
+    expect(fleetNameMatches("Büro-Mac", "kitchen")).toBe(false);
   });
 });
 

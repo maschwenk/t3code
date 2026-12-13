@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - sets file times on the temporary folder.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

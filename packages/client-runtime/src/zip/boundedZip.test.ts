@@ -1,7 +1,11 @@
 import * as DateTime from "effect/DateTime";
-import JSZip from "jszip";
+import type JSZipType from "jszip";
+// @ts-expect-error -- jszip does not ship declaration files for its dist subpath
+import JSZipBrowser from "jszip/dist/jszip.min.js";
 import { describe, expect, it } from "vite-plus/test";
 import { boundedZip } from "./boundedZip.ts";
+
+const JSZip = JSZipBrowser as typeof JSZipType;
 
 describe("boundedZip", () => {
   it("enforces xmlLimit case-insensitively on unencrypted and encrypted ZIP entries", async () => {

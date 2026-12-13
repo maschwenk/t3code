@@ -74,7 +74,7 @@ fragment PullRequestRow on PullRequest {
   }
 }
 
-# github.com only: Enterprise Server rejects documents naming `stack` or `stackEntry`.
+# github.com only: Enterprise Server has no pull request stacks.
 fragment PullRequestRowStack on PullRequest {
   stack {
     number
@@ -97,19 +97,6 @@ query PullRequestSearch($q: String!, $first: Int!, $after: String, $stats: Boole
     }
     nodes {
       ...PullRequestRow
-    }
-  }
-}
-
-query PullRequestSearchWithStacks($q: String!, $first: Int!, $after: String, $stats: Boolean!) {
-  search(query: $q, type: ISSUE, first: $first, after: $after) {
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-    nodes {
-      ...PullRequestRow
-      ...PullRequestRowStack
     }
   }
 }
@@ -138,6 +125,19 @@ query PullRequestList(
       nodes {
         ...PullRequestRow
       }
+    }
+  }
+}
+
+query PullRequestSearchWithStacks($q: String!, $first: Int!, $after: String, $stats: Boolean!) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      ...PullRequestRow
+      ...PullRequestRowStack
     }
   }
 }

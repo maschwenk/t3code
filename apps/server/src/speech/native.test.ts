@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import { expect, it } from "vite-plus/test";
 
 import { loadNativeSpeechModel } from "./native.ts";
@@ -11,15 +12,7 @@ const unfiltered = (samples: number, chunkChars: number[], silenceModel = false)
 });
 
 const fixture = (transcribe: string, maxAudioMs = 0, supportsVocabulary = false) =>
-  `data:text/javascript,${encodeURIComponent(`export const TranscribeModel = { load: async () => ({ capabilities: { supportsStreaming: false, maxAudioMs: ${maxAudioMs}, languages: ["en-US", "de-DE"] }, supports: (feature) => feature === "vocabulary" && ${supportsVocabulary}, transcribe: ${transcribe} }) };`)}`;
-
-const fixtureWithUnrelatedIpcMessage = () =>
-  `data:text/javascript,${encodeURIComponent(`
-    process.send?.({ type: "unrelated-control-message" });
-    export const TranscribeModel = {
-      load: async () => ({ capabilities: { supportsStreaming: false }, supports: () => false, transcribe: async () => ({ text: "hello" }) }),
-    };
-  `)}`;
+  `data:text/javascript,${encodeURIComponent(`export const TranscribeModel = { load: async () => ({ capabilities: { supportsStreaming: false, maxAudioMs: ${maxAudioMs}, languages: ["en-US", "de-DE"] }, supports: (feature) => feature === "vocabulary" && ${supportsVocabulary}, createSession: () => ({ dispose() {}, run: ${transcribe} }) }) };`)}`;
 
 const streamingFixture = (feed: string, supportsVocabulary = false) =>
   `data:text/javascript,${encodeURIComponent(`
@@ -58,11 +51,46 @@ it("returns transcription from an isolated process and disposes it", async () =>
   }
 });
 
+it("decodes on half the cores instead of the library's thread per core", async () => {
+  const model = await loadNativeSpeechModel(
+    "unused.gguf",
+    new AbortController().signal,
+    `data:text/javascript,${encodeURIComponent(`
+      const createSession = ({ nThreads } = {}) => ({
+        dispose() {},
+        run: async () => ({ text: String(nThreads) }),
+        stream: async () => ({
+          feed: async () => ({ committedChanged: true }), finalize: async () => {}, reset() {},
+          text: { full: String(nThreads), committed: "", tentative: "" },
+        }),
+      });
+      export const TranscribeModel = { load: async () => ({
+        capabilities: { supportsStreaming: true }, supports: () => false, createSession,
+      }) };
+    `)}`,
+  );
+  const cores = NodeOS.availableParallelism();
+  const threads = String(Math.min(cores, Math.max(2, Math.floor(cores / 2))));
+  try {
+    expect(await model.transcribe(new Float32Array(512), { timestamps: "none" }, false)).toEqual({
+      text: threads,
+      audioStats: unfiltered(512, [threads.length]),
+    });
+    await model.begin({ timestamps: "none" }, false);
+    await model.feed(new Float32Array(512));
+    expect(await model.finish()).toBe(threads);
+  } finally {
+    await model.dispose();
+  }
+});
+
 it("ignores IPC messages that do not belong to the speech protocol", async () => {
   const model = await loadNativeSpeechModel(
     "unused.gguf",
     new AbortController().signal,
-    fixtureWithUnrelatedIpcMessage(),
+    fixture(
+      'async () => { process.send?.({ type: "unrelated-control-message" }); return { text: "hello" }; }',
+    ),
   );
   try {
     await expect(
@@ -165,10 +193,11 @@ const vadFixture = ({
       }
       return { backend: "CPU", supports: () => false,
         capabilities: { supportsStreaming: ${streaming}, maxAudioMs: ${maxAudioMs} },
-        transcribe: async pcm => { if (${failAsr}) throw new Error("ASR fixture failed"); return { text: summarize(pcm) }; },
         createSession: () => {
           let all = [];
-          return { dispose() {}, stream: async () => ({
+          return { dispose() {},
+            run: async pcm => { if (${failAsr}) throw new Error("ASR fixture failed"); return { text: summarize(pcm) }; },
+            stream: async () => ({
             feed: async pcm => { all.push(...pcm); return { committedChanged: true }; },
             finalize: async () => {}, reset() { all = []; },
             get text() { const full = summarize(all); return { committed: full, tentative: "", full }; },
@@ -245,16 +274,19 @@ it("decodes complete stable chunks before Stop and returns the ordered final tai
   }
 });
 
-it("uses bounded offline chunks for a native streaming model without opening a session", async () => {
+it("uses bounded offline chunks for a native streaming model without opening a stream", async () => {
   const moduleUrl = `data:text/javascript,${encodeURIComponent(`
     export const TranscribeModel = { load: async () => ({
       capabilities: { supportsStreaming: true, maxAudioMs: 4000 },
       supports: () => false,
-      createSession: () => { throw new Error("Offline inference must not open a stream"); },
-      transcribe: async pcm => {
-        if (pcm.length > 32000) throw new Error("Model input limit exceeded");
-        return { text: String(pcm.length) };
-      },
+      createSession: () => ({
+        dispose() {},
+        stream: () => { throw new Error("Offline inference must not open a stream"); },
+        run: async pcm => {
+          if (pcm.length > 32000) throw new Error("Model input limit exceeded");
+          return { text: String(pcm.length) };
+        },
+      }),
     }) };
   `)}`;
   const model = await loadNativeSpeechModel("asr.gguf", new AbortController().signal, moduleUrl);

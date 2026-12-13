@@ -1119,14 +1119,8 @@ export const make = Effect.gen(function* () {
         input.repository === undefined
           ? yield* api.credential(host)
           : yield* appAccess.credentialFor(host, input.repository);
-      const { token, fingerprint: key, apiHost } = held;
-      const credential = {
-        host,
-        ...(apiHost === undefined ? {} : { apiHost }),
-        ...("account" in held ? { account: held.account } : {}),
-        token,
-        credentialFingerprint: key,
-      };
+      const key = held.fingerprint;
+      const credential = GitHubRequestPolicy.pinCredential(host, held);
       return yield* Effect.acquireUseRelease(
         Effect.sync(() => {
           const lock = identityLocks.get(key) ?? { gate: Semaphore.makeUnsafe(1), users: 0 };
@@ -1191,22 +1185,16 @@ export const make = Effect.gen(function* () {
     use,
   ) =>
     captureVerifiedCredential(input).pipe(
-      Effect.flatMap((captured) =>
-        use({
-          accountId: captured.accountId,
-          viewer: captured.viewer,
-          credentialFingerprint: captured.credentialFingerprint,
-        }).pipe(
+      Effect.flatMap(({ accountId, viewer, ...credential }) =>
+        use({ accountId, viewer, credentialFingerprint: credential.credentialFingerprint }).pipe(
           Effect.provideService(
             SourceControlRateLimit.CredentialScope,
-            captured.credentialFingerprint,
+            credential.credentialFingerprint,
           ),
           Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-            host: captured.host,
-            ...(captured.apiHost === undefined ? {} : { apiHost: captured.apiHost }),
-            ...("account" in captured ? { account: captured.account } : {}),
-            token: captured.token,
-            credentialFingerprint: captured.credentialFingerprint,
+            ...credential,
+            // Verified above, so a not-found under this pin can name the account exactly.
+            account: viewer,
           }),
         ),
       ),
@@ -1406,8 +1394,7 @@ export const make = Effect.gen(function* () {
   ) {
     const host = normalizeHost(input.host);
     const held = yield* api.credential(host);
-    const { token, fingerprint, apiHost } = held;
-    const key = `${fingerprint}\0${host}\0${input.path}`;
+    const key = `${held.fingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
       .rest({
@@ -1417,13 +1404,10 @@ export const make = Effect.gen(function* () {
         ...(Option.isSome(previous) ? { ifNoneMatch: previous.value.etag } : {}),
       })
       .pipe(
-        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-          host,
-          ...(apiHost === undefined ? {} : { apiHost }),
-          ...("account" in held ? { account: held.account } : {}),
-          token,
-          credentialFingerprint: fingerprint,
-        }),
+        Effect.provideService(
+          GitHubRequestPolicy.PinnedGitHubCredential,
+          GitHubRequestPolicy.pinCredential(host, held),
+        ),
       );
     if (response.status === 304 && Option.isSome(previous)) {
       yield* Cache.set(validators, key, previous);
@@ -1863,10 +1847,6 @@ export const make = Effect.gen(function* () {
       );
 
   const simpleActionMutations = {
-    "disable-auto-merge": (pullRequestId: string) =>
-      client
-        .DisablePullRequestAutoMerge({ pullRequestId })
-        .pipe(Effect.map((result) => result.disablePullRequestAutoMerge?.pullRequest)),
     ready: (pullRequestId: string) =>
       client
         .MarkPullRequestReadyForReview({ pullRequestId })
@@ -1921,6 +1901,7 @@ export const make = Effect.gen(function* () {
                 host: input.host,
                 operation: input.operation,
                 githubErrors: GitHubGraphQlClient.describeErrors(error),
+                ...GitHubGraphQlClient.refusedCredential(error),
               })
             : readError(input.cwd, input.operation, error),
       ),
@@ -1950,14 +1931,16 @@ export const make = Effect.gen(function* () {
           operation: "getPullRequestSummary",
         });
       }
-      const pullRequest =
+      const result =
         input.host.toLowerCase() === "github.com"
-          ? (yield* GraphQLResolver.request(lookup, stackedSummaryResolver)).repository?.pullRequest
-          : (yield* GraphQLResolver.request(lookup, summaryResolver)).repository?.pullRequest;
+          ? yield* GraphQLResolver.request(lookup, stackedSummaryResolver)
+          : yield* GraphQLResolver.request(lookup, summaryResolver);
+      const pullRequest = result.repository?.pullRequest;
       if (pullRequest == null) {
         return yield* new GitHubRequestPolicy.GitHubApiNotFoundError({
           host: input.host,
           operation: "getPullRequestSummary",
+          ...(result.repository == null ? {} : { repositoryVisible: true }),
         });
       }
       return toPullRequestSummary(pullRequest);
@@ -2144,23 +2127,20 @@ export const make = Effect.gen(function* () {
       // the credential that request carried. A personal credential is pinned for the whole
       // read, so a token changed mid-read does not split it; the app keeps the policy's fallback.
       const host = normalizeHost(input.host);
-      return api.credential(host).pipe(
-        Effect.flatMap((held) => {
-          const { token, fingerprint, source, apiHost } = held;
-          return source === undefined || source === "app"
-            ? listed
-            : listed.pipe(
-                Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-                  host,
-                  ...(apiHost === undefined ? {} : { apiHost }),
-                  ...("account" in held ? { account: held.account } : {}),
-                  token,
-                  credentialFingerprint: fingerprint,
-                  source,
-                }),
-              );
-        }),
-      );
+      return api
+        .credential(host)
+        .pipe(
+          Effect.flatMap((held) =>
+            held.source === undefined || held.source === "app"
+              ? listed
+              : listed.pipe(
+                  Effect.provideService(
+                    GitHubRequestPolicy.PinnedGitHubCredential,
+                    GitHubRequestPolicy.pinCredential(host, held),
+                  ),
+                ),
+          ),
+        );
     }),
 
     searchPullRequests: Effect.fn("GitHubPullRequestApi.searchPullRequests")(function* (input) {
@@ -2186,12 +2166,15 @@ export const make = Effect.gen(function* () {
         truncated,
       } = yield* collect(
         Math.min(input.limit + 1, PULL_REQUEST_SEARCH_MAX_ROWS) + seenAt.size,
-        (after, rows) => {
-          const variables = { q: query, first: pageRows(rows), after, stats: false };
-          return (
-            stacks
-              ? client.PullRequestSearchWithStacks(variables)
-              : client.PullRequestSearch(variables)
+        (after, rows) =>
+          (stacks
+            ? client.PullRequestSearchWithStacks({
+                q: query,
+                first: pageRows(rows),
+                after,
+                stats: false,
+              })
+            : client.PullRequestSearch({ q: query, first: pageRows(rows), after, stats: false })
           ).pipe(
             graphql({ ...input, operation: "searchPullRequests" }),
             Effect.map(({ search }) => {
@@ -2207,8 +2190,7 @@ export const make = Effect.gen(function* () {
                 endCursor: short ? null : page.endCursor,
               };
             }),
-          );
-        },
+          ),
       );
       const items = rawItems.filter(
         (item) =>
@@ -2299,7 +2281,7 @@ export const make = Effect.gen(function* () {
         path: `repos/${owner}/${name}/stacks?pull_request=${input.number}`,
         decode: decodePullRequestStacksJson,
       }).pipe(
-        // @effect-diagnostics-next-line flatMapConditionalToFilterOrFail:off - the fallback needs a non-null stack, which a predicate that also reads includeDetails cannot refine.
+        // oxlint-disable-next-line effecttsgo/flat-map-conditional-to-filter-or-fail -- the fallback needs a non-null stack, which a predicate that also reads includeDetails cannot refine.
         Effect.flatMap((stack) => {
           if (!input.includeDetails || stack === null) return Effect.succeed(stack);
           return restRead({
@@ -2964,7 +2946,7 @@ export const make = Effect.gen(function* () {
         const { owner, name } = parseRepositorySelector(input.repository);
         // Fresh head and merge-queue state determine the mutation's revision and route.
         const target = { ...input, operation: "runPullRequestAction" };
-        const state = yield* client
+        const repository = yield* client
           .PullRequestActionState({
             owner,
             name,
@@ -2974,9 +2956,23 @@ export const make = Effect.gen(function* () {
           .pipe(
             toleratingMissingPullRef(decodePullRequestActionState),
             graphql({ ...target, allowReserve: true }),
-            Effect.map((result) => result.repository?.pullRequest ?? null),
+            Effect.map((result) => result.repository),
             Effect.flatMap(found(target)),
           );
+        const state = yield* found(target)(repository.pullRequest);
+        if (action === "disable-auto-merge") {
+          return yield* actionSummary(
+            state.isInMergeQueue
+              ? client
+                  .DequeuePullRequest({ pullRequestId: state.id })
+                  .pipe(
+                    Effect.map((result) => result.dequeuePullRequest?.mergeQueueEntry?.pullRequest),
+                  )
+              : client
+                  .DisablePullRequestAutoMerge({ pullRequestId: state.id })
+                  .pipe(Effect.map((result) => result.disablePullRequestAutoMerge?.pullRequest)),
+          ).pipe(graphql(target));
+        }
         if (action === "update-branch") {
           if (state.baseRef?.compare?.behindBy === 0) return;
           return yield* client
@@ -2991,9 +2987,28 @@ export const make = Effect.gen(function* () {
               graphql(target),
             );
         }
+        const ready = IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus);
+        if (state.isMergeQueueEnabled && (ready || !repository.autoMergeAllowed)) {
+          return yield* client
+            .EnqueuePullRequest({
+              input: {
+                pullRequestId: state.id,
+                expectedHeadOid: input.expectedHeadSha ?? state.headRefOid,
+              },
+            })
+            .pipe(
+              Effect.map((result) => result.enqueuePullRequest?.mergeQueueEntry?.pullRequest),
+              actionSummary,
+              graphql(target),
+            );
+        }
         let body: string | undefined;
         let expectedHead: string | undefined;
-        if (input.removeAgentCreditsOnMerge === true && input.mergeMethod !== "rebase") {
+        if (
+          !state.isMergeQueueEnabled &&
+          input.removeAgentCreditsOnMerge === true &&
+          input.mergeMethod !== "rebase"
+        ) {
           const message = yield* client
             .PullRequestMergeMessage({
               owner,
@@ -3015,12 +3030,7 @@ export const make = Effect.gen(function* () {
             }
           }
         }
-        // Merge queues always use auto-merge. A PR that became ready since detail loaded
-        // merges directly, matching `gh pr merge --auto`.
-        const auto =
-          state.isMergeQueueEnabled === true ||
-          (action === "enable-auto-merge" &&
-            !IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus?.toUpperCase() ?? ""));
+        const auto = state.isMergeQueueEnabled || (action === "enable-auto-merge" && !ready);
         const merge = {
           pullRequestId: state.id,
           mergeMethod: GRAPHQL_MERGE_METHODS[input.mergeMethod ?? "merge"] ?? "MERGE",
@@ -3126,7 +3136,7 @@ export const make = Effect.gen(function* () {
               }),
               // Sign-in and rate-limit failures fail the call; the rest are this check's.
               Effect.catchTags({
-                GitHubApiNotFoundError: (error) => missingLog(check, jobId, error.message),
+                GitHubApiNotFoundError: (error) => missingLog(check, jobId, error.withinRepository),
                 GitHubApiResponseError: (error) => missingLog(check, jobId, error.message),
               }),
             );
@@ -3151,7 +3161,7 @@ export const make = Effect.gen(function* () {
               Effect.map((job) => ({ check, jobId, runId: job.run_id, detail: null })),
               Effect.catchTags({
                 GitHubApiNotFoundError: (error) =>
-                  Effect.succeed({ check, jobId, runId: null, detail: error.message }),
+                  Effect.succeed({ check, jobId, runId: null, detail: error.withinRepository }),
                 GitHubApiResponseError: (error) =>
                   Effect.succeed({ check, jobId, runId: null, detail: error.message }),
                 SchemaError: () => Effect.succeed({ check, jobId, runId: null, detail: NOT_A_JOB }),
@@ -3170,7 +3180,7 @@ export const make = Effect.gen(function* () {
         api.rest({ host: input.host, operation: "rerunChecks", method: "POST", path }).pipe(
           Effect.as<string | null>(null),
           Effect.catchTags({
-            GitHubApiNotFoundError: (error) => Effect.succeed(error.message),
+            GitHubApiNotFoundError: (error) => Effect.succeed(error.withinRepository),
             GitHubApiResponseError: (error) => Effect.succeed(error.message),
           }),
         );

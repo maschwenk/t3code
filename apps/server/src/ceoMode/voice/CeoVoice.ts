@@ -847,9 +847,7 @@ const make = Effect.gen(function* () {
               Queue.offer(inbox, { kind: "opened", generation: gen, link: opened, usage }),
           }),
           // Interrupted while opening: nothing was opened, so nothing is billed.
-          Effect.onExit((exit) =>
-            Exit.isSuccess(exit) ? Effect.void : Effect.sync(() => usages.delete(usage)),
-          ),
+          Effect.onError(() => Effect.sync(() => usages.delete(usage))),
         ),
       ).pipe(Effect.forkIn(scope));
     });
@@ -1546,6 +1544,7 @@ const make = Effect.gen(function* () {
         const settings = yield* serverSettings.getSettings.pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- The voice RPC error has no cause field and settings can contain secrets.
               new CeoVoiceError({ reason: "unavailable", detail: "Settings could not be read." }),
           ),
         );

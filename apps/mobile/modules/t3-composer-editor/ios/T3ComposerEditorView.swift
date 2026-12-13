@@ -71,6 +71,41 @@ private final class ComposerContextAccessibilityElement: UIAccessibilityElement 
   }
 }
 
+/// While the editor has focus, a drag that starts in it selects text, so the stack's back gestures
+/// (iOS 26's full-screen one included) wait for this recognizer to fail instead of moving the page.
+private final class ComposerBackGestureBlocker: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+  private weak var textView: UITextView?
+
+  init(textView: UITextView) {
+    self.textView = textView
+    super.init(target: nil, action: nil)
+    cancelsTouchesInView = false
+    delaysTouchesEnded = false
+    delegate = self
+  }
+
+  override func shouldBeRequiredToFail(by otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    var responder = textView?.next
+    while let current = responder {
+      if let navigation = current as? UINavigationController {
+        if otherGestureRecognizer === navigation.interactivePopGestureRecognizer { return true }
+        if #available(iOS 26.0, *),
+           otherGestureRecognizer === navigation.interactiveContentPopGestureRecognizer { return true }
+      }
+      responder = current.next
+    }
+    return false
+  }
+
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    textView?.isFirstResponder == true
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    true
+  }
+}
+
 private final class ComposerTextView: UITextView {
   private static let pastedImageDirectoryName = "t3-composer-paste"
   private static let stalePastedImageAge: TimeInterval = 60 * 60
@@ -500,6 +535,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private var placeholderText = NSAttributedString()
   private var placeholderSizeCache: (width: CGFloat, size: CGSize)?
   private var growsWithPlaceholder = false
+  private var placeholderHint = ""
   private var value = ""
   private var tokensJson = "[]"
   private var tokens: [ComposerTokenPayload] = []
@@ -553,7 +589,8 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     textView.backgroundColor = .clear
     textView.textContainerInset = .zero
     textView.textContainer.lineFragmentPadding = 0
-    textView.keyboardDismissMode = .interactive
+    // Scrolling a long draft must not drag the keyboard away; the feed above owns that gesture.
+    textView.keyboardDismissMode = .none
     textView.alwaysBounceVertical = false
     textView.showsVerticalScrollIndicator = true
     textView.adjustsFontForContentSizeCategory = true
@@ -603,6 +640,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     contextTap.cancelsTouchesInView = false
     contextTap.delegate = self
     textView.addGestureRecognizer(contextTap)
+    textView.addGestureRecognizer(ComposerBackGestureBlocker(textView: textView))
     addSubview(textView)
 
     placeholderLabel.adjustsFontForContentSizeCategory = true
@@ -713,7 +751,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     let placeholderY = textView.textContainerInset.top
     let width = placeholderWidth()
     var lines = 1
-    if growsWithPlaceholder, value.isEmpty, lineHeight > 0 {
+    if growsWithPlaceholder || !placeholderHint.isEmpty, value.isEmpty, lineHeight > 0 {
       let room = bounds.height - placeholderY - textView.textContainerInset.bottom
       lines = max(1, Int(((room + 0.5) / lineHeight).rounded(.down)))
     }
@@ -754,7 +792,17 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private func applyPlaceholder() {
     var attributes = baseAttributes()
     attributes[.foregroundColor] = UIColor(composerHex: theme.placeholder) ?? .placeholderText
-    placeholderText = NSAttributedString(string: placeholder, attributes: attributes)
+    let text = NSMutableAttributedString(string: placeholder, attributes: attributes)
+    if !placeholderHint.isEmpty {
+      let color = UIColor(composerHex: theme.placeholder) ?? .placeholderText
+      text.append(NSAttributedString(string: "\u{2002}", attributes: attributes))
+      let pill = NSMutableAttributedString(
+        attributedString: composerHintPill(placeholderHint, font: placeholderLabel.font, color: color))
+      pill.addAttributes(attributes, range: NSRange(location: 0, length: pill.length))
+      text.append(pill)
+    }
+    textView.accessibilityLabel = placeholderHint.isEmpty ? placeholder : placeholder + ", " + placeholderHint
+    placeholderText = text
     placeholderSizeCache = nil
     placeholderLabel.attributedText = placeholderText
     // Set after the text, whose paragraph style would otherwise override it.
@@ -831,7 +879,11 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
 
   func setPlaceholder(_ placeholder: String) {
     self.placeholder = placeholder
-    textView.accessibilityLabel = placeholder
+    applyPlaceholder()
+  }
+
+  func setPlaceholderHint(_ placeholderHint: String) {
+    self.placeholderHint = placeholderHint
     applyPlaceholder()
   }
 
@@ -1397,7 +1449,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private func emitContentSizeIfNeeded() {
     guard bounds.width > 0 else { return }
     // An empty editor that grows with its placeholder reports the placeholder's size instead.
-    if growsWithPlaceholder, value.isEmpty, !placeholder.isEmpty {
+    if growsWithPlaceholder || !placeholderHint.isEmpty, value.isEmpty, !placeholder.isEmpty {
       // A placeholder that fits one line measures its natural width.
       let wrapped = placeholderSize(width: placeholderWidth())
       let oneLine = wrapped.height <= lineHeight + 0.5
@@ -1515,4 +1567,24 @@ private extension UIColor {
       )
     }
   }
+}
+
+/// An outlined pill around `text`, like web's keyboard hint, as one unbreakable attachment.
+private func composerHintPill(_ text: String, font: UIFont, color: UIColor) -> NSAttributedString {
+  let label = NSAttributedString(
+    string: text, attributes: [.font: font.withSize(round(font.pointSize * 0.8)), .foregroundColor: color])
+  let textSize = label.size()
+  let padding = CGSize(width: 7, height: 1)
+  let size = CGSize(
+    width: ceil(textSize.width) + 2 * padding.width, height: ceil(textSize.height) + 2 * padding.height)
+  let image = UIGraphicsImageRenderer(size: size).image { _ in
+    let outline = UIBezierPath(
+      roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: size.height / 2)
+    color.withAlphaComponent(0.4).setStroke()
+    outline.stroke()
+    label.draw(at: CGPoint(x: padding.width, y: padding.height))
+  }
+  let attachment = NSTextAttachment(image: image)
+  attachment.bounds = CGRect(x: 0, y: (font.capHeight - size.height) / 2, width: size.width, height: size.height)
+  return NSAttributedString(attachment: attachment)
 }

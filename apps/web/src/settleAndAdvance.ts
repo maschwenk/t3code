@@ -1,13 +1,8 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 type SettleAndAdvance = (threadRef: ScopedThreadRef) => void;
-type SnoozeAndAdvance = (
-  threadRef: ScopedThreadRef,
-  preset: { readonly snoozedUntil: string },
-) => void;
 
 let registeredSettleAndAdvance: SettleAndAdvance | null = null;
-let registeredSnoozeAndAdvance: SnoozeAndAdvance | null = null;
 
 export function registerSettleAndAdvance(handler: SettleAndAdvance): () => void {
   registeredSettleAndAdvance = handler;
@@ -23,6 +18,11 @@ export function settleAndAdvance(threadRef: ScopedThreadRef): boolean {
   return true;
 }
 
+type SnoozeChoice = { readonly snoozedUntil: string };
+type SnoozeAndAdvance = (threadRef: ScopedThreadRef, choice: SnoozeChoice) => void;
+
+let registeredSnoozeAndAdvance: SnoozeAndAdvance | null = null;
+
 export function registerSnoozeAndAdvance(handler: SnoozeAndAdvance): () => void {
   registeredSnoozeAndAdvance = handler;
   return () => {
@@ -31,11 +31,8 @@ export function registerSnoozeAndAdvance(handler: SnoozeAndAdvance): () => void 
 }
 
 /** False means no sidebar is mounted; snooze in place. */
-export function snoozeAndAdvance(
-  threadRef: ScopedThreadRef,
-  preset: { readonly snoozedUntil: string },
-): boolean {
+export function snoozeAndAdvance(threadRef: ScopedThreadRef, choice: SnoozeChoice): boolean {
   if (!registeredSnoozeAndAdvance) return false;
-  registeredSnoozeAndAdvance(threadRef, preset);
+  registeredSnoozeAndAdvance(threadRef, choice);
   return true;
 }

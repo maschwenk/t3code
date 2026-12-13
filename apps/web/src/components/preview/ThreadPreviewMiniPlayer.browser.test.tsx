@@ -15,12 +15,6 @@ import { resolveChatCanvasLayout } from "../chat/chatCanvasLayout";
 import { PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX } from "./previewMiniPlayerLayout";
 import { MiniPlayerShell } from "./ThreadPreviewMiniPlayer";
 
-vi.mock(import("../device/DeviceStreamView"), () => ({
-  DeviceStreamView: (({ viewId }: { viewId: string }) => (
-    <div data-testid="stream" data-view-id={viewId} />
-  )) as never,
-}));
-
 const threadRef = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-1"));
 
 it("drags from anywhere on the floating preview without pressing the page inside it", async () => {
