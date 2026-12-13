@@ -40,6 +40,31 @@ import type { M } from "gt-i18n";
 
 export type WorkLogToolLifecycleStatus = RuntimeItemStatus | "stopped" | "idle";
 
+/** Codex ends a sequence of Computer Use calls with a standalone commentary directive. */
+export function browserCompletion(
+  tool: OrchestrationV2TurnItem | undefined,
+  reply: OrchestrationV2TurnItem | undefined,
+): { readonly title?: string } | undefined {
+  if (
+    reply?.type !== "assistant_message" ||
+    (reply.phase !== undefined && reply.phase !== "commentary") ||
+    reply.attachments?.length ||
+    tool?.type !== "dynamic_tool" ||
+    tool.toolName !== "cua_repl.js" ||
+    tool.runId !== reply.runId ||
+    tool.providerTurnId !== reply.providerTurnId
+  )
+    return undefined;
+  const text = reply.text.trim();
+  if (reply.streaming) {
+    const prefix = '::browser-complete{title="';
+    return prefix.startsWith(text) || text.startsWith(prefix) ? {} : undefined;
+  }
+  const match = /^::browser-complete\{title="((?:[^"\\\r\n]|\\["\\])+)"\}$/u.exec(text);
+  const title = match?.[1]?.replace(/\\(["\\])/gu, "$1").trim();
+  return title ? { title } : undefined;
+}
+
 export function toolItemForDisplay(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "command_execution":

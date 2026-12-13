@@ -145,6 +145,7 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "work";
+      readonly completionTitle?: string;
       readonly createdAt: string;
       readonly entry: WorkLogEntry;
     }

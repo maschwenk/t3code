@@ -37,6 +37,7 @@ import {
   commandProgramName,
 } from "@t3tools/client-runtime/work-log/command-label";
 import {
+  browserCompletion,
   commandlessCommandLabel,
   genericCommandStatusLabel,
   liveActivityToolStatus,
@@ -1783,6 +1784,28 @@ function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId:
   return running;
 }
 
+function foldBrowserCompletions(entries: ReadonlyArray<TimelineEntry>) {
+  let folded: TimelineEntry[] | undefined;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    const previous = entries[index - 1];
+    if (entry.kind === "message" && previous?.kind === "work") {
+      const completion = browserCompletion(
+        previous.entry.projectedItem?.item,
+        entry.projectedItem?.item,
+      );
+      if (completion) {
+        folded ??= entries.slice(0, index);
+        if (completion.title)
+          folded[folded.length - 1] = { ...previous, completionTitle: completion.title };
+        continue;
+      }
+    }
+    folded?.push(entry);
+  }
+  return folded ?? entries;
+}
+
 function timelineRowEntries(
   input: Pick<
     MessagesTimelineRowsInput,
@@ -1796,7 +1819,7 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
-  const entries = withoutSupersededBlankReplies(input.timelineEntries);
+  const entries = foldBrowserCompletions(withoutSupersededBlankReplies(input.timelineEntries));
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;
@@ -2111,6 +2134,7 @@ export function deriveMessagesTimelineRows(
       const entry = timelineEntries[index]!;
       if (
         entry.kind !== "work" ||
+        entry.completionTitle !== undefined ||
         isHiddenDeferredTurnAnchor(entry.entry) ||
         entry.entry.tone === "error" ||
         entry.entry.sourceActivityKind === "runtime.error" ||
@@ -2492,9 +2516,10 @@ export function deriveMessagesTimelineRows(
         continue;
       }
       const groupedEntries = [timelineEntry.entry];
+      let completionTitle = timelineEntry.completionTitle;
       let cursor = index + 1;
       if (!standaloneTrailingWorkEntryIds.has(timelineEntry.id)) {
-        while (cursor < timelineEntries.length) {
+        while (!completionTitle && cursor < timelineEntries.length) {
           const nextEntry = timelineEntries[cursor];
           if (
             !nextEntry ||
@@ -2521,6 +2546,7 @@ export function deriveMessagesTimelineRows(
           ) {
             break;
           }
+          completionTitle = nextEntry.completionTitle;
           groupedEntries.push(nextEntry.entry);
           cursor += 1;
         }
@@ -2558,6 +2584,7 @@ export function deriveMessagesTimelineRows(
             );
           }
         } else if (
+          !completionTitle &&
           visibleGroupedEntries.length === 1 &&
           workLogEntryIsToolLike(visibleGroupedEntries[0]!)
         ) {
@@ -2609,7 +2636,8 @@ export function deriveMessagesTimelineRows(
             summary:
               singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
-                : summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary,
+                : (completionTitle ??
+                  summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary),
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
@@ -3101,6 +3129,16 @@ function replaceStreamingMessageRows(
     )
       continue;
     if (!isStreamingMessageTextUpdate(previousEntry.message, entry.message)) return null;
+    // A streaming directive can turn into ordinary prose, or start after an empty delta.
+    const preceding = timelineEntries[index - 1];
+    if (preceding?.kind === "work") {
+      const tool = preceding.entry.projectedItem?.item;
+      if (
+        Boolean(browserCompletion(tool, previousEntry.projectedItem?.item)) !==
+        Boolean(browserCompletion(tool, entry.projectedItem?.item))
+      )
+        return null;
+    }
     replacements.set(previousEntry.message, entry);
   }
   if (replacements.size === 0 && thoughts.size === 0 && plans.size === 0) return previous.rows;

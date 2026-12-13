@@ -23,6 +23,7 @@ import {
 } from "./itemDetail.ts";
 import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
+  browserCompletion,
   commandlessCommandLabel,
   contextCompactionLabel,
   liveThoughtLine,
@@ -240,6 +241,7 @@ type ThreadFeedEntryContent =
   | Extract<RawThreadFeedEntry, { type: "message" | "html-render" | "sent-message" | "mcp-app" }>
   | {
       readonly type: "activity-group";
+      readonly completion?: { readonly activityId: string; readonly title: string };
       readonly id: string;
       readonly createdAt: string;
       readonly runId: RunId | null;
@@ -1213,11 +1215,12 @@ function groupAdjacentActivities(
   const grouped: ThreadFeedEntry[] = [];
   let firstActivityEntry: Extract<RawThreadFeedEntry, { readonly type: "activity" }> | null = null;
   let openGroupActivities: ThreadFeedActivity[] = [];
-  const flushGroup = () => {
+  const flushGroup = (completionTitle?: string) => {
     if (firstActivityEntry === null) return;
     const cached = activityGroupsCache.get(firstActivityEntry.activity);
     if (
       cached &&
+      cached.completion?.title === completionTitle &&
       cached.activities.length === openGroupActivities.length &&
       cached.activities.every((activity, index) => activity === openGroupActivities[index])
     ) {
@@ -1229,6 +1232,9 @@ function groupAdjacentActivities(
         createdAt: firstActivityEntry.createdAt,
         runId: firstActivityEntry.runId,
         activities: openGroupActivities,
+        ...(completionTitle
+          ? { completion: { activityId: openGroupActivities.at(-1)!.id, title: completionTitle } }
+          : {}),
       };
       activityGroupsCache.set(firstActivityEntry.activity, group);
       grouped.push(group);
@@ -1262,8 +1268,15 @@ function groupAdjacentActivities(
     }
 
     if (entry.type !== "activity") {
-      flushGroup();
-      grouped.push(entry);
+      const completion =
+        entry.type === "message"
+          ? browserCompletion(
+              openGroupActivities.at(-1)?.projectedItem.item,
+              entry.message.projectedItem?.item,
+            )
+          : undefined;
+      flushGroup(completion?.title);
+      if (!completion) grouped.push(entry);
       onRestart?.(entryIndex, grouped.length);
       continue;
     }
@@ -2457,6 +2470,7 @@ export function deriveThreadFeedPresentation(
       isWorking &&
       (activeRunId !== null || runlessWorkActive) &&
       entry.type === "activity-group" &&
+      !entry.completion &&
       activeTailGroup?.type === "activity-group" &&
       activeTailGroup.id === entry.id &&
       entry.runId === activeRunId;
@@ -2889,12 +2903,11 @@ function appendToolGroupRows(
   const live = activeTail || active;
   const latestActivity = latestActiveActivity ?? activities.at(-1)!;
   const shimmer = activeTail && (active || latestActivity.status === "success");
-  const singleActivity = activities.length === 1 ? latestActivity : null;
-  const groupSummary = summarizeToolGroup(
-    activities.map((activity) => activity.workEntry),
-    resolve,
-    locale,
-  );
+  const completionTitle =
+    latestActivity.id === sourceGroup.completion?.activityId
+      ? sourceGroup.completion.title
+      : undefined;
+  const singleActivity = activities.length === 1 && !completionTitle ? latestActivity : null;
   const latestThought =
     live && !expanded
       ? activities.findLast(
@@ -2916,7 +2929,12 @@ function appendToolGroupRows(
       ? singleToolCallLabel(singleActivity, expanded, resolve)
       : singleActivity !== null && !singleActivity.toolLike
         ? singleActivity.workEntry.label
-        : groupSummary.summary;
+        : (completionTitle ??
+          summarizeToolGroup(
+            activities.map((activity) => activity.workEntry),
+            resolve,
+            locale,
+          ).summary);
   const id = shimmer ? LIVE_ACTIVITY_ROW_ID : `${live ? "work-live" : "work-toggle"}:${groupId}`;
   // Lone calls replace the header and disclose directly; lone thoughts retain the header to show text on expansion.
   if (singleActivity !== null && singleActivity.workEntry.itemType !== "reasoning") {

@@ -622,6 +622,58 @@ function assistantMessage(updatedAt = "2026-06-20T00:00:03.000Z") {
 }
 
 describe("buildThreadFeed", () => {
+  it("closes Computer Use with its outcome and keeps scripts behind individual disclosures", () => {
+    const call = projected(
+      {
+        ...base("studio", "2026-06-20T00:00:02.000Z", 1),
+        type: "dynamic_tool",
+        toolName: "cua_repl.js",
+        input: { title: "Checking Studio", code: "await cua.getState()" },
+      },
+      0,
+    );
+    const completion = {
+      ...assistantMessage(),
+      phase: "commentary" as const,
+      text: '::browser-complete{title="Configured the P2S profile"}',
+    };
+    const cache = createThreadFeedCache();
+    const rows = (items: OrchestrationV2ProjectedTurnItem[], expanded = new Set<string>()) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(items, { cache }),
+        { runId, status: "running", startedAt: "2026-06-20T00:00:01.000Z", completedAt: null },
+        new Set(),
+        expanded,
+      ).filter((row) => row.type !== "thinking");
+    const partial = { ...completion, streaming: true, text: '::browser-complete{title="Config' };
+    expect(rows([call, projected(partial, 1)]).some((row) => row.type === "message")).toBe(false);
+    const items = [call, projected(completion, 1)];
+    const collapsed = rows(items);
+    expect(collapsed).toMatchObject([
+      { type: "work-toggle", summary: "Configured the P2S profile", expanded: false, live: false },
+    ]);
+    const header = collapsed[0];
+    if (header?.type !== "work-toggle") throw new Error("Expected computer use group");
+    expect(rows(items, new Set([header.groupId]))).toMatchObject([
+      { type: "work-toggle", expanded: true },
+      { type: "activity-group", activities: [{ groupedToolDetail: true, projectedItem: call }] },
+    ]);
+    expect(rows([...items, projected(command(), 2)])).toMatchObject([
+      { type: "work-toggle", summary: "Configured the P2S profile", hiddenCount: 1 },
+      { type: "activity-group" },
+    ]);
+    for (const reply of [
+      { ...completion, text: "Example " + completion.text },
+      { ...completion, phase: "final_answer" as const },
+      { ...completion, runId: RunId.make("another") },
+    ]) {
+      expect(buildThreadFeed([call, projected(reply, 1)]).at(-1)).toMatchObject({
+        type: "message",
+        message: { text: reply.text },
+      });
+    }
+  });
+
   it("hides a withdrawn reply after its replacement completes", () => {
     const reply = assistantMessage();
     const withdrawn: OrchestrationV2TurnItem = {
