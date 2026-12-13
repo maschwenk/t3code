@@ -15,6 +15,11 @@ const decodeCodexSettings = Schema.decodeUnknownSync(CodexSettings);
 describe("codexAppServerArgs", () => {
   it.each([
     {
+      name: "disables unified computer use even when launch arguments enable it",
+      launchArgs: "-c plugins.unified-computer-use@openai-bundled.enabled=true",
+      expected: ["-c", "plugins.unified-computer-use@openai-bundled.enabled=true"],
+    },
+    {
       name: "preserves escaped TOML quotes in config values",
       launchArgs: String.raw`--config model=\"gpt-6.1-sol\" --strict-config`,
       version: "0.167.0",
@@ -57,6 +62,8 @@ describe("codexAppServerArgs", () => {
       "-c",
       "thread_unload_delay_secs=0",
       ...row.expected,
+      "-c",
+      "plugins.unified-computer-use@openai-bundled.enabled=false",
     ]);
   });
 });
