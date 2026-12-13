@@ -826,7 +826,7 @@ describe("sparse ServerSettings wire encoding", () => {
     expect(sparseBytes).toBeLessThan(legacyBytes * 0.1);
   });
 
-  it("keeps prompt suggestions off for full settings from servers that predate them", () => {
+  it("keeps next-step pills opt-in for older servers and sparse settings", () => {
     const { promptSuggestionsEnabled: _, ...oldServerWire } = encodeServerSettingsJson(
       DEFAULT_SERVER_SETTINGS,
     ) as Record<string, unknown>;
@@ -834,9 +834,20 @@ describe("sparse ServerSettings wire encoding", () => {
     expect(
       decodeServerSettingsUpdateResult({ _tag: "SparseServerSettings", settings: {} })
         .promptSuggestionsEnabled,
+    ).toBe(false);
+    expect(decodeSparseServerSettings({}).promptSuggestionsEnabled).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled).toBe(false);
+
+    const optedIn = { ...DEFAULT_SERVER_SETTINGS, promptSuggestionsEnabled: true };
+    const sparse = encodeSparseServerSettings(optedIn);
+    expect(sparse).toEqual({ promptSuggestionsEnabled: true });
+    expect(decodeSparseServerSettings(sparse).promptSuggestionsEnabled).toBe(true);
+    expect(
+      decodeServerSettingsUpdateResult({ _tag: "SparseServerSettings", settings: sparse })
+        .promptSuggestionsEnabled,
     ).toBe(true);
-    expect(decodeSparseServerSettings({}).promptSuggestionsEnabled).toBe(true);
-    expect(DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled).toBe(true);
+    const reset = diffServerSettingsWire(optedIn, DEFAULT_SERVER_SETTINGS);
+    expect(applyServerSettingsWirePatch(optedIn, reset).promptSuggestionsEnabled).toBe(false);
   });
 
   it("expands CompactServerConfig with sparseSettings and modelCapabilityProfiles", () => {

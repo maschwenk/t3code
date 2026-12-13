@@ -4123,35 +4123,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           ...providerTurn,
           status: "completed",
           completedAt: now,
-          turnTokenUsage: {
-            usageStatus: "complete",
-            usageScope: "main_agent",
-            hasSubagents: false,
-            inputTokens: 11_000,
-            outputTokens: 1_000,
-          },
         },
       });
 
       const reloaded = yield* projectionStore.getThreadProjection(threadId);
       assert.deepEqual(reloaded.providerTurns[0]?.tokenUsage, initialUsage);
       assert.strictEqual(reloaded.providerTurns[0]?.status, "completed");
-      // Live spend seeds from turns that settled in the hour before a restart.
-      const settled = yield* projectionStore.listProviderTurnsCompletedBetween(
-        DateTime.subtract(now, { hours: 1 }),
-        DateTime.add(now, { milliseconds: 1 }),
-      );
-      assert.deepEqual(
-        settled.map((row) => [row.threadId, row.providerTurn.id, row.runModel]),
-        [[threadId, providerTurnId, null]],
-      );
-      assert.lengthOf(
-        yield* projectionStore.listProviderTurnsCompletedBetween(
-          DateTime.subtract(now, { hours: 1 }),
-          now,
-        ),
-        0,
-      );
 
       yield* projectionStore.apply({
         id: EventId.make("event:provider-usage-reload:replacement"),
@@ -4165,11 +4142,36 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           status: "completed",
           completedAt: now,
           tokenUsage: replacementUsage,
+          turnTokenUsage: {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            hasSubagents: false,
+            inputTokens: 11_000,
+            outputTokens: 1_000,
+          },
         },
       });
 
       const replaced = yield* projectionStore.getThreadProjection(threadId);
       assert.deepEqual(replaced.providerTurns[0]?.tokenUsage, replacementUsage);
+
+      // Live spend seeds from turns that settled in the hour before a restart.
+      const settled = yield* projectionStore.listProviderTurnsCompletedBetween(
+        DateTime.subtract(now, { hours: 1 }),
+        DateTime.add(now, { milliseconds: 1 }),
+      );
+      assert.deepEqual(
+        settled.map((row) => [row.threadId, row.providerTurn.id, row.runModel]),
+        [[threadId, providerTurnId, null]],
+      );
+      assert.strictEqual(settled[0]?.providerTurn.turnTokenUsage?.outputTokens, 1_000);
+      assert.lengthOf(
+        yield* projectionStore.listProviderTurnsCompletedBetween(
+          DateTime.subtract(now, { hours: 1 }),
+          now,
+        ),
+        0,
+      );
 
       // OpenCode compacted after the last step, so the final report has no current context size.
       yield* projectionStore.apply({
