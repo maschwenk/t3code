@@ -739,8 +739,9 @@ describe("CeoMode", () => {
           const first = yield* lineWhere(ceo, briefsReady(1));
           const card = first.cards[0]!;
           assert.deepStrictEqual(fallbackOf(first), { reason: "timed_out" });
+          const cacheKey = world.briefRequests[0]!.briefKey;
           // Shown, but not stored, so a restart doesn't keep it either.
-          assert.isTrue(Option.isNone(yield* store.getBrief(card.threadId, card.briefKey)));
+          assert.isTrue(Option.isNone(yield* store.getBrief(card.threadId, cacheKey)));
 
           const retry = yield* Deferred.make<void>();
           gates.set(card.threadId, retry);
@@ -748,7 +749,7 @@ describe("CeoMode", () => {
           assert.strictEqual(world.briefRequests.length, 1);
           yield* TestClock.adjust("1 minute");
           yield* Queue.take(world.requests);
-          assert.strictEqual((yield* Queue.take(world.requests)).briefKey, card.briefKey);
+          assert.strictEqual((yield* Queue.take(world.requests)).briefKey, cacheKey);
           const during = yield* lineWhere(ceo, (line) => line.cards.length === 1);
           assert.deepStrictEqual(fallbackOf(during), { reason: "timed_out" });
 
@@ -758,8 +759,14 @@ describe("CeoMode", () => {
             (line) => line.cards[0]?.brief.status === "ready" && fallbackOf(line) === undefined,
           );
           assert.strictEqual(world.briefRequests.length, 2);
-          assert.strictEqual(retried.cards[0]?.briefKey, card.briefKey);
-          assert.isTrue(Option.isSome(yield* store.getBrief(card.threadId, card.briefKey)));
+          assert.strictEqual(retried.cards[0]?.briefKey, cacheKey);
+          assert.notStrictEqual(retried.cards[0]?.briefKey, card.briefKey);
+          assert.isTrue(Option.isSome(yield* store.getBrief(card.threadId, cacheKey)));
+          const stale = yield* ceo.act(
+            tap(first, 0, { kind: "option", index: 0 }, "previous-options"),
+          );
+          assert.strictEqual(stale.outcome, "stale");
+          assert.deepStrictEqual(world.sent, []);
         }),
         { readAheadDepth: 1, fallbacks: 1, gates },
       );
@@ -1430,6 +1437,27 @@ describe("CeoMode", () => {
         );
       }),
   );
+  it.effect("starts a manual check immediately when all three writers are busy reading ahead", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* withCeoMode(
+        ["a", "b", "c", "d"].map((id, index) => finished(id, index + 1)),
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const world = yield* World;
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, (next) => next.cards.length === 4);
+          for (let i = 0; i < 3; i++) yield* Queue.take(world.requests);
+          yield* ceo.act(tap(line, 3, { kind: "refresh" }, "check-d"));
+          yield* deliverChanges;
+          assert.deepStrictEqual(world.cancelled, ["c"]);
+          assert.strictEqual(world.briefRequests[3]?.thread.id, "d");
+        }),
+        { gate, readAheadDepth: 4 },
+      );
+    }),
+  );
+
   it.effect(
     "gives the next free writer to the front of the line, ahead of cards that were already waiting",
     () =>

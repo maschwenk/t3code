@@ -1172,18 +1172,16 @@ describe("CeoCardView", () => {
     await expect.element(more).toHaveAttribute("aria-expanded", "true");
     expect(lines()).toBeGreaterThan(1);
 
+    await expect.element(screen.getByText("Costs money")).toBeVisible();
+    await expect.element(screen.getByText(/A preview database is still running/)).toBeVisible();
     await screen.getByText("More context").click();
     const looseEnds = screen.getByRole("region", { name: "Loose ends" }).getByRole("listitem");
+    await expect.element(looseEnds.nth(0)).toMatchTextContent(/The spike branch was never deleted/);
+    await expect.element(looseEnds.nth(0)).not.toMatchTextContent(/No owner/);
     await expect
-      .element(looseEnds.nth(0))
-      .toMatchTextContent(/A preview database is still running/);
-    await expect.element(looseEnds.nth(0)).toMatchTextContent(/Costs money/);
-    await expect.element(looseEnds.nth(1)).toMatchTextContent(/The spike branch was never deleted/);
-    await expect.element(looseEnds.nth(1)).not.toMatchTextContent(/No owner/);
-    await expect
-      .element(looseEnds.nth(2))
+      .element(looseEnds.nth(1))
       .toMatchTextContent(/The docs pull request waits on review/);
-    await expect.element(looseEnds.nth(2)).toMatchTextContent(/Covered by The nightly review/);
+    await expect.element(looseEnds.nth(1)).toMatchTextContent(/Covered by The nightly review/);
 
     // What a pick does beyond the thread shows on it, unasked, and only on the pick that does it.
     const tellsTeam = screen.getByRole("button", { name: /^Ship it and tell the team/ });

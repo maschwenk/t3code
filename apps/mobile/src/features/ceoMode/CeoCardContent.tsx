@@ -51,7 +51,9 @@ export function CeoCardContent(props: {
   const unknown = brief?.refreshId ? brief.unverified : [];
   const choices = ceoCardChoices(card);
   const sharedOutside = ceoSharedOutsideEffect(choices);
-  const looseEnds = ceoLooseEnds(card);
+  const ends = ceoLooseEnds(card);
+  const running = ends.filter((end) => end.kind === "resource");
+  const looseEnds = ends.filter((end) => end.kind !== "resource");
   const notice = ceoBriefNotice(card);
   const reason =
     card.reason === "waiting"
@@ -125,6 +127,7 @@ export function CeoCardContent(props: {
           ) : null}
         </View>
       ) : null}
+      {running.length ? <LooseEnds ends={running} /> : null}
       {looseEnds.length ||
       (text.needs && text.needs !== heading && text.needs !== text.headline) ? (
         <>
@@ -282,7 +285,8 @@ function Choice(props: {
   const { choice } = props;
   const [expanded, setExpanded] = useState(false);
   const outside = props.outsideSaidAbove ? null : choice.outsideEffect;
-  const explanation = props.explanation?.trim() || (!choice.outsideEffect ? choice.message : null);
+  const explanation =
+    props.explanation?.trim() || (!expanded && !choice.outsideEffect ? choice.message : null);
   return (
     <View
       className={cn(
@@ -316,7 +320,7 @@ function Choice(props: {
           onPress={() => setExpanded(!expanded)}
         >
           <AppText textRole="caption" className="text-foreground-muted">
-            {expanded ? gt`Hide details` : gt`Show details`}
+            {expanded ? gt`Hide details` : gt`Show message to thread`}
           </AppText>
           {expanded ? <AppText textRole="footnote">{choice.message}</AppText> : null}
         </Pressable>

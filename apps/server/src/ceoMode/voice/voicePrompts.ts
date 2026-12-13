@@ -96,12 +96,8 @@ export function spokenCard(card: CeoCard): string {
     ) ?? [];
   if (card.brief.status === "ready") {
     const brief = card.brief.brief;
-    if (brief.refreshId)
-      parts.push(
-        brief.writer.fallback || brief.writer.kind === "summary"
-          ? "I couldn't verify the update."
-          : "I checked again.",
-      );
+    if (brief.refreshId && (brief.writer.fallback || brief.writer.kind === "summary"))
+      parts.push("I couldn't verify the update.");
     parts.push(sentence(brief.spokenText));
     if (
       brief.refreshId &&

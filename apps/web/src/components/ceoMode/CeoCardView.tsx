@@ -918,6 +918,8 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
       const needs = brief.needs.trim().toLowerCase() === "nothing" ? null : brief.needs.trim();
       const question = brief.pendingQuestion?.trim() || card.question?.text.trim() || needs;
       const heading = question || brief.headline;
+      const running = brief.looseEnds.filter((end) => end.kind === "resource");
+      const other = brief.looseEnds.filter((end) => end.kind !== "resource");
       const context = needs && needs !== heading && needs !== brief.headline ? needs : null;
       return (
         <div className="flex min-w-0 flex-col gap-2">
@@ -927,13 +929,22 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
           {heading !== brief.headline.trim() ? (
             <p className="text-sm text-foreground/80 text-pretty">{brief.headline}</p>
           ) : null}
-          {!context && brief.looseEnds.length === 0 ? null : (
+          {running.map((end) => (
+            <p key={end.what} className="text-sm text-warning-foreground">
+              <Badge variant="warning" size="sm">
+                <T>Costs money</T>
+              </Badge>{" "}
+              {end.what}
+              {end.coveredBy ? ` · ${end.coveredBy}` : null}
+            </p>
+          ))}
+          {!context && other.length === 0 ? null : (
             <details>
               <summary className="cursor-pointer text-sm">
                 <T>More context</T>
               </summary>
               {context ? <p className="text-sm text-muted-foreground">{context}</p> : null}
-              {brief.looseEnds.length ? <CeoLooseEnds looseEnds={brief.looseEnds} /> : null}
+              {other.length ? <CeoLooseEnds looseEnds={other} /> : null}
             </details>
           )}
           {brief.writer.kind === "summary" ? (
@@ -985,12 +996,6 @@ function CeoLooseEnds(props: { readonly looseEnds: ReadonlyArray<CeoLooseEnd> })
                   </T>
                 </span>
               )}
-              {/* The writer marks what a thread left running, which bills while it runs. */}
-              {end.kind === "resource" ? (
-                <Badge variant="warning" size="sm">
-                  <T>Costs money</T>
-                </Badge>
-              ) : null}
             </p>
           </li>
         ))}

@@ -646,7 +646,14 @@ describe("CEO mode voice while Claude's result is read", () => {
       yield* user.send({ type: "typed", text: "What did the checks say?" });
       yield* until("the assistant's answer", () => heard(user.events()).text === text);
       assert.strictEqual(heard(user.events()).words, "");
-      yield* speak(live, 10000, [text, 1000]);
+      yield* live.finish({ seconds: 12, reason: "expired" });
+      yield* until("voice to sleep", () => user.states().includes("asleep"));
+      yield* user.send({ type: "wake" });
+      yield* until("the voice to reconnect", () => world.links.length > 1);
+      const next = yield* linkAt(world, 1);
+      yield* until("the answer to be replayed", () => sentOf(next, "result").length > 0);
+      yield* speak(next, 0, [text, 1000]);
+      assert.strictEqual(heard(user.events()).words, text);
       assert.strictEqual(heard(user.events()).text, text);
       assert.deepStrictEqual(world.acts, []);
     }).pipe(Effect.provide(layerVoice(world)));
