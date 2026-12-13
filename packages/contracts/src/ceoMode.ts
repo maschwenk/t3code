@@ -48,6 +48,7 @@ export const CEO_QUESTION_UNREAD_REASON =
 export const CeoBriefOption = Schema.Struct({
   /** Button text, starting with a verb. */
   label: TrimmedNonEmptyString.check(Schema.isMaxLength(CEO_OPTION_LABEL_MAX_LENGTH)),
+  explanation: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Sent to the thread's agent as the user's message; null when the option needs no work from it. */
   messageToThread: Schema.NullOr(Schema.String),
   after: CeoOptionThen,
@@ -160,6 +161,7 @@ export const CeoBrief = Schema.Struct({
   /** The latest run when it was written; null for a thread without one. */
   fromRunId: Schema.NullOr(RunId),
   writtenAt: IsoDateTime,
+  refreshId: Schema.optionalKey(TrimmedNonEmptyString),
   writer: Schema.Struct({
     /** `summary` is the built-in writer that reuses the completion summary and next-step pills. */
     kind: TrimmedNonEmptyString,
@@ -262,6 +264,7 @@ export const CeoLine = Schema.Struct({
   cards: Schema.Array(CeoCard),
   /** Cards in the line, the "7 to go" of the header. */
   toGo: NonNegativeInt,
+  checking: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Threads working now, the "18 working" of the header. */
   working: NonNegativeInt,
   pending: Schema.Array(CeoPendingAction),
@@ -356,6 +359,11 @@ export const CeoSnoozeAfter = Schema.Struct({ until: Schema.optional(IsoDateTime
 export type CeoSnoozeAfter = typeof CeoSnoozeAfter.Type;
 
 export const CeoCardAction = Schema.Union([
+  /** Read-only request to check the current card again. */
+  Schema.Struct({
+    kind: Schema.Literal("refresh"),
+    question: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2000))),
+  }),
   /** Pick brief option `index`. */
   Schema.Struct({
     kind: Schema.Literal("option"),
@@ -402,7 +410,7 @@ export const CeoActResult = Schema.Union([
     commitsAt: IsoDateTime,
     summary: Schema.String,
   }),
-  /** Done at once: skip and open change nothing in the thread. */
+  /** Skip, open and starting a refresh change nothing in the thread. */
   Schema.Struct({ outcome: Schema.Literal("done") }),
   /** The card no longer matches the thread, or the action does not apply to it. */
   Schema.Struct({ outcome: Schema.Literal("stale"), reason: Schema.String }),

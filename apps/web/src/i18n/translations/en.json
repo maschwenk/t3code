@@ -9580,15 +9580,19 @@
   "08570ee0982df89d": "Pairing...",
   "3bbae7c96b6cbfc3": "Open app",
   "31a2fd03ea34ffed": ["Too late to undo: ", ["summary"]],
+  "9f5f340ad9087f91": ["Checking ", ["title"], "…"],
   "5d1809c5ca117a35": "Leave settled",
   "3ab9b1e0de1bc985": "Settle",
   "1717208a2a27a3ca": "Snooze to 8 AM",
   "73e57d4ff318c633": "Skip",
   "9748d5db7dbcc99c": "Reply",
   "5a05ba662c84ec16": "Current card",
-  "e22d59ae7c4c035b": ["Every answer, outside this thread: ", ["effect"]],
+  "07dbbdd27a17d72e": ["Still unverified · ", ["facts"]],
+  "53f83315c831e954": ["Please check and report back on the following. ", ["facts"]],
   "c9f6fab93f8e9c38": "Answers",
   "4d4bd3bc09094be8": ["Message for ", ["label"]],
+  "7d8296091d8764ba": "Ask your assistant…",
+  "1891cfb541cd34c4": "Ask your assistant to check this card",
   "81a8067b4922e7f8": "Card actions",
   "3c5bd60cebed6cdb": ["Reply to ", ["title"]],
   "290a918d8580600d": "Type the answer to its question",
@@ -9634,17 +9638,15 @@
   "608c411bd4deccc2": ["Undo: ", ["summary"]],
   "cec1859d46cb47dd": "Actions you can still undo",
   "77dae62885d7e0db": "Loading the line…",
+  "f34fa44734f64705": "I’ll bring the card back when it’s ready.",
+  "87d0b7005cf0bc62": "Brief",
   "b6626bd79c0b1dda": "skipped once",
+  "893bb44a7b9c9094": "Refresh",
+  "7fca425933266f9b": "Ask the thread to check",
   "42bb0b6edbdaca04": "Approve or decline it in the thread.",
   "fe1b835373279a05": "Answer it in the thread.",
   "74e6e02f784faf53": "It can be settled once its question has an answer.",
-  "ed67535e47a195ec": [
-    "Outside this thread: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "4ecbe85f7c82f1e3": "Check",
   "8a29faafd61683ed": "Send",
   "dfb4f56cff2d1a51": "Only someone who can run agents on this machine can answer cards.",
   "5e3f9ee19609aeaf": [
@@ -9670,17 +9672,9 @@
       "v": "v"
     }
   ],
-  "905e209aa6a9fab0": "Needs nothing from you.",
-  "343dc88bd431f42e": [
-    "Needs: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "a9c2bf00c9d301df": "More context",
   "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
   "9b20b0b34432a10a": "Loose ends",
-  "682862bcd066aaa5": "No owner",
   "fb87e88574564615": [
     "Covered by ",
     {
@@ -10575,7 +10569,6 @@
   "4740c38b2edd194d": "Read only. These subagents cannot take messages.",
   "5a0125dd9241cdec": "Loading…",
   "292cccd1075abd6e": "The provider has no record of which subagents this call started.",
-  "893bb44a7b9c9094": "Refresh",
   "9c1ae7fa9c9b2d0d": "Earlier steps are not shown.",
   "19074843c7d134dc": "No transcript yet.",
   "fb2d5977fa6e2ee3": "Next steps",

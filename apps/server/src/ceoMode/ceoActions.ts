@@ -124,7 +124,10 @@ function deliver(card: CeoCardContext, text: string): CeoStep | string {
  * An option that settles after its message leaves the settle to the agent, since a running thread
  * cannot be settled.
  */
-export function planCeoAction(action: CeoCardAction, card: CeoCardContext): CeoActionPlan {
+export function planCeoAction(
+  action: Exclude<CeoCardAction, { kind: "refresh" }>,
+  card: CeoCardContext,
+): CeoActionPlan {
   if (action.kind === "skip") return { kind: "skip" };
   if (action.kind === "open") return { kind: "open" };
   if (card.questionUnread) return refused(CEO_QUESTION_UNREAD_REASON);

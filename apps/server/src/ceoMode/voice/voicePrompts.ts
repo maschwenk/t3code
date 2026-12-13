@@ -19,6 +19,7 @@ Backend tools:
 - Thread facts: the card's full brief and the thread itself, including pull requests, branches, files, and what the agent said.
 
 Delegate to the backend when:
+- The user asks for fresh information, to refresh or check again, or whether something is still true. Always delegate these requests, even when the current card mentions the answer.
 - The user picks an option, gives an instruction for the thread, or asks to settle, snooze, or skip.
 - The user asks about the thread and the card does not answer it.
 - A correction changes an action already requested.
@@ -95,7 +96,16 @@ export function spokenCard(card: CeoCard): string {
     ) ?? [];
   if (card.brief.status === "ready") {
     const brief = card.brief.brief;
+    if (brief.refreshId && (brief.writer.fallback || brief.writer.kind === "summary"))
+      parts.push("I couldn't verify the update.");
     parts.push(sentence(brief.spokenText));
+    if (
+      brief.refreshId &&
+      brief.unverified?.length &&
+      !card.questionUnread &&
+      (!card.question || card.question.answeredBy === "message")
+    )
+      parts.push("Some details are still unverified. Want me to ask the thread to check them?");
     if (!card.questionUnread && brief.options.length > 0) ending = spokenOptions(brief.options);
     if (brief.options.length === 0) parts.push(...choices);
   } else {

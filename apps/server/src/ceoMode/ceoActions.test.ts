@@ -1,5 +1,4 @@
 import {
-  type CeoCardAction,
   type CeoPendingQuestion,
   type OrchestrationV2Command,
   RunId,
@@ -295,13 +294,13 @@ describe("card actions", () => {
   });
 
   it("turns down at once what a waiting thread can't take, instead of failing after the undo window", () => {
-    const actions: ReadonlyArray<CeoCardAction> = [
+    const actions = [
       { kind: "settle" },
       { kind: "snooze" },
       { kind: "reply", text: "yes, go ahead" },
       { kind: "option", index: 0 },
       { kind: "choice", index: 0 },
-    ];
+    ] as const;
     for (const action of actions) {
       // An approval is answered in the thread, and one CEO mode has not read could be one.
       assert.strictEqual(planCeoAction(action, card({ question: approval })).kind, "refused");

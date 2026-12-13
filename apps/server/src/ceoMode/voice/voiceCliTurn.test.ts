@@ -22,7 +22,16 @@ describe("Claude through the CLI, with no Anthropic text generator set up", () =
         ],
       },
     ]);
-    for (const tool of ["option", "choice", "reply", "settle", "snooze", "skip", "read_more"]) {
+    for (const tool of [
+      "option",
+      "choice",
+      "reply",
+      "settle",
+      "snooze",
+      "skip",
+      "refresh",
+      "read_more",
+    ]) {
       assert.include(prompt, `- ${tool}: `);
     }
     assert.include(prompt, "User: what changed in the checkout test?");

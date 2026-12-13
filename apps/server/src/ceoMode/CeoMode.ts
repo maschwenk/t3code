@@ -133,6 +133,10 @@ function sameExceptTime<A extends { readonly asOf: string }>(left: A, right: A):
 
 type CommitPlan = Extract<CeoActionPlan, { readonly kind: "commit" }>;
 
+// The same plan is displayed before and after commit. Reserve “Sent” for delivery.
+const pendingSummary = (plan: CommitPlan) =>
+  plan.summary.replace(/^Sent: /, "Sending: ").replace(/^Answered: /, "Answering: ");
+
 interface PendingAction {
   readonly actionId: string;
   readonly card: CeoCard;
@@ -144,6 +148,8 @@ interface PendingAction {
 }
 
 interface BriefSlot {
+  /** Keep the user’s question when retrying a failed check. */
+  readonly recheck?: { readonly id: string; readonly question: string };
   readonly briefKey: string;
   readonly state: CeoBriefState;
   /** Set while the writer tries again for a fallback or failed brief, which stays on the card. */
@@ -212,6 +218,9 @@ const make = Effect.gen(function* () {
   /** What the latest run's last reply says, per thread settled lately by anyone but the user. */
   const settleChecks = new Map<ThreadId, { readonly runId: RunId; readonly reply: ReplySignal }>();
   let confirmedSettles = new Map<ThreadId, string>();
+  // A manual check takes a normal writer slot. Until it finishes the card sits out of the line.
+  const rechecks = new Map<ThreadId, { key: string; id: string; question: string }>();
+  const returned = new Map<ThreadId, string>();
   const skipped = new Map<ThreadId, string>();
   const pending = new Map<string, PendingAction>();
   const results = new Map<string, CeoActResult>();
@@ -286,6 +295,18 @@ const make = Effect.gen(function* () {
   const questionFor = (shell: OrchestrationV2ThreadShell) => {
     const request = shell.pendingRuntimeRequest;
     return request === null ? null : (questions.get(request.id) ?? null);
+  };
+
+  // Options can change without a new run. Reject taps from clients still holding the old list.
+  const publicCard = (card: CeoCard): CeoCard => {
+    const brief = card.brief.status === "ready" ? card.brief.brief : undefined;
+    const refreshId = brief?.refreshId ?? briefs.get(card.threadId)?.recheck?.id;
+    const revision = refreshId ? `|refresh:${refreshId}` : "";
+    // Summary options are temporary. A retry may replace them without changing the run.
+    const fallback = brief?.writer.fallback ? `|fallback:${brief.writtenAt}` : "";
+    return revision || fallback
+      ? { ...card, briefKey: `${card.briefKey}${revision}${fallback}` }
+      : card;
   };
 
   const toCard = (entry: LineCard): CeoCard => {
@@ -415,12 +436,16 @@ const make = Effect.gen(function* () {
     function* (entry: LineCard) {
       const threadId = entry.shell.id;
       const startedAtMs = yield* Clock.currentTimeMillis;
+      const check = rechecks.get(threadId);
+      const recheck = check ?? briefs.get(threadId)?.recheck;
       const request = entry.shell.pendingRuntimeRequest;
-      if (request !== null && !questions.has(request.id)) yield* loadQuestion(threadId, request.id);
+      if (request !== null && (recheck !== undefined || !questions.has(request.id)))
+        yield* loadQuestion(threadId, request.id);
       const written = yield* Effect.gen(function* () {
         const current = yield* serverSettings.getSettings;
         const result = yield* writer.write({
           thread: entry.shell,
+          ...(recheck !== undefined ? { recheck: recheck.question } : {}),
           reason: entry.reason,
           briefKey: entry.briefKey,
           runId: entry.runId,
@@ -444,6 +469,11 @@ const make = Effect.gen(function* () {
           briefKey: entry.briefKey,
           fromRunId: entry.runId,
           writtenAt: iso(endedAtMs),
+          ...(recheck ? { refreshId: recheck.id } : {}),
+          ...(recheck !== undefined &&
+          (written.value.writerKind === "summary" || written.value.fallback)
+            ? { unverified: [recheck.question] }
+            : {}),
           writer: {
             kind: written.value.writerKind,
             modelSelection: written.value.modelSelection,
@@ -456,6 +486,7 @@ const make = Effect.gen(function* () {
           state: { status: "ready", brief },
           ...(retries === undefined ? {} : { retries }),
           ...(written.value.lasting === true ? { lasting: true } : {}),
+          ...(written.value.fallback && recheck !== undefined ? { recheck } : {}),
         });
         // A fallback is retried later, so only a writer's own brief outlives this process.
         if (brief.writer.fallback === undefined) yield* store.putBrief(brief);
@@ -468,8 +499,13 @@ const make = Effect.gen(function* () {
             message: "The brief could not be written.",
             at: iso(endedAtMs),
           },
+          ...(recheck !== undefined ? { recheck } : {}),
           ...(retries === undefined ? {} : { retries }),
         });
+      }
+      if (check && check === rechecks.get(threadId)) {
+        rechecks.delete(threadId);
+        returned.set(threadId, entry.briefKey);
       }
       yield* rebuild();
     },
@@ -503,13 +539,27 @@ const make = Effect.gen(function* () {
       onNone: () => 0,
       onSome: (value) => value.ceoReadAheadDepth,
     });
-    const front = line.slice(0, depth);
+    const front = [
+      ...line.filter((entry) => rechecks.has(entry.shell.id)),
+      ...line.filter((entry) => !rechecks.has(entry.shell.id)).slice(0, depth),
+    ];
     const wanted = new Map(front.map((entry) => [entry.shell.id, entry.briefKey]));
     const outdated = [...briefs].flatMap(([threadId, slot]) =>
       isWriting(slot) && wanted.get(threadId) !== slot.briefKey ? [threadId] : [],
     );
     for (const threadId of outdated) yield* FiberMap.remove(writes, threadId);
     let writing = [...briefs.values()].filter(isWriting).length;
+    // A user waiting for a check takes priority over speculative work at the back.
+    const waiting = front.filter(
+      ({ shell }) => rechecks.has(shell.id) && !briefs.has(shell.id),
+    ).length;
+    for (let i = front.length - 1; i >= 0 && writing + waiting > BRIEF_WRITES_AT_ONCE; i--) {
+      const id = front[i]!.shell.id;
+      const slot = briefs.get(id);
+      if (!slot || !isWriting(slot) || rechecks.has(id)) continue;
+      yield* FiberMap.remove(writes, id);
+      writing--;
+    }
     let storedBriefMovesACard = false;
     for (const entry of front) {
       const threadId = entry.shell.id;
@@ -522,7 +572,9 @@ const make = Effect.gen(function* () {
         }
         continue;
       }
-      const cached = yield* store.getBrief(threadId, entry.briefKey);
+      const cached = rechecks.has(threadId)
+        ? Option.none()
+        : yield* store.getBrief(threadId, entry.briefKey);
       if (Option.isSome(cached)) {
         storedBriefMovesACard ||=
           entry.reason === "settled_too_early" && recommendsLeavingSettled(cached.value);
@@ -624,6 +676,13 @@ const make = Effect.gen(function* () {
       });
     };
     let line = order();
+    const keys = new Map(line.map((entry) => [entry.shell.id, entry.briefKey]));
+    for (const [threadId, check] of rechecks) {
+      if (keys.get(threadId) !== check.key) rechecks.delete(threadId);
+    }
+    for (const [threadId, key] of returned) {
+      if (keys.get(threadId) !== key) returned.delete(threadId);
+    }
     // A skip lasts until the thread changes.
     for (const [threadId, briefKey] of skipped) {
       if (!line.some((entry) => entry.shell.id === threadId && entry.briefKey === briefKey)) {
@@ -633,7 +692,8 @@ const make = Effect.gen(function* () {
     // A stored brief just read for the front of the line can send its card to the back.
     while (yield* readAhead(line, nowMs)) line = order();
     yield* startFills(nowMs);
-    const cards = line.map(toCard);
+    const cards = line.filter((entry) => !rechecks.has(entry.shell.id)).map(toCard);
+    cards.sort((a, b) => Number(returned.has(b.threadId)) - Number(returned.has(a.threadId)));
     const inLine = new Set(cards.map((card) => card.threadId));
     for (const previous of currentCards) {
       if (inLine.has(previous.threadId) || held.has(previous.threadId)) continue;
@@ -656,14 +716,21 @@ const make = Effect.gen(function* () {
     const working = workingShells();
     const next: CeoLine = {
       asOf: iso(nowMs),
-      cards,
+      cards: cards.map(publicCard),
+      ...(rechecks.size
+        ? {
+            checking: line
+              .filter((entry) => rechecks.has(entry.shell.id))
+              .map((entry) => entry.shell.title),
+          }
+        : {}),
       toGo: cards.length,
       working: working.length,
       pending: [...pending.values()].map((action) => ({
         actionId: action.actionId,
         threadId: action.card.threadId,
         title: action.card.title,
-        summary: action.plan.summary,
+        summary: pendingSummary(action.plan),
         commitsAt: iso(action.commitsAtMs),
       })),
       notes,
@@ -777,6 +844,8 @@ const make = Effect.gen(function* () {
     shells.clear();
     settleChecks.clear();
     skipped.clear();
+    rechecks.clear();
+    returned.clear();
     pending.clear();
     results.clear();
     actedAt.clear();
@@ -1034,7 +1103,7 @@ const make = Effect.gen(function* () {
           plan.steps.length === 0 && (shell === undefined || ceoBriefKey(shell) !== card.briefKey);
         if (Exit.isFailure(result)) {
           yield* Effect.logWarning("CEO mode action failed", { actionId, cause: result.cause });
-          note(nowMs, card, "failed", `${card.title}: ${plan.summary} failed.`);
+          note(nowMs, card, "failed", `${card.title}: ${pendingSummary(plan)} failed.`);
         } else if (movedOn || (result.value.sent === 0 && result.value.of > 0)) {
           note(
             nowMs,
@@ -1075,7 +1144,15 @@ const make = Effect.gen(function* () {
             outcome: plan.outcome,
             nowMs,
           });
-          note(nowMs, card, "sent", detail === null ? plan.summary : `${plan.summary} (${detail})`);
+          const step = plan.steps[0];
+          const summary =
+            step?.kind === "quickReply" &&
+            step.action.kind === "reply" &&
+            !plan.summary.startsWith("Sent: ") &&
+            detail === null
+              ? `Sent: ${plan.summary}`
+              : plan.summary;
+          note(nowMs, card, "sent", detail === null ? summary : `${summary} (${detail})`);
         }
         yield* rebuildUnlocked();
       }),
@@ -1085,13 +1162,26 @@ const make = Effect.gen(function* () {
   /** What an action on a card does, decided under the line lock against the line as it is. */
   const decide = Effect.fn("CeoMode.decide")(function* (input: CeoActInput) {
     const card = currentCards.find((candidate) => candidate.threadId === input.threadId);
-    if (card === undefined || card.briefKey !== input.briefKey) {
+    if (card === undefined || publicCard(card).briefKey !== input.briefKey) {
       return {
         outcome: "stale",
         reason: "The thread changed since this card was shown.",
       } satisfies CeoActResult;
     }
     const brief = card.brief.status === "ready" ? card.brief.brief : null;
+    if (input.action.kind === "refresh") {
+      yield* FiberMap.remove(writes, card.threadId);
+      briefs.delete(card.threadId);
+      returned.delete(card.threadId);
+      skipped.delete(card.threadId);
+      rechecks.set(card.threadId, {
+        key: card.briefKey,
+        id: input.clientActionId,
+        question: input.action.question ?? "What has changed since the last check?",
+      });
+      yield* rebuildUnlocked();
+      return { outcome: "done" } satisfies CeoActResult;
+    }
     const plan = planCeoAction(input.action, {
       threadId: card.threadId,
       runId: card.runId,
@@ -1105,6 +1195,7 @@ const make = Effect.gen(function* () {
     if (plan.kind === "refused") {
       return { outcome: "stale", reason: plan.reason } satisfies CeoActResult;
     }
+    if (plan.kind !== "open") returned.delete(card.threadId);
     if (plan.kind === "skip" || plan.kind === "open") {
       if (plan.kind === "skip") {
         skipped.delete(card.threadId);
@@ -1141,7 +1232,7 @@ const make = Effect.gen(function* () {
       outcome: "pending",
       actionId,
       commitsAt: iso(action.commitsAtMs),
-      summary: plan.summary,
+      summary: pendingSummary(plan),
     } satisfies CeoActResult;
   });
 
@@ -1173,7 +1264,7 @@ const make = Effect.gen(function* () {
         yield* FiberMap.remove(commits, input.actionId);
         pending.delete(input.actionId);
         const nowMs = yield* Clock.currentTimeMillis;
-        note(nowMs, action.card, "undone", `Undone: ${action.plan.summary}`);
+        note(nowMs, action.card, "undone", `Undone: ${pendingSummary(action.plan)}`);
         yield* rebuildUnlocked();
         return { outcome: "undone" } satisfies CeoUndoResult;
       }),

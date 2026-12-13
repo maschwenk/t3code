@@ -436,6 +436,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
         stopWaiting();
         return;
       case "transcript": {
+        if (event.speaker === "assistant") stopWaiting();
         const turn = turnBase + event.turn;
         turnsSeen = Math.max(turnsSeen, turn + 1);
         setView({
@@ -460,6 +461,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
         });
         return;
       case "action": {
+        stopWaiting();
         actionCount += 1;
         const receivedAtMs = timers.now();
         const action: CeoVoiceAction = {
