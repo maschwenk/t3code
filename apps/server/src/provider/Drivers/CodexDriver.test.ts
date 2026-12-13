@@ -442,6 +442,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
         `marketplaces.openai-bundled.source=${JSON.stringify(bundledSource)}`,
         "-c",
         "model_auto_compact_token_limit=250000",
+        "-c",
+        "plugins.unified-computer-use@openai-bundled.enabled=false",
       ]);
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn), Effect.scoped),
   );
