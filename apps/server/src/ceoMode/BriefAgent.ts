@@ -270,6 +270,7 @@ export const layerAgent = Layer.effect(
           ? DateTime.toEpochMillis(request.thread.settledAt)
           : null;
       const prompt = buildBriefPrompt({
+        ...(request.recheck === undefined ? {} : { recheck: request.recheck }),
         threadId,
         title: request.thread.title,
         reason: request.reason,

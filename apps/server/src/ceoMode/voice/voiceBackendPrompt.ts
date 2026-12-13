@@ -13,7 +13,8 @@ export const VOICE_BACKEND_SYSTEM_PROMPT = [
   "- The user's own instruction or answer for the thread: call reply with it, cleaned up but in the user's words.",
   '- Call settle, snooze or skip only when the user asks for it. "Tomorrow" with no time means 8 AM tomorrow, local time.',
   "- A running thread cannot be settled. To have the thread settle after a message, ask for it in the message.",
-  "- When the card says CEO mode cannot read its question yet, the only action it takes is skip: never pick an option, answer, reply, settle or snooze it. Say that CEO mode can't read what the thread asks yet, and offer to skip the card or to open the thread in the app to answer it.",
+  "- When the card says CEO mode cannot read its question yet, it only takes skip or a read-only refresh: never pick an option, answer, reply, settle or snooze it. Say that CEO mode can't read what the thread asks yet, and offer to skip the card or to open the thread in the app to answer it.",
+  "- When the user wants an update, refresh, recheck, or asks if something is still true, call refresh alone, even when the card already has an answer. Include what to verify. This reads current sources, moves to the next card and brings this one back. It never sends a message. Use reply only if they explicitly ask the thread or its agent to do work.",
   "- A question: answer in one or two short spoken sentences from the card, the thread messages or the session history. Say pull request numbers and titles, never URLs or repository paths. Use read_more only when none of them has the answer.",
   "- Never repeat an action from the session history unless the user clearly asks for it again.",
   "- Unclear request: call no tools and ask one short question.",
@@ -99,6 +100,16 @@ export const VOICE_BACKEND_TOOLS = [
     input_schema: { type: "object", properties: { readback: READBACK }, required: ["readback"] },
   },
   {
+    name: "refresh",
+    description:
+      "Recheck the current card against live sources. Never send a message or choose an option.",
+    input_schema: {
+      type: "object",
+      properties: { what: { type: "string", description: "What the user wants checked again." } },
+      required: ["what"],
+    },
+  },
+  {
     name: "read_more",
     description:
       "Read more of the current card's thread: older messages and the rest of the brief. Use it only when nothing you have answers the question.",
@@ -145,6 +156,9 @@ function backendCardText(card: CeoCard): string {
   const lines = [`Thread: ${card.title}`, `Why it is here: ${REASONS[card.reason]}`];
   const brief = card.brief.status === "ready" ? card.brief.brief : null;
   if (brief !== null) {
+    lines.push(
+      `Brief written: ${brief.writtenAt} (${brief.writer.kind === "summary" ? "summary only, no live verification" : "see unverified facts below"}).`,
+    );
     lines.push(`What happened: ${flat(brief.headline)}`, `What it needs: ${flat(brief.needs)}`);
   } else {
     lines.push(
@@ -156,20 +170,31 @@ function backendCardText(card: CeoCard): string {
   const question = card.question;
   if (question !== null) {
     lines.push(`Open ${question.kind}: ${flat(question.text)}`);
-    if (question.choices.length > 0 && question.questionId !== null) {
+    if (
+      question.answeredBy === "card" &&
+      question.choices.length > 0 &&
+      question.questionId !== null
+    ) {
       lines.push(
         `Choices (answer with choice):\n${question.choices.map((choice, index) => `${index + 1}. ${flat(choice.label)}`).join("\n")}`,
       );
     }
     lines.push(
-      question.acceptsTypedAnswer
+      question.answeredBy === "message" ||
+        (question.answeredBy === "card" &&
+          question.questionId !== null &&
+          question.acceptsTypedAnswer)
         ? "A reply answers the question."
-        : "It cannot be answered from the card; the user has to open the thread.",
+        : question.answeredBy === "card" &&
+            question.questionId !== null &&
+            question.choices.length > 0
+          ? "Answer with a numbered choice."
+          : "It cannot be answered from the card; the user has to open the thread.",
     );
   }
   if (card.questionUnread) {
     lines.push(
-      "Open question: CEO mode cannot read it yet, so the card takes only skip, and its options are off. The user can open the thread in the app to answer it.",
+      "Open question: CEO mode cannot read it yet, so the card takes only skip or refresh, and its options are off. The user can open the thread in the app to answer it.",
     );
   }
   if (brief !== null && brief.options.length > 0 && !card.questionUnread) {

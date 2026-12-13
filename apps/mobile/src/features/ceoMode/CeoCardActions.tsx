@@ -1,5 +1,6 @@
 import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -114,6 +115,35 @@ function FixedAction(props: {
         {props.label}
       </AppText>
     </Pressable>
+  );
+}
+
+export function CeoAssistantComposer(props: { readonly onAsk: (question: string) => void }) {
+  const gt = useGT();
+  const [question, setQuestion] = useState("");
+  const ask = () => {
+    if (question.trim()) props.onAsk(question.trim());
+  };
+  return (
+    <View className="mx-3 mt-1 flex-row items-center rounded-full bg-grouped-card pl-4 pr-1">
+      <AppTextInput
+        className="min-w-0 flex-1 py-2"
+        value={question}
+        placeholder={gt`Ask your assistant…`}
+        accessibilityLabel={gt`Ask your assistant to check this card`}
+        onChangeText={setQuestion}
+        maxLength={2000}
+        returnKeyType="send"
+        onSubmitEditing={ask}
+      />
+      <IconButton
+        accessibilityLabel={gt`Check for updates`}
+        icon="arrow.up.circle"
+        variant="primary"
+        disabled={!question.trim()}
+        onPress={ask}
+      />
+    </View>
   );
 }
 

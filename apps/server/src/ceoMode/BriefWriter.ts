@@ -27,6 +27,7 @@ export class BriefWriteError extends Schema.TaggedError<BriefWriteError>()("Brie
 }
 
 export interface BriefRequest {
+  readonly recheck?: string;
   readonly thread: OrchestrationV2ThreadShell;
   readonly reason: CeoLineReason;
   readonly briefKey: string;

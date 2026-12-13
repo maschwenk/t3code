@@ -30,7 +30,7 @@ import { ENVIRONMENT_REQUEST_INTERRUPTED, useEnvironmentQuery } from "../../stat
 import { useAtomCommand } from "../../state/use-atom-command";
 import { setCeoModeEnvironmentOnScreen } from "../agent-awareness/notificationNavigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { CeoFixedActions, CeoReplyComposer } from "./CeoCardActions";
+import { CeoAssistantComposer, CeoFixedActions, CeoReplyComposer } from "./CeoCardActions";
 import { CeoCardContent } from "./CeoCardContent";
 import {
   ceoActionClaims,
@@ -319,7 +319,8 @@ function CeoModeScreen(props: {
   const switchedOff = isCeoModeOff(view.failure);
   const undoable = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
   // The voice panel shows the voice's latest action with its Undo; the strip keeps every other one.
-  const panelActionId = mode === "text" ? null : (voiceView?.actions.at(-1)?.actionId ?? null);
+  const panelActionId =
+    mode === "text" || keyboardVisible ? null : (voiceView?.actions.at(-1)?.actionId ?? null);
   const toasts = undoable.filter((action) => action.actionId !== panelActionId);
   const voiceCardTitle =
     voiceView?.card != null && current !== null && voiceView.card.threadId !== current.threadId
@@ -365,7 +366,11 @@ function CeoModeScreen(props: {
           ) : line === null ? (
             <CeoLineLoading error={view.error} />
           ) : current === null || currentKey === null || allows === null ? (
-            <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
+            line.checking?.length ? (
+              <AppText className="text-center text-foreground-muted">{gt`I’ll bring the card back when it’s ready.`}</AppText>
+            ) : (
+              <CeoEmptyLine working={line.working} summary={ceoSessionSummary(session)} />
+            )
           ) : (
             <CeoSwipeCard
               // Each action draws the top card afresh, so a card back on top after one starts centered.
@@ -378,13 +383,27 @@ function CeoModeScreen(props: {
             >
               <CeoCardContent
                 card={current}
+                onRefresh={() => void runAction(current, { kind: "refresh" }, "tap")}
+                onAskThread={
+                  allows.reply && (!current.question || current.question.answeredBy === "message")
+                    ? (text) => setReply({ cardKey: currentKey, text })
+                    : undefined
+                }
                 onChoice={(choice) => void runAction(current, choice.action, "tap")}
               />
             </CeoSwipeCard>
           )}
         </View>
       </View>
-      {mode === "text" || switchedOff ? null : (
+      {line?.checking?.length ? (
+        <AppText
+          className="px-4 py-1 text-foreground-muted"
+          textRole="footnote"
+          numberOfLines={1}
+          accessibilityLiveRegion="polite"
+        >{gt`Checking ${{ title: line.checking.join(", ") }}…`}</AppText>
+      ) : null}
+      {mode === "text" || switchedOff || keyboardVisible ? null : (
         <CeoVoicePanel
           view={voiceView}
           problem={voice.problem}
@@ -411,7 +430,9 @@ function CeoModeScreen(props: {
           {voiceStopped}
         </AppText>
       )}
-      {line === null || !stripShown ? null : (
+      {line === null ||
+      !stripShown ||
+      (!toasts.length && !session.flash && !line.notes.length) ? null : (
         <CeoStatusStrip
           environmentId={props.environmentId}
           lineAsOf={line.asOf}
@@ -432,7 +453,12 @@ function CeoModeScreen(props: {
               onSend={sendReply}
               onCancel={() => setReply(null)}
             />
-          ) : null}
+          ) : (
+            <CeoAssistantComposer
+              key={currentKey}
+              onAsk={(question) => void runAction(current, { kind: "refresh", question }, "typed")}
+            />
+          )}
           <CeoFixedActions
             settleLabel={settleLabel}
             replying={replying}

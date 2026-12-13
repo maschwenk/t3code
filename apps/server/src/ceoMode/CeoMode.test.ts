@@ -1391,6 +1391,46 @@ describe("CeoMode", () => {
   );
 
   it.effect(
+    "rechecks one card without sending, moves on and rejects picks from before it changed",
+    () =>
+      Effect.gen(function* () {
+        const gates = new Map<string, Deferred.Deferred<void>>();
+        const gate = yield* Deferred.make<void>();
+        yield* withCeoMode(
+          [finished("a", 1), finished("b", 2)],
+          Effect.gen(function* () {
+            const ceo = yield* CeoMode.CeoMode;
+            const world = yield* World;
+            yield* open(ceo);
+            const before = yield* lineWhere(ceo, briefsReady(2));
+            gates.set("a", gate);
+            const request = tap(
+              before,
+              0,
+              { kind: "refresh", question: "Did CI pass?" },
+              "refresh-a",
+            );
+            assert.deepStrictEqual(yield* ceo.act(request), { outcome: "done" });
+            const next = yield* lineWhere(ceo, (line) => line.cards.length === 1);
+            assert.strictEqual(next.cards[0]?.threadId, "b");
+            assert.strictEqual(next.checking?.length, 1);
+            yield* ceo.act(request);
+            yield* Deferred.succeed(gate, undefined);
+            const after = yield* lineWhere(ceo, briefsReady(2));
+            assert.strictEqual(after.cards[0]?.threadId, "a");
+            assert.strictEqual(world.briefRequests.length, 3);
+            assert.strictEqual(world.briefRequests[2]?.recheck, "Did CI pass?");
+            assert.strictEqual(
+              (yield* ceo.act(tap(before, 0, { kind: "option", index: 0 }, "old"))).outcome,
+              "stale",
+            );
+            assert.deepStrictEqual(after.pending, []);
+          }),
+          { gates, readAheadDepth: 2 },
+        );
+      }),
+  );
+  it.effect(
     "gives the next free writer to the front of the line, ahead of cards that were already waiting",
     () =>
       Effect.gen(function* () {

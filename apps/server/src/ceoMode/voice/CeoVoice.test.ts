@@ -107,7 +107,7 @@ const layerVoice = (
         const known = world.results.get(input.clientActionId);
         if (known !== undefined) return known;
         const result: CeoActResult =
-          input.action.kind === "skip"
+          input.action.kind === "skip" || input.action.kind === "refresh"
             ? { outcome: "done" }
             : {
                 outcome: "pending",
@@ -610,6 +610,47 @@ describe("CEO mode voice while Claude's result is read", () => {
       yield* speak(live, 10_000, script, options);
       return heard(user.events());
     });
+
+  it.effect(
+    "acknowledges a spoken recheck in the transcript without claiming a thread message",
+    () => {
+      const world = makeWorld();
+      const what = "Are the checks still passing?";
+      world.replies.push({ calls: [toolCall("refresh", { what })] });
+      return Effect.gen(function* () {
+        const user = yield* client("voice-check");
+        const live = yield* linkAt(world, 0);
+        yield* until("the card", () => cardRead(live));
+        yield* live.push({ type: "session.input_transcript.delta", delta: what });
+        yield* live.push({ type: "session.delegation.created", delegation: { id: "del_check" } });
+        yield* until("the recheck acknowledgement", () =>
+          heard(user.events()).text.includes("Checking now"),
+        );
+        assert.deepStrictEqual(
+          world.acts.map((act) => act.action),
+          [{ kind: "refresh", question: what }],
+        );
+        assert.isFalse(user.events().some((event) => event.type === "action"));
+      }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect("shows an answer once even if the voice never plays its words", () => {
+    const world = makeWorld();
+    const text = "Both checks passed.";
+    world.replies.push({ calls: [], text });
+    return Effect.gen(function* () {
+      const user = yield* client("voice-text-result");
+      const live = yield* linkAt(world, 0);
+      yield* until("the first card", () => cardRead(live));
+      yield* user.send({ type: "typed", text: "What did the checks say?" });
+      yield* until("the assistant's answer", () => heard(user.events()).text === text);
+      assert.strictEqual(heard(user.events()).words, "");
+      yield* speak(live, 10000, [text, 1000]);
+      assert.strictEqual(heard(user.events()).text, text);
+      assert.deepStrictEqual(world.acts, []);
+    }).pipe(Effect.provide(layerVoice(world)));
+  });
 
   it.effect("asks the voice to read Claude's result word for word as soon as it is in", () => {
     const world = makeWorld();

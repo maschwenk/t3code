@@ -172,7 +172,7 @@ const summaryOf = (action: CeoCardAction) =>
  * the next message answers it, and text reaches a question only where it takes typed answers.
  */
 function refusalOf(target: CeoCard, action: CeoCardAction): string | null {
-  if (action.kind === "skip" || action.kind === "open") return null;
+  if (action.kind === "skip" || action.kind === "open" || action.kind === "refresh") return null;
   if (target.questionUnread) return CEO_QUESTION_UNREAD_REASON;
   const question = target.question;
   if (question?.kind === "approval") return "Approvals are answered in the thread.";
@@ -263,6 +263,13 @@ class FakeCeoServer {
       return { kind: "answered", result: { outcome: "stale", reason: refusal } };
     }
     if (action.kind === "open") return { kind: "answered", result: { outcome: "done" } };
+    if (action.kind === "refresh") {
+      this.change((now) => ({
+        cards: now.cards.filter((entry) => entry.threadId !== target.threadId),
+        checking: [target.title],
+      }));
+      return { kind: "answered", result: { outcome: "done" } };
+    }
     if (action.kind === "skip") {
       this.change((now) => ({
         cards: [
@@ -734,6 +741,27 @@ describe("CeoCardView", () => {
     expect(server.refusals).toEqual([]);
   });
 
+  it("asks the assistant without replying and moves on during the check", async () => {
+    const a = card("thread-a", "Checkout");
+    const b = card("thread-b", "Search");
+    const server = new FakeCeoServer(line([a, b]));
+    await using screen = await render(<Harness server={server} />);
+    const field = screen.getByRole("textbox", { name: /Ask your assistant/ });
+    await field.fill("Did CI pass?");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(shownCardTitle()).toHaveTextContent("Search");
+    await expect.element(screen.getByText("Checking Checkout…")).toBeVisible();
+    expect(server.acts).toEqual([
+      { threadId: "thread-a", via: "typed", action: { kind: "refresh", question: "Did CI pass?" } },
+    ]);
+    await screen.getByRole("button", { name: "Refresh", exact: true }).click();
+    expect(server.acts[1]).toEqual({
+      threadId: "thread-b",
+      via: "tap",
+      action: { kind: "refresh" },
+    });
+  });
+
   it("takes only skip and open while its question is unread, and the rest once a later line has read it", async () => {
     const unread = card("thread-r1", "Rename the billing table", {
       reason: "waiting",
@@ -754,7 +782,8 @@ describe("CeoCardView", () => {
     }
     await expect.element(screen.getByRole("list", { name: "Answers" })).not.toBeInTheDocument();
     await userEvent.keyboard("sz1r");
-    await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("textbox", { name: /Ask your assistant/ })).toBeEnabled();
+    await expect.element(screen.getByRole("textbox", { name: /Reply to/ })).not.toBeInTheDocument();
     expect(server.acts).toEqual([]);
 
     // CEO mode reads the question, one the next message answers, and sends the line again.
@@ -988,7 +1017,8 @@ describe("CeoCardView", () => {
       .toBeDisabled();
     await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toBeDisabled();
     await userEvent.keyboard("sr");
-    await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("textbox", { name: /Ask your assistant/ })).toBeEnabled();
+    await expect.element(screen.getByRole("textbox", { name: /Reply to/ })).not.toBeInTheDocument();
     await userEvent.keyboard("z");
     await expect.element(shownCardTitle()).toHaveTextContent("Clean the build folder");
     expect(server.acts).toEqual([
@@ -1142,13 +1172,14 @@ describe("CeoCardView", () => {
     await expect.element(more).toHaveAttribute("aria-expanded", "true");
     expect(lines()).toBeGreaterThan(1);
 
+    await screen.getByText("More context").click();
     const looseEnds = screen.getByRole("region", { name: "Loose ends" }).getByRole("listitem");
     await expect
       .element(looseEnds.nth(0))
       .toMatchTextContent(/A preview database is still running/);
-    await expect.element(looseEnds.nth(0)).toMatchTextContent(/No owner.*Costs money/);
+    await expect.element(looseEnds.nth(0)).toMatchTextContent(/Costs money/);
     await expect.element(looseEnds.nth(1)).toMatchTextContent(/The spike branch was never deleted/);
-    await expect.element(looseEnds.nth(1)).toMatchTextContent(/No owner/);
+    await expect.element(looseEnds.nth(1)).not.toMatchTextContent(/No owner/);
     await expect
       .element(looseEnds.nth(2))
       .toMatchTextContent(/The docs pull request waits on review/);
@@ -1157,12 +1188,12 @@ describe("CeoCardView", () => {
     // What a pick does beyond the thread shows on it, unasked, and only on the pick that does it.
     const tellsTeam = screen.getByRole("button", { name: /^Ship it and tell the team/ });
     await expect
-      .element(screen.getByText(/Outside this thread: Merges the pull request and posts in #web/))
+      .element(screen.getByText(/Merges the pull request and posts in #web/))
       .toBeVisible();
     await expect
       .element(tellsTeam)
       .toHaveAccessibleDescription(
-        /^Outside this thread: Merges the pull request and posts in #web as you: "Search is live\."$/,
+        /^Merges the pull request and posts in #web as you: "Search is live\."$/,
       );
     await expect
       .element(screen.getByRole("button", { name: /^Ship it ?Ship the search/ }))
@@ -1197,7 +1228,7 @@ describe("CeoCardView", () => {
     );
     await using screen = await render(<Harness server={server} />);
 
-    const said = `Every answer, outside this thread: ${unchecked}`;
+    const said = unchecked;
     await expect.element(screen.getByText(said)).toBeVisible();
     expect(document.querySelectorAll("[data-ceo-outside-effect]")).toHaveLength(1);
     // Each answer is still described by it, for a screen reader.

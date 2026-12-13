@@ -18,6 +18,13 @@ const plan = (...calls: ReadonlyArray<VoiceToolCall>) =>
   planVoiceAction(calls, voiceCard(), NOW_MS);
 
 describe("planVoiceAction", () => {
+  it("only rechecks when the assistant also proposes sending a message", () => {
+    const result = plan(
+      call("reply", { message: "Check CI" }),
+      call("refresh", { what: "Did CI pass?" }),
+    );
+    assert.deepStrictEqual(result.act?.action, { kind: "refresh", question: "Did CI pass?" });
+  });
   it("turns a spoken pick into that option, counted from one as the card reads it", () => {
     const result = plan(call("option", { number: 2, readback: "Merging, and checking tomorrow." }));
     assert.deepStrictEqual(result.act, {

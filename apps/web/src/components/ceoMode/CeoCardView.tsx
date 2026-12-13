@@ -432,12 +432,24 @@ export function CeoCardView(props: CeoCardViewProps) {
         tabIndex={-1}
         data-workspace-focus-default
       >
+        {line?.checking?.length ? (
+          <p
+            role="status"
+            className="px-4 pt-3 text-sm text-muted-foreground"
+          >{gt`Checking ${{ title: line.checking.join(", ") }}…`}</p>
+        ) : null}
         {line === null ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">
             <T>Loading the line…</T>
           </p>
         ) : card === null ? (
-          <CeoEmptyLine working={line.working} tally={tally} />
+          line.checking?.length ? (
+            <p className="p-4">
+              <T>I’ll bring the card back when it’s ready.</T>
+            </p>
+          ) : (
+            <CeoEmptyLine working={line.working} tally={tally} />
+          )
         ) : (
           <CeoCardPanel
             // A new card gets new buttons, so focus left on the last card's never acts on this one.
@@ -455,6 +467,13 @@ export function CeoCardView(props: CeoCardViewProps) {
             onReplyTextChange={(text) => {
               if (currentKey !== null) setReply({ key: currentKey, text, open: true });
             }}
+            onRefresh={(question) =>
+              void run(
+                card,
+                { kind: "refresh", ...(question ? { question } : {}) },
+                question ? "typed" : "tap",
+              )
+            }
             onPick={(pick) => void run(card, pick.action, "tap")}
             onSettle={() => void run(card, { kind: "settle" }, "tap")}
             onSnooze={() => void run(card, { kind: "snooze" }, "tap")}
@@ -511,6 +530,7 @@ function CeoCardPanel({
   readonly replyOpen: boolean;
   readonly replyText: string;
   readonly onReplyTextChange: (text: string) => void;
+  readonly onRefresh: (question?: string) => void;
   readonly onPick: (pick: CeoPick) => void;
   readonly onSettle: () => void;
   readonly onSnooze: () => void;
@@ -523,6 +543,7 @@ function CeoCardPanel({
   const { card, keybindings, disabled, allows } = props;
   const gt = useGT();
   const pickIds = useId();
+  const [ask, setAsk] = useState("");
   const sharedEffect = ceoSharedOutsideEffect(props.picks);
   const sharedEffectId = `${pickIds}-shared-effect`;
   // Keyed by card too, so the next card's messages start on one line.
@@ -584,25 +605,55 @@ function CeoCardPanel({
       data-ceo-card={card.threadId}
     >
       <div className="flex min-w-0 flex-col gap-1.5">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">
-          <CeoReasonLabel card={card} /> <span aria-hidden>·</span>{" "}
-          <RelativeTime timestamp={card.since} />
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <CeoReasonLabel card={card} />
+          <span aria-hidden>·</span>
+          {brief ? (
+            <span>
+              <T>Brief</T> · <RelativeTime timestamp={brief.writtenAt} />
+            </span>
+          ) : (
+            <RelativeTime timestamp={card.since} />
+          )}
           {card.skipped ? (
-            <>
-              {" "}
-              <span aria-hidden>·</span>{" "}
-              <span>
-                <T context="a card the user skipped earlier">skipped once</T>
-              </span>
-            </>
+            <span>
+              <T context="a card the user skipped earlier">skipped once</T>
+            </span>
           ) : null}
-        </p>
-        <h2 className="line-clamp-2 text-sm font-medium text-foreground">{card.title}</h2>
+          <Button
+            className="ms-auto"
+            size="xs"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => props.onRefresh()}
+          >
+            <T>Refresh</T>
+          </Button>
+        </div>
+        <h2 className="line-clamp-2 text-sm font-medium text-muted-foreground">{card.title}</h2>
       </div>
-
       <CeoBriefBody card={card} />
+      {brief?.refreshId && brief.unverified.length ? (
+        <div className="text-sm">
+          {gt`Still unverified · ${{ facts: brief.unverified.join(" ") }}`}
+          {allows.reply && (!question || question.answeredBy === "message") ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={disabled}
+              onClick={() =>
+                props.onReplyTextChange(
+                  gt`Please check and report back on the following. ${{ facts: brief.unverified.join(" ") }}`,
+                )
+              }
+            >
+              <T>Ask the thread to check</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
-      {question !== null && (brief === null || brief.pendingQuestion === null) ? (
+      {question !== null && brief === null ? (
         <blockquote className="border-l-2 border-border ps-3 text-sm text-foreground/80 whitespace-pre-wrap">
           {question.text}
         </blockquote>
@@ -625,11 +676,7 @@ function CeoCardPanel({
       ) : null}
 
       {sharedEffect === null ? null : (
-        <OutsideEffect id={sharedEffectId}>
-          {gt({
-            context: "what every answer on the card does beyond the thread, in the user's name",
-          })`Every answer, outside this thread: ${{ effect: sharedEffect }}`}
-        </OutsideEffect>
+        <OutsideEffect id={sharedEffectId}>{sharedEffect}</OutsideEffect>
       )}
       {props.picks.length > 0 ? (
         <ol aria-label={gt`Answers`} className="m-0 flex list-none flex-col gap-1.5 p-0">
@@ -638,6 +685,11 @@ function CeoCardPanel({
             const hint = index < 4 ? keyHint(keybindings, command) : null;
             const expandKey = `${ceoCardKey(card)}:${pick.action.kind}:${pick.action.index}`;
             const expanded = expandedMessages.has(expandKey);
+            const explanation =
+              pick.action.kind === "option"
+                ? brief?.options[pick.action.index]?.explanation?.trim()
+                : null;
+            const detail = expanded ? pick.message : explanation || pick.message;
             // Said once above the answers when every one of them does the same.
             const effect = sharedEffect === null ? pick.outsideEffect : null;
             const effectId =
@@ -666,15 +718,15 @@ function CeoCardPanel({
                     )}
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
                       <span>{pick.label}</span>
-                      {pick.message === null ? null : (
+                      {!detail || detail === pick.label || detail === pick.outsideEffect ? null : (
                         <span
                           className={cn(
                             "text-xs font-normal opacity-80",
-                            expanded ? "whitespace-pre-wrap" : "truncate",
+                            expanded || explanation ? "whitespace-pre-wrap" : "truncate",
                           )}
                           data-ceo-option-message
                         >
-                          {pick.message}
+                          {detail}
                         </span>
                       )}
                     </span>
@@ -694,19 +746,35 @@ function CeoCardPanel({
                   )}
                 </div>
                 {/* Always in view: what the pick does in the user's name beyond the thread. */}
-                {effect === null ? null : (
-                  <OutsideEffect id={effectId}>
-                    <T>
-                      Outside this thread: <Var>{effect}</Var>
-                    </T>
-                  </OutsideEffect>
-                )}
+                {effect === null ? null : <OutsideEffect id={effectId}>{effect}</OutsideEffect>}
               </li>
             );
           })}
         </ol>
       ) : null}
 
+      {!props.replyOpen ? (
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (ask.trim() && !disabled) props.onRefresh(ask.trim());
+          }}
+        >
+          <input
+            className="min-w-0 flex-1 rounded-lg border border-border px-3 py-2 text-sm"
+            placeholder={gt`Ask your assistant…`}
+            aria-label={gt`Ask your assistant to check this card`}
+            maxLength={2000}
+            value={ask}
+            onChange={(event) => setAsk(event.target.value)}
+            disabled={disabled}
+          />
+          <Button type="submit" size="sm" disabled={disabled || !ask.trim()}>
+            <T>Check</T>
+          </Button>
+        </form>
+      ) : null}
       <div
         className="flex flex-wrap gap-1.5"
         role="group"
@@ -847,28 +915,27 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
       );
     case "ready": {
       const { brief } = state;
-      const needsNothing = brief.needs.trim().toLowerCase() === "nothing";
+      const needs = brief.needs.trim().toLowerCase() === "nothing" ? null : brief.needs.trim();
+      const question = brief.pendingQuestion?.trim() || card.question?.text.trim() || needs;
+      const heading = question || brief.headline;
+      const context = needs && needs !== heading && needs !== brief.headline ? needs : null;
       return (
         <div className="flex min-w-0 flex-col gap-2">
-          <p className="text-base leading-snug text-foreground text-pretty">{brief.headline}</p>
-          {needsNothing ? (
-            <p className="text-sm text-muted-foreground">
-              <T>Needs nothing from you.</T>
-            </p>
-          ) : (
-            <p className="text-sm text-foreground/80 text-pretty">
-              <T>
-                Needs: <Var>{brief.needs}</Var>
-              </T>
-            </p>
+          <p className="text-lg font-semibold leading-snug text-foreground text-pretty">
+            {heading}
+          </p>
+          {heading !== brief.headline.trim() ? (
+            <p className="text-sm text-foreground/80 text-pretty">{brief.headline}</p>
+          ) : null}
+          {!context && brief.looseEnds.length === 0 ? null : (
+            <details>
+              <summary className="cursor-pointer text-sm">
+                <T>More context</T>
+              </summary>
+              {context ? <p className="text-sm text-muted-foreground">{context}</p> : null}
+              {brief.looseEnds.length ? <CeoLooseEnds looseEnds={brief.looseEnds} /> : null}
+            </details>
           )}
-          {brief.pendingQuestion === null ||
-          brief.pendingQuestion.trim() === brief.headline.trim() ? null : (
-            <blockquote className="border-l-2 border-border ps-3 text-sm text-foreground/80 whitespace-pre-wrap">
-              {brief.pendingQuestion}
-            </blockquote>
-          )}
-          {brief.looseEnds.length === 0 ? null : <CeoLooseEnds looseEnds={brief.looseEnds} />}
           {brief.writer.kind === "summary" ? (
             <p className="text-xs text-muted-foreground">
               <T>A quick card from the run's summary; nothing was checked.</T>
@@ -911,11 +978,7 @@ function CeoLooseEnds(props: { readonly looseEnds: ReadonlyArray<CeoLooseEnd> })
           >
             <p className="text-sm text-foreground text-pretty">{end.what}</p>
             <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              {end.coveredBy === null ? (
-                <Badge variant="warning" size="sm">
-                  <T context="a loose end nobody is taking care of">No owner</T>
-                </Badge>
-              ) : (
+              {end.coveredBy === null ? null : (
                 <span className="min-w-0">
                   <T>
                     Covered by <Var>{end.coveredBy}</Var>

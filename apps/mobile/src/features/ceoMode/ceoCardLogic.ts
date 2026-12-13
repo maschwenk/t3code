@@ -312,6 +312,7 @@ export function ceoTallyKind(action: CeoCardAction, card: CeoCard): CeoTallyKind
       return "snoozed";
     case "skip":
       return "skipped";
+    case "refresh":
     case "open":
       return null;
     case "choice":

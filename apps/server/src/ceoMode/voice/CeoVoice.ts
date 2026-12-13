@@ -271,6 +271,7 @@ function countAction(tally: VoiceActionTally, kind: CeoCardAction["kind"]): Voic
       return { ...tally, snoozed: tally.snoozed + 1 };
     case "skip":
       return { ...tally, skipped: tally.skipped + 1 };
+    case "refresh":
     case "open":
       return tally;
     default:
@@ -453,6 +454,7 @@ const make = Effect.gen(function* () {
     /** Claude's latest result, until the voice is heard saying it and pauses. */
     let answer: {
       readonly text: string;
+      readonly shown: boolean;
       readonly since: number;
       heard: string;
       said: boolean;
@@ -582,7 +584,9 @@ const make = Effect.gen(function* () {
       content: string,
       delegationId: string | null,
       nowMs: number,
+      showText = false,
     ) {
+      if (showText) yield* addTranscript("assistant", "voice", content);
       if (link === null) {
         waitingResults.push(content);
         return;
@@ -591,6 +595,7 @@ const make = Effect.gen(function* () {
       if (HOLD_VOICE_UNTIL_RESULT) {
         answer = {
           text: content,
+          shown: showText,
           since: nowMs,
           heard: "",
           said: false,
@@ -624,7 +629,7 @@ const make = Effect.gen(function* () {
       }
       if (step.shown === "") return;
       if (answer !== null) answer.said = true;
-      yield* addTranscript("assistant", "voice", step.shown);
+      if (!answer?.shown) yield* addTranscript("assistant", "voice", step.shown);
     });
 
     /** What the voice said while a result was matched, and whether the result was in it word for word. */
@@ -1037,7 +1042,9 @@ const make = Effect.gen(function* () {
       }
       if (lineEmptyPending) {
         lineEmptyPending = false;
-        const empty = lineEmptyText(tally, line?.working ?? 0);
+        const empty = line?.checking?.length
+          ? "I’m checking for updates."
+          : lineEmptyText(tally, line?.working ?? 0);
         answer = null;
         yield* say(unsaid === null ? empty : `${unsaid} ${empty}`, null, nowMs);
       }
@@ -1213,7 +1220,7 @@ const make = Effect.gen(function* () {
             answer.heard += event.delta;
             answer.said = startedSaying(answer.text, answer.heard);
           }
-          yield* addTranscript("assistant", "voice", event.delta);
+          if (!answer?.shown) yield* addTranscript("assistant", "voice", event.delta);
           return;
         }
         case "session.delegation.created": {
@@ -1458,8 +1465,10 @@ const make = Effect.gen(function* () {
             // Replaced or decided again: the newer request speaks for it.
             if (turn.cancelled || result === "cancelled") return;
             if (result === "failed")
-              return yield* say(SOMETHING_WENT_WRONG, turn.delegationId, nowMs);
+              return yield* say(SOMETHING_WENT_WRONG, turn.delegationId, nowMs, true);
             const acted = result.acted;
+            if (acted?.act.action.kind === "refresh")
+              return yield* say(result.say, turn.delegationId, nowMs, true);
             if (acted !== null) {
               const outcome = acted.result;
               yield* emit({
@@ -1477,7 +1486,7 @@ const make = Effect.gen(function* () {
                 commitsAt: outcome.outcome === "pending" ? outcome.commitsAt : null,
               });
             }
-            return yield* say(result.say, turn.delegationId, nowMs);
+            return yield* say(result.say, turn.delegationId, nowMs, acted === null);
           }
           case "tick":
             return yield* onTick(nowMs);
