@@ -224,6 +224,21 @@ export function planVoiceAction(
   card: CeoCard,
   nowMs: number,
 ): VoicePlan {
+  // A recheck always stands alone, even if the model also proposed sending a reply.
+  const refresh = calls.find((call) => call.name === "refresh");
+  if (refresh) {
+    const question = Option.getOrNull(decodeReadMoreInput(refresh.input))
+      ?.what.trim()
+      .slice(0, 2000);
+    return {
+      act: {
+        action: { kind: "refresh", ...(question ? { question } : {}) },
+        readback: "Checking now. I’ll bring this back when it’s ready.",
+      },
+      readMore: null,
+      problems: [],
+    };
+  }
   const readMore = calls.find((call) => call.name === "read_more");
   if (readMore !== undefined) {
     const what = Option.getOrNull(decodeReadMoreInput(readMore.input))?.what ?? "the thread";

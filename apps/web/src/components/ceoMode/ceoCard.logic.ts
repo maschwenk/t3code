@@ -279,6 +279,7 @@ export function ceoTallyKey(card: CeoCard, action: CeoCardAction): keyof CeoSess
     case "snooze":
       return "snoozed";
     case "skip":
+    case "refresh":
     case "open":
       return null;
   }

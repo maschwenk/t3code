@@ -1,5 +1,6 @@
 import type { CeoFleetStats, CeoLine } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -34,9 +35,10 @@ export function CeoModeHeader(props: {
   readonly onLeave: () => void;
 }) {
   const gt = useGT();
+  const [stats, setStats] = useState(false);
   return (
     // Above the card, so the fleet strip's flying card and record pill can draw over its top edge.
-    <View className="z-10 gap-3 px-3 pb-2">
+    <View className="z-10 gap-1 px-3 pb-1">
       <View className="flex-row items-center gap-2">
         <IconButton
           accessibilityLabel={gt`Leave CEO mode`}
@@ -53,6 +55,11 @@ export function CeoModeHeader(props: {
             ? gt`CEO mode`
             : gt`${{ toGo: props.counts.toGo }} to go · ${{ working: props.counts.working }} working`}
         </AppText>
+        <IconButton
+          icon="chart.bar.xaxis"
+          accessibilityLabel={stats ? gt`Hide activity` : gt`Show activity`}
+          onPress={() => setStats(!stats)}
+        />
         {props.environment === null ? null : (
           <Pressable
             accessibilityRole="button"
@@ -85,7 +92,7 @@ export function CeoModeHeader(props: {
         unavailableHint={props.unavailableHint}
         onModeChange={props.onModeChange}
       />
-      <CeoMotivators fleet={props.fleet} line={props.line} />
+      {stats ? <CeoMotivators fleet={props.fleet} line={props.line} /> : null}
     </View>
   );
 }

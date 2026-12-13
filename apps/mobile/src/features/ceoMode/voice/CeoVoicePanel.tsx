@@ -4,7 +4,8 @@ import type {
   CeoVoiceView,
 } from "@t3tools/client-runtime/ceo-voice";
 import { useGT } from "gt-react-native";
-import { Linking, View } from "react-native";
+import { useRef } from "react";
+import { Linking, ScrollView, type ScrollViewInstance, View } from "react-native";
 
 import { type AppSymbolName, SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText } from "../../../components/ui/AppText";
@@ -13,8 +14,6 @@ import { cn } from "../../../lib/cn";
 import { useDeadlinePassed } from "../../../lib/clock";
 import type { CeoVoiceRoute } from "../../../native/ceoVoiceAudio";
 import type { CeoVoiceProblem } from "./useCeoVoice";
-
-const BUBBLES_SHOWN = 3;
 
 /**
  * Voice and read-aloud on the card view: what the voice is doing, the last thing Claude did (the
@@ -42,6 +41,8 @@ export function CeoVoicePanel(props: {
 }) {
   const gt = useGT();
   const view = props.view;
+  const scroll = useRef<ScrollViewInstance>(null);
+  const follow = useRef(true);
   const action = view?.actions.at(-1) ?? null;
   const usage = view?.usage ?? null;
   const paused = props.paused && props.problem === null;
@@ -89,7 +90,8 @@ export function CeoVoicePanel(props: {
           {gt`The voice is still on: ${{ title: props.voiceCardTitle }}`}
         </AppText>
       )}
-      {action === null ? null : (
+      {action === null ||
+      (action.actionId !== null && !props.undoableIds.has(action.actionId)) ? null : (
         <CeoVoiceActionRow
           key={action.key}
           action={action}
@@ -99,11 +101,29 @@ export function CeoVoicePanel(props: {
         />
       )}
       {view === null || view.bubbles.length === 0 ? null : (
-        <View className="gap-1">
-          {view.bubbles.slice(-BUBBLES_SHOWN).map((bubble) => (
+        <ScrollView
+          ref={scroll}
+          style={{ maxHeight: 100 }}
+          contentContainerClassName="gap-1"
+          onScrollBeginDrag={() => {
+            follow.current = false;
+          }}
+          onScrollEndDrag={({ nativeEvent: e }) => {
+            follow.current =
+              e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 16;
+          }}
+          onMomentumScrollEnd={({ nativeEvent: e }) => {
+            follow.current =
+              e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 16;
+          }}
+          onContentSizeChange={() => {
+            if (follow.current) scroll.current?.scrollToEnd({ animated: false });
+          }}
+        >
+          {view.bubbles.map((bubble) => (
             <CeoVoiceBubbleRow key={bubble.turn} bubble={bubble} />
           ))}
-        </View>
+        </ScrollView>
       )}
       <View className="flex-row gap-2">
         {props.problem?.kind === "permission" ? (
@@ -226,7 +246,9 @@ function CeoVoiceActionRow(props: {
       ? gt`Nothing changed`
       : canUndo
         ? gt`Sending in a moment`
-        : gt`Done`;
+        : action.outcome === "pending"
+          ? gt`Check thread for delivery`
+          : gt`Done`;
   return (
     <View
       className={cn(
@@ -275,7 +297,7 @@ function CeoVoiceBubbleRow(props: { readonly bubble: CeoVoiceBubble }) {
         user ? "self-end bg-primary/15" : "self-start bg-grouped-card",
       )}
     >
-      <AppText textRole="caption" className="text-foreground" numberOfLines={3}>
+      <AppText textRole="caption" className="text-foreground">
         {user && bubble.via === "typed" ? gt`Typed: ${{ text: bubble.text }}` : bubble.text}
       </AppText>
     </View>
