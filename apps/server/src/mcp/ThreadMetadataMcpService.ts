@@ -1,4 +1,5 @@
 import {
+  canSetThreadIcon,
   CommandId,
   OrchestratorMcpFailure,
   type OrchestrationV2AppThread,
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { checkThreadIcon } from "../threadIcons/threadIconPick.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { threadNotFound } from "./threadAccess.ts";
@@ -64,7 +66,10 @@ function metadataCommand(input: {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly update: ThreadMetadataMcpUpdateInput;
-}): Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }> {
+}): Extract<
+  OrchestrationV2Command,
+  { readonly type: "thread.metadata.update" | "thread.icon.set" }
+> {
   switch (input.update.action) {
     case "rename":
       return {
@@ -80,6 +85,15 @@ function metadataCommand(input: {
         threadId: input.threadId,
         regenerateTitle: true,
       };
+    case "set_icon":
+      return {
+        type: "thread.icon.set",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        icon: input.update.icon ?? null,
+        setBy: "agent",
+        ...(input.update.force === true ? { force: true } : {}),
+      };
   }
 }
 
@@ -89,7 +103,7 @@ function resultFromThread(input: {
   readonly sequence: number;
   readonly thread: Pick<
     OrchestrationV2AppThread,
-    "id" | "title" | "titleRegeneration" | "linkedPullRequest" | "updatedAt"
+    "id" | "title" | "icon" | "titleRegeneration" | "linkedPullRequest" | "updatedAt"
   >;
 }): ThreadMetadataMcpUpdateResult {
   return {
@@ -98,6 +112,7 @@ function resultFromThread(input: {
     commandId: input.commandId,
     sequence: input.sequence,
     title: input.thread.title,
+    icon: input.thread.icon ?? null,
     titleRegeneration:
       input.thread.titleRegeneration === undefined || input.thread.titleRegeneration === null
         ? null
@@ -150,6 +165,20 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} was not found.`,
       );
     }
+    let update = input;
+    if (input.action === "set_icon") {
+      if (input.icon != null) {
+        const checked = checkThreadIcon(input.icon);
+        if ("problem" in checked) return yield* failure("invalid_request", checked.problem);
+        update = { ...input, icon: checked.icon };
+      }
+      if (!canSetThreadIcon(shell.iconSetBy, "agent", input.force === true)) {
+        return yield* failure(
+          "invalid_request",
+          "The user chose this thread's icon. Change it only if they asked, with force: true.",
+        );
+      }
+    }
     const requestKey =
       input.clientRequestId === undefined ? yield* random.uuidV4() : input.clientRequestId;
     const updateCommandId = commandId({
@@ -163,7 +192,7 @@ const make = Effect.gen(function* () {
         metadataCommand({
           commandId: updateCommandId,
           threadId,
-          update: input,
+          update,
         }),
       )
       .pipe(

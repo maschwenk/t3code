@@ -1252,6 +1252,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "thread-icons",
+    title: msg("Thread icons"),
+    fork: true,
+    to: "/settings/threads",
+    searchTerms: [msg("emoji symbol picture before title automatically pick")],
+  },
+  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",

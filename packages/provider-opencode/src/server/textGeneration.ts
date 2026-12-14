@@ -27,6 +27,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateReviewGuide",
   "triageCompletion",
   "summarizeCompletion",
+  "pickThreadIcon",
   "reviewWatch",
   "checkSettlementReply",
   "suggestNextPrompt",

@@ -23,6 +23,7 @@ import {
   buildNextStepsPrompt,
   buildReviewGuidePrompt,
   buildSettlementReplyPrompt,
+  buildThreadIconPrompt,
   buildThreadTitlePrompt,
   buildWatchReviewPrompt,
 } from "./textGenerationPrompts.ts";
@@ -302,6 +303,17 @@ export function fromRunner(
     });
   });
 
+  const pickThreadIcon: ProviderTextGeneration["pickThreadIcon"] = Effect.fn(
+    `${name}.pickThreadIcon`,
+  )(function* (input) {
+    return yield* run({
+      operation: "pickThreadIcon",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildThreadIconPrompt(input),
+    });
+  });
+
   const reviewWatch: ProviderTextGeneration["reviewWatch"] = Effect.fn(`${name}.reviewWatch`)(
     function* (input) {
       return yield* run({
@@ -378,6 +390,7 @@ export function fromRunner(
     generateReviewGuide,
     triageCompletion,
     summarizeCompletion,
+    pickThreadIcon,
     reviewWatch,
     checkSettlementReply,
     suggestNextPrompt,

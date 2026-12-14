@@ -20,4 +20,13 @@ it("refuses a t3_thread_update whose fields do not fit its action", () => {
   expect(Exit.isSuccess(decode({ action: "rename", title: "New", environmentId: undefined }))).toBe(
     true,
   );
+  // Strict-schema clients send null for fields an action leaves unused.
+  expect(Exit.isSuccess(decode({ action: "rename", title: "New", icon: null }))).toBe(true);
+  expect(Exit.isSuccess(decode({ action: "set_icon", icon: null }))).toBe(true);
+  expect(Exit.isFailure(decode({ action: "set_icon" }))).toBe(true);
+  expect(
+    Exit.isFailure(
+      decode({ action: "rename", title: "New", icon: { kind: "emoji", value: "🚀" } }),
+    ),
+  ).toBe(true);
 });

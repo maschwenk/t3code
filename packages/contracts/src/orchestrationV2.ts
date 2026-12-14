@@ -51,6 +51,12 @@ import {
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
+import {
+  StoredThreadIcon,
+  StoredThreadIconSetBy,
+  ThreadIcon,
+  ThreadIconSetBy,
+} from "./threadIcon.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
@@ -725,6 +731,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoRenameDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** Shown before the title; absent on threads from before icons. */
+  icon: Schema.optional(StoredThreadIcon),
+  /** Who set `icon` last; auto-pick never replaces an agent's or person's choice. */
+  iconSetBy: Schema.optional(StoredThreadIconSetBy),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2808,6 +2818,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoRenameDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** Shown before the title; absent on threads from before icons. */
+  icon: Schema.optional(StoredThreadIcon),
+  /** Who set `icon` last; auto-pick never replaces an agent's or person's choice. */
+  iconSetBy: Schema.optional(StoredThreadIconSetBy),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2901,6 +2915,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   autoRenameDisabledAt: OrchestrationV2ThreadShell.fields.autoRenameDisabledAt,
+  icon: OrchestrationV2ThreadShell.fields.icon,
+  iconSetBy: OrchestrationV2ThreadShell.fields.iconSetBy,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
@@ -3132,6 +3148,10 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoRenameDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  /** Shown before the title; absent on threads from before icons. */
+  icon: Schema.optional(StoredThreadIcon),
+  /** Who set `icon` last; auto-pick never replaces an agent's or person's choice. */
+  iconSetBy: Schema.optional(StoredThreadIconSetBy),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -3602,6 +3622,10 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoRenameDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  /** Shown before the title; absent on threads from before icons. */
+  icon: Schema.optional(StoredThreadIcon),
+  /** Who set `icon` last; auto-pick never replaces an agent's or person's choice. */
+  iconSetBy: Schema.optional(StoredThreadIconSetBy),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -4100,6 +4124,16 @@ export const OrchestrationV2Command = Schema.Union([
     }),
     branchPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
     linkedPullRequest: Schema.optional(ThreadLinkedPullRequest),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.icon.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** Null clears the icon. */
+    icon: Schema.NullOr(ThreadIcon),
+    setBy: ThreadIconSetBy,
+    /** Lets an agent replace a person's choice; only when the person asked. */
+    force: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.title.regeneration.complete"),
