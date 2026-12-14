@@ -24,7 +24,14 @@ export const codexAppServerArgs = (launchArgs?: string, strictConfigVersion?: st
     (strictConfigVersion != null &&
       parseSemver(strictConfigVersion) !== null &&
       compareSemverVersions(strictConfigVersion, "0.154.0") >= 0);
-  return ["app-server", ...(setUnloadDelay ? ["-c", "thread_unload_delay_secs=0"] : []), ...args];
+  return [
+    "app-server",
+    ...(setUnloadDelay ? ["-c", "thread_unload_delay_secs=0"] : []),
+    ...args,
+    // Keep T3's browser and computer tools in charge even when a profile enables Codex's plugin.
+    "-c",
+    "plugins.unified-computer-use@openai-bundled.enabled=false",
+  ];
 };
 
 interface LaunchArgFilter {
