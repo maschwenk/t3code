@@ -5660,6 +5660,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
           const untrackedScanRoots: string[][] = [];
           const indexCommands = new Set<string>();
+          let cachesEnabled = false;
           const spawner = ChildProcessSpawner.make((command) => {
             if (ChildProcess.isStandardCommand(command)) {
               const indexCommand = [
@@ -5671,11 +5672,20 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
                 "add",
               ].find((name) => command.args.includes(name));
               if (indexCommand !== undefined) {
-                // The index refresh writes the user's index, so it keeps their untracked cache.
-                const untrackedCache = command.args.includes("--refresh") ? "keep" : "false";
+                const refresh = command.args.includes("--refresh");
+                const cached =
+                  cachesEnabled &&
+                  (indexCommand === "status" ||
+                    (indexCommand === "diff-index" && !command.options.env?.GIT_INDEX_FILE) ||
+                    refresh);
                 assert.deepStrictEqual(
                   command.args.slice(0, 4),
-                  ["-c", "core.fsmonitor=false", "-c", `core.untrackedCache=${untrackedCache}`],
+                  [
+                    "-c",
+                    `core.fsmonitor=${cached && gitAtLeast(37)}`,
+                    "-c",
+                    `core.untrackedCache=${refresh ? "keep" : cached}`,
+                  ],
                   indexCommand,
                 );
                 indexCommands.add(indexCommand);
@@ -5695,6 +5705,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["checkout", "-b", "feature/many-untracked"]);
           yield* writeTextFile(cwd, ".git/info/exclude", "ignored.txt\n");
           yield* writeTextFile(cwd, "bulk[1]/ignored.txt", "ignored\n");
+          yield* git(cwd, ["config", "core.fsmonitor", "monitor-command"]);
+          yield* git(cwd, ["config", "core.untrackedCache", "false"]);
           const clean = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
           assert.deepStrictEqual(clean.branchChanges, {
             baseRef: "main",
@@ -5702,6 +5714,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             deletions: 0,
           });
           assert.deepStrictEqual(untrackedScanRoots, []);
+          yield* git(cwd, ["config", "core.fsmonitor", "true"]);
+          yield* git(cwd, ["config", "core.untrackedCache", "true"]);
+          cachesEnabled = true;
           yield* Effect.forEach(
             Array.from({ length: 1_001 }, (_, index) => `bulk[1]/${index}.txt`),
             (file) => writeTextFile(cwd, file, "one\ntwo\n"),
