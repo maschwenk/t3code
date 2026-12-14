@@ -131,6 +131,7 @@ import {
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { ThreadIcon } from "../ThreadIcon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -1305,6 +1306,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     </span>
   );
 
+  const titleIcon = isRenaming ? null : (
+    <ThreadIcon
+      environmentId={thread.environmentId}
+      icon={thread.icon}
+      className={titleWraps ? "mt-0.5 self-start" : undefined}
+    />
+  );
+
   const prBadgeShape = useSharedThreadPullRequestBadge(
     thread.environmentId,
     thread.projectId,
@@ -1656,6 +1665,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {titleIcon}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -1890,6 +1900,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {outline ? projectFavicon : null}
             {draftIndicator}
+            {titleIcon}
             {title}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
@@ -2461,6 +2472,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
         ) : null}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-2.5">
+            <ThreadIcon environmentId={thread.environmentId} icon={thread.icon} className="-me-1" />
             <span
               ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
               className={cn(

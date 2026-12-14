@@ -35,6 +35,7 @@ import {
 import {
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ThreadIcon,
   type ThreadLoadEntry,
 } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -70,6 +71,8 @@ import type {
   ThreadListV2Variant,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { HomeProjectScope } from "../home/homeThreadList";
+import { isDrawableThreadIcon, ThreadIconMark } from "../../components/ThreadIcon";
+import { serverEnvironment } from "../../state/server";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -1261,6 +1264,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   // Busy rows already fade, and rows that ask for something or wait to send stay clear.
   const syncDimmed = syncing && status === "ready" && !pendingSync;
   const isRegeneratingTitle = thread.titleRegeneration != null;
+  const threadIconsShown = useAtomValue(
+    serverEnvironment.threadIconsShownAtom(thread.environmentId),
+  );
+  const titleIcon =
+    threadIconsShown && thread.icon != null && isDrawableThreadIcon(thread.icon)
+      ? thread.icon
+      : null;
   const pendingLabel = gt({ context: "thread waiting to sync with its environment" })`Pending`;
   const timeLabel = pendingSync ? pendingLabel : props.timeLabel;
   const { snoozeWakeLabelText } = props;
@@ -1910,6 +1920,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
+    titleIcon,
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
@@ -2275,21 +2286,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             </View>
           ) : null}
           <View className="min-w-0 flex-1">
-            <Text
-              className={cn(
-                "text-base",
-                inFolder && !recede && "font-t3-medium",
-                selected
-                  ? selectedThreadRowColors.foregroundClassName
-                  : inFolder
-                    ? rowAppearance.foregroundClassName
-                    : rowAppearance.mutedForegroundClassName,
-                (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
-              )}
-              numberOfLines={1}
-            >
-              {thread.title}
-            </Text>
+            <View className="min-w-0 flex-row items-center gap-1.5">
+              {titleIcon ? (
+                <ThreadIconMark icon={titleIcon} size={metrics.projectIconSize} />
+              ) : null}
+              <Text
+                className={cn(
+                  "min-w-0 shrink text-base",
+                  inFolder && !recede && "font-t3-medium",
+                  selected
+                    ? selectedThreadRowColors.foregroundClassName
+                    : inFolder
+                      ? rowAppearance.foregroundClassName
+                      : rowAppearance.mutedForegroundClassName,
+                  (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
+                )}
+                numberOfLines={1}
+              >
+                {thread.title}
+              </Text>
+            </View>
             {!inFolder && providerNameLabel ? (
               <Text
                 className={cn(
@@ -2466,6 +2482,8 @@ export function useThreadRowMetrics() {
 export interface ThreadRowItemContent {
   readonly environmentId: EnvironmentId;
   readonly title: string;
+  /** Drawn before the title; null when the thread has none or icons are off. */
+  readonly titleIcon?: ThreadIcon | null;
   readonly titleClassName: string;
   readonly project:
     | (Pick<
@@ -2549,8 +2567,8 @@ export function threadRowItemNode(
 ): ReactNode {
   const { metrics, tone, project, pr, agents } = content;
   switch (token.id) {
-    case "title":
-      return (
+    case "title": {
+      const title = (
         <Text
           className={content.titleClassName}
           numberOfLines={token.form === "truncate" ? 1 : 2}
@@ -2559,6 +2577,17 @@ export function threadRowItemNode(
           {content.title}
         </Text>
       );
+      return content.titleIcon ? (
+        <View className="min-w-0 flex-row items-start gap-1.5">
+          <View className="justify-center" style={{ height: metrics.titleLineHeight }}>
+            <ThreadIconMark icon={content.titleIcon} size={metrics.projectIconSize} />
+          </View>
+          <View className="min-w-0 shrink">{title}</View>
+        </View>
+      ) : (
+        title
+      );
+    }
     case "projectIcon": {
       if (!project) return null;
       const favicon = (

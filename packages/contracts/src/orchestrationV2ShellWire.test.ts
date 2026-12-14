@@ -297,6 +297,8 @@ describe("compact shell wire codec", () => {
         itemCount: 5,
         visibleItemCount: 5,
         autoRenameDisabledAt: t1,
+        icon: { kind: "phosphor", value: "database", color: "blue" },
+        iconSetBy: "auto",
         settlementSource: "agent",
         quietRun: { runId: RunId.make("scheduled:quiet"), shownRun: null },
         updatedAt: t1,
