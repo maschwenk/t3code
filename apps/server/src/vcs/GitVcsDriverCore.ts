@@ -4041,7 +4041,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // Refresh a private copy so status reads can save stale stat data without holding index.lock
   // while Git re-hashes files. Hard links and byte-identical swaps can both wake the index watcher.
   let indexRefreshCopies = 0;
-  const saveIndexRefresh = (cwd: string, indexPath: string) => {
+  const saveIndexRefresh = (cwd: string, indexPath: string, fsmonitor: boolean) => {
     const stamp = (file: string) => {
       const { dev, ino, size, mtimeNs, ctimeNs } = NodeFS.statSync(file, { bigint: true });
       return { size, mtimeNs, key: `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}` };
@@ -4085,9 +4085,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "GitVcsDriver.statusDetails.refreshIndex",
             cwd,
             [
-              // fsmonitor stays off as in every workspace read; keep leaves the untracked cache alone.
               "-c",
-              "core.fsmonitor=false",
+              `core.fsmonitor=${fsmonitor}`,
               "-c",
               "core.untrackedCache=keep",
               // The real index keeps its shared index until the swap, which may not happen.
@@ -4127,19 +4126,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ).pipe(Effect.ignore({ log: "Debug" }));
   };
 
+  const readStatusConfig = Effect.fn("GitVcsDriver.readStatusConfig")(function* (cwd: string) {
+    const result = yield* executeGit(
+      "GitVcsDriver.statusDetails.config",
+      cwd,
+      [
+        "config",
+        "--null",
+        "--type=bool-or-str",
+        "--get-regexp",
+        "^(core\\.(fsmonitor|untrackedcache)|status\\.showuntrackedfiles)$",
+      ],
+      { allowNonZeroExit: true },
+    ).pipe(Effect.orElseSucceed(() => null));
+    const settings = new Map<string, string>();
+    if (result?.exitCode === 0 && !result.stdoutTruncated) {
+      for (const entry of result.stdout.split("\0")) {
+        const separator = entry.indexOf("\n");
+        if (separator !== -1) settings.set(entry.slice(0, separator), entry.slice(separator + 1));
+      }
+    }
+    // Only the built-in monitor is safe for passive reads. Older Git treats even "true" as a hook path.
+    const fsmonitor = settings.get("core.fsmonitor") === "true" && (yield* gitAtLeast(cwd, 37));
+    const untrackedCache = settings.get("core.untrackedcache") === "true";
+    return {
+      fsmonitor,
+      args: ["-c", `core.fsmonitor=${fsmonitor}`, "-c", `core.untrackedCache=${untrackedCache}`],
+      untrackedFilesHidden: untrackedFilesHiddenByConfig(
+        settings.get("status.showuntrackedfiles") ?? null,
+      ),
+    };
+  });
+
   const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
     cwd: string,
     options?: GitVcsDriver.GitLocalStatusOptions,
   ) {
     const includeDivergence = options?.includeDivergence !== false;
-    // Hidden untracked files could not be committed; `all` stays as configured.
-    const untrackedFilesHidden = untrackedFilesHiddenByConfig(
-      yield* readConfigValue(cwd, "status.showUntrackedFiles").pipe(
-        Effect.orElseSucceed(() => null),
-      ),
-    );
+    const { fsmonitor, args: statusConfig, untrackedFilesHidden } = yield* readStatusConfig(cwd);
     const statusArgs = [
-      ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+      ...statusConfig,
       "status",
       "--porcelain=2",
       "--branch",
@@ -4234,7 +4260,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       executeGitWithStableDiagnostics(
         "GitVcsDriver.statusDetails.numstat",
         cwd,
-        [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "diff-index", "-M", "--numstat", "-z", ref, "--"],
+        [...statusConfig, "diff-index", "-M", "--numstat", "-z", ref, "--"],
         { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
       );
     // diff-index does not read status output, so both spawn together; a non-repository discards it.
@@ -4283,7 +4309,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           ),
         ),
-        indexPath ? saveIndexRefresh(cwd, path.resolve(cwd, indexPath)) : Effect.void,
+        indexPath ? saveIndexRefresh(cwd, path.resolve(cwd, indexPath), fsmonitor) : Effect.void,
       ],
       { concurrency: "unbounded" },
     );
@@ -4408,6 +4434,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : Effect.succeed(0),
         options?.includeBranchChanges
           ? readBranchChangeTotals(repositoryPaths?.worktreeRoot ?? cwd, refName, {
+              statusConfig,
               untrackedRoots,
               headOid,
               ...(index ? { indexPath: index } : {}),
@@ -6156,7 +6183,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const readBranchChangeTotals = Effect.fn("readBranchChangeTotals")(function* (
     cwd: string,
     branch: string | null,
-    options?: {
+    options: {
+      readonly statusConfig: ReadonlyArray<string>;
       readonly untrackedRoots: ReadonlyArray<string>;
       readonly headOid: string | null;
       readonly indexPath?: string;
@@ -6169,7 +6197,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ? resolved
         : { baseRef: null, mergeBase: "HEAD" };
     // A moved HEAD or merge base skips the backoff and diffs again.
-    const diffKey = options?.headOid ? `${options.headOid}\0${mergeBase}` : null;
+    const diffKey = options.headOid ? `${options.headOid}\0${mergeBase}` : null;
     const diffFailure = branchTotalsDiffFailures.get(cwd);
     if (
       diffFailure !== undefined &&
@@ -6183,7 +6211,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: diffFailure.detail,
       });
     }
-    const roots = options?.untrackedRoots ?? [];
+    const roots = options.untrackedRoots;
     // Bound pathspec matching work and stay below Windows' command-line limit.
     const pathspecs =
       roots.length <= 128 && roots.reduce((length, root) => length + root.length + 16, 0) < 8_000
@@ -6213,7 +6241,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             pathspecs,
             undefined,
             false,
-            options?.indexPath,
+            options.indexPath,
             WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
           );
     if ("unavailable" in untracked) {
@@ -6244,7 +6272,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "GitVcsDriver.readBranchChangeTotals",
         cwd,
         // Plumbing: porcelain diff refreshes and rewrites the real index, taking index.lock.
-        [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "diff-index", "-M", "--numstat", "-z", ref, "--"],
+        [
+          ...(untracked.env ? WORKSPACE_GIT_HARDENED_CONFIG_ARGS : options.statusConfig),
+          "diff-index",
+          "-M",
+          "--numstat",
+          "-z",
+          ref,
+          "--",
+        ],
         {
           allowNonZeroExit: true,
           maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
