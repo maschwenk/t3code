@@ -29,6 +29,15 @@ const Status = Tool.make("computer_status", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
+const snapshotFilters = {
+  query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  roles: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(20)),
+  ),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))),
+  includeOffscreen: Schema.optionalKey(Schema.Boolean),
+};
+
 export const ComputerSnapshotTool = Tool.make("computer_snapshot", {
   description: [
     'Inspect a running macOS app on the environment machine by its exact app name. Check computer_status: allowAllApps permits any app; otherwise use a name from allowedApps. The app may stay in the background. Returns a snapshotId, the app\'s menu bar titles, and one line per element: [ref] role "name" = "value" (states) {actions} @x,y wxh. Refs carry over from your previous snapshot or action of the same app. For websites, use the T3 browser preview_* tools, where the user sees your clicks, rather than a browser app such as Google Chrome, Safari or Arc, unless the user asks for that browser.',
@@ -38,16 +47,11 @@ export const ComputerSnapshotTool = Tool.make("computer_snapshot", {
   parameters: Schema.Struct({
     app: AppName,
     includeImage: Schema.optionalKey(Schema.Boolean),
-    query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
-    roles: Schema.optionalKey(
-      Schema.Array(Schema.String.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(20)),
-    ),
+    ...snapshotFilters,
     root: Schema.optionalKey(Schema.Int),
     offset: Schema.optionalKey(
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100_000 })),
     ),
-    limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))),
-    includeOffscreen: Schema.optionalKey(Schema.Boolean),
   }),
   success: Schema.Unknown,
   failure,
@@ -61,10 +65,12 @@ export const ComputerSnapshotTool = Tool.make("computer_snapshot", {
 
 export const ComputerActionTool = Tool.make("computer_action", {
   description: [
-    "Run 1-20 steps in order against your latest snapshot of the app, then get a new snapshotId and what changed in the same view (same query/roles/root) in the same response. Plan several steps per call when you can predict them, for example clicking 4, +, 4, = or typing into a field then pressing Return. Each step re-finds its element and the batch stops at the first step that fails or whose element changed; later steps do not run, and the response says which step stopped and why.",
-    "The result lists only changes since the snapshot you acted on, in tree order: a ~ line replaces the line with that ref, a + line is a new element, 'removed:' lists refs that are gone, and 'moved:' lists refs whose position or size changed and nothing else (take a snapshot with includeImage=true before using coordinates near them); every other element is as you last saw it. Refs carry over across your snapshots and actions of one app: an element keeps its ref while its role and name stay the same, and a new or renamed element gets a ref that was never used, so a removed ref is rejected instead of reaching another element. The whole tree comes back instead when it is shorter, when the view changed (a paged view, or root is gone), or with fullSnapshot=true; ask for it when you no longer have the earlier tree in context.",
-    'Steps use the verbs and field names of the preview_act browser tool. Target a step with ref, or the element\'s exact name (plus role when names repeat), or x and y: pixels of your latest includeImage=true snapshot of this app (take one first; never guess them or reuse them after the window moved). For example {action:"click", name:"7", role:"button"}. Names avoid mixing up refs with numeric labels; a name must match exactly one element of your latest snapshot.',
-    'Verbs: click (button left or right, clickCount 1 or 2): a single click on an element listing press runs that accessibility action, and a right one on an element listing show_menu opens its menu; at x, y it clicks exactly that point, for canvases, games and custom controls. hover: moves the pointer onto an element or x, y. type: types text into the element as key presses, or into the focused element when the step has no target; clear=true sets the whole value instead. press: sends key, such as Return, Escape, Tab, Down, cmd+n or cmd+shift+t (or key with modifiers), to the focused element, or to the step\'s element after focusing it; repeat presses it again. scroll: pages the nearest scroll view by deltaX, deltaY (positive deltaY scrolls down). drag: from the step\'s element or x, y to target {ref}, {name, role} or {x, y}. Apps also take perform, which runs an action the element lists by name, such as {action:"perform", ref:4, perform:"expand"}; menu, a menu bar command by titles such as path ["File", "New Window"]; wait, up to 5000 ms for the app to react; and goal: {action:"goal", goal:"Open the #design channel", deny:["Delete"]}, which lets a fast model click through the app until the goal shows, for navigation whose next click depends on what appears. It clicks only named elements listing press, never types, skips deny matches, and stops below 0.55 confidence (minConfidence lowers that). Check the returned snapshot yourself; goal_incomplete means it stopped early.',
+    "Batch the steps you can predict from the latest app snapshot in one call (1-20), e.g. type then press Return or click Apply. All targets must already be in that snapshot. Each step re-finds its element. The batch stops at the first failure or changed target and reports which step stopped and why.",
+    'Each action call returns a fresh snapshotId and changes in the same view. Use that result to verify and continue directly. Skip routine waits and repeat snapshots. To see a different view in the same call, set after to replacement snapshot filters, e.g. after:{query:"Output"} to read a label after clicking a button, or after:{} to clear filters and root. This returns the full new view. For a visual check set includeImage:true on this call. If the result is still pending or missing, call computer_snapshot to check again. Never repeat an action to verify it.',
+    "In a delta, ~ replaces a ref, + adds one, removed lists gone refs and moved means only bounds changed. Other refs are unchanged. Refs persist by role and name across this app's snapshots and actions. Removed refs are never reassigned. You get the full view when shorter, when the view changes, or with fullSnapshot:true if you lost the earlier tree.",
+    'Target by ref, unique exact name (add role to disambiguate, e.g. {action:"click",name:"7",role:"button"}), or x,y pixels from the latest includeImage:true capture of this app. Never guess coordinates. Recapture after the window or target moves.',
+    "click (button left/right, clickCount 1/2) uses press for a single left click or show_menu for right when listed. Coordinates click exactly there. hover moves to an element or x,y. type sends text to the target or focused field (clear:true replaces its value). press sends key (Return, cmd+n or key with modifiers) after focusing any target, with optional repeat. scroll pages the nearest scroll view by deltaX, deltaY (positive down). drag to target {ref}, {name, role} or {x,y}.",
+    'perform runs a listed action such as {action:"perform",ref:4,perform:"expand"}. menu takes a path like ["File","New Window"]. Use wait (ms, up to 5000) only for a known delay between steps. For navigation where the next click depends on what appears, {action:"goal",goal:"Open the #design channel",deny:["Delete"]} lets a fast model click named elements listing press. It never types, skips deny matches and stops below minConfidence (default 0.55). Check the returned snapshot yourself. goal_incomplete means it stopped early.',
     "In a background AppKit app, a cmd shortcut runs its menu item; commands that act on a text selection (copy, select all) may need menu or type instead.",
     "Every step runs in the background: the app stays where it is, the user's mouse does not move, and the user can keep working. Steps without an accessibility action (hover, double clicks, clicks at x, y or on elements without press, drag, exact wheel scrolling) are posted to the app's own window; prefer accessibility steps when there is a choice.",
     "If a background pointer step had no effect in the returned snapshot, retry it once with foreground: true. That moves the user's real pointer: it runs directly when the app is in front; otherwise, if the user allows takeover and has not touched the mouse or keyboard for a few seconds, the app comes forward for that one gesture and the user's pointer and front app are put back (reported as takeover). If the user is active the foreground step stops with user_active: switch to an accessibility action, or ask the user, or retry later; do not loop.",
@@ -77,6 +83,7 @@ export const ComputerActionTool = Tool.make("computer_action", {
       Schema.isMaxLength(ComputerUse.MAX_BATCH_STEPS),
     ),
     includeImage: Schema.optionalKey(Schema.Boolean),
+    after: Schema.optionalKey(Schema.Struct(snapshotFilters)),
     fullSnapshot: Schema.optionalKey(Schema.Boolean),
   }),
   success: Schema.Unknown,
