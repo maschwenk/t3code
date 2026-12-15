@@ -379,10 +379,11 @@ const speak = (live: FakeLive, at: number, script: Script, options: SpeakOptions
     }
   });
 
-/** A spoken pick through to Claude's result `readback` going to the voice to be read. */
+// Skip is immediate. It lets the word-for-word audio tests supply arbitrary scripts without
+// letting the model make up an acknowledgement for a pending send.
 const pickUntilRead = (world: World, voiceSessionId: string, readback: string) =>
   Effect.gen(function* () {
-    world.replies.push({ calls: [toolCall("option", { number: 1, readback })] });
+    world.replies.push({ calls: [toolCall("skip", { readback })] });
     const user = yield* client(voiceSessionId);
     const live = yield* linkAt(world, 0);
     yield* until("the card to be read", () => cardRead(live));
@@ -632,6 +633,64 @@ describe("CTO mode voice while Claude's result is read", () => {
         );
         assert.isFalse(user.events().some((event) => event.type === "action"));
       }).pipe(Effect.provide(layerVoice(world)));
+    },
+  );
+
+  it.effect.each(["stale", "sent"] as const)(
+    "waits for the last pick’s exact %s receipt before reading the result",
+    (kind) => {
+      const world = makeWorld();
+      return Effect.gen(function* () {
+        const lines = yield* Queue.unbounded<CeoStreamItem>();
+        yield* Effect.gen(function* () {
+          world.replies.push({
+            calls: [toolCall("option", { number: 1, readback: "Done, I merged it." })],
+          });
+          const user = yield* client("voice-pick");
+          const live = yield* linkAt(world, 0);
+          yield* until("the card to be read", () => cardRead(live));
+          yield* live.push({ type: "session.delegation.created", delegation: { id: "del_pick" } });
+          yield* until("the pending event", () =>
+            user.events().some((event) => event.type === "action"),
+          );
+          const action = user.events().find((event) => event.type === "action");
+          if (!action?.actionId || !action.commitsAt) throw new Error("expected a pending pick");
+          const pending = { ...action, actionId: action.actionId, commitsAt: action.commitsAt };
+          const at = action.commitsAt;
+          const line = { asOf: at, cards: [], toGo: 0, working: 0, pending: [pending], notes: [] };
+          const ack = "Sending option one: Merge it.";
+          yield* until("the acknowledgement", () => sentOf(live, "result").length > 0);
+          assert.include(String(sentOf(live, "result")[0]?.content), ack);
+          yield* Queue.offer(lines, { kind: "line", line });
+          yield* speak(live, 10_000, [ack, 1_000]);
+          yield* advance(2_000);
+          assert.strictEqual(sentOf(live, "result").length, 1);
+          const receipt = {
+            ...pending,
+            id: "note",
+            at,
+            kind,
+            text: kind === "sent" ? "Merge it" : "Nothing changed because the thread moved on.",
+          };
+          yield* Queue.offer(lines, {
+            kind: "line",
+            line: {
+              ...line,
+              pending: [],
+              notes: [
+                receipt,
+                { ...receipt, id: "different", kind: "sent", actionId: "another-pick" },
+              ],
+            },
+          });
+          yield* until("the final status", () => sentOf(live, "result").length > 1);
+          const summary = String(sentOf(live, "result")[1]?.content);
+          if (kind === "stale") {
+            assert.include(summary, "thread moved on");
+            assert.notInclude(summary, "1 sent");
+          } else assert.include(summary, "1 sent");
+        }).pipe(Effect.provide(layerVoice(world, 20, lines)));
+      });
     },
   );
 
@@ -1386,7 +1445,7 @@ describe("CTO mode voice while Claude's result is read", () => {
             .join("\n");
         yield* until("the result to go in", () => given() !== "");
 
-        assert.include(given(), `Posting the update. ${posts}`);
+        assert.include(given(), `Sending option two: Post the update. ${posts}`);
         assert.include(
           String(world.prompts[0]?.[0]?.content),
           `2. Post the update (sends "Post the release note in #eng.", then settles the thread; outside the thread, in the user's name: ${posts})`,

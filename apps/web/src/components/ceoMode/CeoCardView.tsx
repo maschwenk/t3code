@@ -1,4 +1,4 @@
-import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
+import { type CeoVoiceAction, ceoVoiceReceipt } from "@t3tools/client-runtime/ceo-voice";
 import {
   type CeoActResult,
   type CeoCard,
@@ -490,6 +490,7 @@ export function CeoCardView(props: CeoCardViewProps) {
           {voiceAction === null ? null : (
             <CeoVoiceActionBanner
               action={voiceAction}
+              notes={line.notes}
               pending={voicePending}
               asOf={line.asOf}
               undoing={voicePending !== null && undoing.has(voicePending.actionId)}
@@ -1064,6 +1065,7 @@ function CeoEmptyLine(props: { readonly working: number; readonly tally: CeoSess
  */
 function CeoVoiceActionBanner(props: {
   readonly action: CeoVoiceAction;
+  readonly notes: CeoLine["notes"];
   readonly pending: CeoPendingAction | null;
   readonly asOf: string;
   readonly undoing: boolean;
@@ -1072,21 +1074,36 @@ function CeoVoiceActionBanner(props: {
 }) {
   const gt = useGT();
   const { action, pending } = props;
-  const label = action.outcome === "stale" ? gt`Voice: nothing changed` : gt`Voice did this`;
+  const receipt = ceoVoiceReceipt(action, props.notes);
+  const status = receipt?.kind ?? action.outcome;
+  const done = status === "sent" || status === "done";
+  const label = done
+    ? gt`Voice did this`
+    : status === "stale"
+      ? gt`Voice: nothing changed`
+      : status === "failed"
+        ? gt`Voice: not sent`
+        : status === "undone"
+          ? gt`Undone`
+          : pending !== null
+            ? gt`Sending in a moment`
+            : gt`Check thread for delivery`;
   return (
     <div
       className={cn(
         "relative overflow-hidden rounded-lg border-2 px-3 py-2.5",
-        action.outcome === "stale" ? "border-border bg-muted/40" : "border-primary/60 bg-popover",
+        done ? "border-primary/60 bg-popover" : "border-border bg-muted/40",
       )}
-      data-ceo-voice-action={action.outcome}
+      data-ceo-voice-action={status}
       data-ceo-voice-action-id={action.actionId ?? undefined}
       aria-live="polite"
     >
       <div className="flex min-w-0 items-center gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-xs font-medium text-muted-foreground">{label}</p>
-          <p className="text-base leading-snug text-foreground text-pretty">{action.summary}</p>
+          <p className="text-base leading-snug text-foreground text-pretty">
+            {receipt?.kind === "sent" ? receipt.text : action.summary}
+          </p>
           <p className="truncate text-xs text-muted-foreground">{action.title}</p>
         </div>
         {pending === null ? null : (

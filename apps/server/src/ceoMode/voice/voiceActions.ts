@@ -120,10 +120,8 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       return {
         act: {
           action: { kind: "option", index: input.number - 1, ...snooze },
-          readback: readbackOr(
-            input.readback,
-            `Option ${spokenNumber(input.number)}: ${option.label}.`,
-          ),
+          // The model cannot know whether this will be delivered after the undo window.
+          readback: sentence(`Sending option ${spokenNumber(input.number)}: ${option.label}`),
         },
       };
     }
@@ -140,7 +138,7 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       return {
         act: {
           action: { kind: "choice", index: input.number - 1 },
-          readback: readbackOr(input.readback, `Answering: ${choice.label}.`),
+          readback: sentence(`Answering: ${choice.label}`),
         },
       };
     }
@@ -153,7 +151,7 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       return {
         act: {
           action: { kind: "reply", text, ...snooze },
-          readback: readbackOr(input.readback, "Sending that."),
+          readback: "Sending that.",
         },
       };
     }
@@ -164,7 +162,7 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
         return {
           act: {
             action: { kind: "snooze" },
-            readback: readbackOr(input.readback, "Snoozing until 8 AM."),
+            readback: "Snoozing until 8 AM.",
           },
         };
       }
@@ -173,7 +171,7 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       return {
         act: {
           action: { kind: "snooze", until },
-          readback: readbackOr(input.readback, "Snoozing."),
+          readback: "Snoozing.",
         },
       };
     }
@@ -181,7 +179,7 @@ function buildAct(call: VoiceToolCall, card: CeoCard, nowMs: number): Built {
       const input = Option.getOrNull(decodeBareInput(call.input));
       if (input === null) return { problem: UNREADABLE };
       return {
-        act: { action: { kind: "settle" }, readback: readbackOr(input.readback, "Settling it.") },
+        act: { action: { kind: "settle" }, readback: "Settling it." },
       };
     }
     case "skip": {
@@ -204,8 +202,6 @@ function withSnooze(action: CeoCardAction, snoozeAfter: CeoSnoozeAfter): CeoCard
     return { ...action, snoozeAfter };
   return null;
 }
-
-const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 /** A picked option that acts in the user's name says so on confirming, inside the undo window. */
 function withOutsideEffect(act: VoiceAct, card: CeoCard): VoiceAct {
@@ -264,12 +260,12 @@ export function planVoiceAction(
       if ("problem" in snooze) return { act: null, readMore: null, problems: [snooze.problem] };
       const action = withSnooze(act.action, snooze.snoozeAfter ?? {});
       if (action !== null) {
-        const then = lowerFirst(readbackOr(input.readback, "Snoozing"));
+        const then = input.until === undefined ? "snoozing until 8 AM." : "snoozing.";
         act = { action, readback: `${act.readback.replace(/[.!]$/, "")}, then ${then}` };
         continue;
       }
     }
-    problems.push(`I only did the first thing; ${call.name} was not done.`);
+    problems.push(`I skipped the extra ${call.name} request.`);
   }
   return { act: withOutsideEffect(act, card), readMore: null, problems };
 }

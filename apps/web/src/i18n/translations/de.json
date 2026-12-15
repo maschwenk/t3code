@@ -24180,5 +24180,9 @@
   "e8d0259efd1c2c6d": "Mute CTO mode sounds",
   "722301726c135547": "Der Sprachmodus hat das heutige Ausgabenlimit erreicht, daher arbeitet der CTO-Modus bis morgen wieder mit Text.",
   "b35f4e1b9cc138bb": "Der CTO-Modus wurde auf diesem Rechner ausgeschaltet.",
-  "bbc3cb63ac74ed2a": "Der Sprachmodus wurde beendet, daher arbeitet der CTO-Modus wieder mit Text."
+  "bbc3cb63ac74ed2a": "Der Sprachmodus wurde beendet, daher arbeitet der CTO-Modus wieder mit Text.",
+  "3011bd6367250f50": "Sprache: nicht gesendet",
+  "c1e34dbee6fcc5d3": "Rückgängig gemacht",
+  "e71906463da12a85": "Wird gleich gesendet",
+  "087e6252d8a47d21": "Zustellung im Thread prüfen"
 }

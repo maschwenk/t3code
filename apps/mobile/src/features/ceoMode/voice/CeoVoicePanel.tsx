@@ -1,8 +1,10 @@
-import type {
-  CeoVoiceAction,
-  CeoVoiceBubble,
-  CeoVoiceView,
+import {
+  ceoVoiceReceipt,
+  type CeoVoiceAction,
+  type CeoVoiceBubble,
+  type CeoVoiceView,
 } from "@t3tools/client-runtime/ceo-voice";
+import type { CeoNote } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useRef } from "react";
 import { Linking, ScrollView, type ScrollViewInstance, View } from "react-native";
@@ -30,6 +32,7 @@ export function CeoVoicePanel(props: {
   readonly paused: boolean;
   /** Set when the voice is on another card than the one shown. */
   readonly voiceCardTitle: string | null;
+  readonly notes: readonly CeoNote[];
   /** Actions still inside their undo window, by the line. */
   readonly undoableIds: ReadonlySet<string>;
   readonly undoneIds: ReadonlySet<string>;
@@ -90,11 +93,11 @@ export function CeoVoicePanel(props: {
           {gt`The voice is still on: ${{ title: props.voiceCardTitle }}`}
         </AppText>
       )}
-      {action === null ||
-      (action.actionId !== null && !props.undoableIds.has(action.actionId)) ? null : (
+      {action === null ? null : (
         <CeoVoiceActionRow
           key={action.key}
           action={action}
+          receipt={ceoVoiceReceipt(action, props.notes)}
           undoable={action.actionId !== null && props.undoableIds.has(action.actionId)}
           undone={action.actionId !== null && props.undoneIds.has(action.actionId)}
           onUndo={props.onUndo}
@@ -224,6 +227,7 @@ function CeoVoiceStateText(props: {
 
 function CeoVoiceActionRow(props: {
   readonly action: CeoVoiceAction;
+  readonly receipt: CeoNote | undefined;
   readonly undoable: boolean;
   readonly undone: boolean;
   readonly onUndo: (actionId: string) => void;
@@ -231,42 +235,44 @@ function CeoVoiceActionRow(props: {
   const gt = useGT();
   const { action } = props;
   const windowPassed = useDeadlinePassed(action.undoUntilMs);
+  const outcome = props.undone ? "undone" : (props.receipt?.kind ?? action.outcome);
   const canUndo =
-    action.outcome === "pending" && action.actionId !== null && props.undoable && !windowPassed;
-  const icon: AppSymbolName = props.undone
-    ? "arrow.uturn.backward"
-    : action.outcome === "stale"
-      ? "exclamationmark.triangle"
-      : canUndo
-        ? "clock"
-        : "checkmark.circle";
-  const status = props.undone
-    ? gt`Undone`
-    : action.outcome === "stale"
-      ? gt`Nothing changed`
-      : canUndo
-        ? gt`Sending in a moment`
-        : action.outcome === "pending"
-          ? gt`Check thread for delivery`
-          : gt`Done`;
+    outcome === "pending" && action.actionId !== null && props.undoable && !windowPassed;
+  const failed = outcome === "stale" || outcome === "failed";
+  const icon: AppSymbolName =
+    outcome === "undone"
+      ? "arrow.uturn.backward"
+      : failed
+        ? "exclamationmark.triangle"
+        : outcome === "pending"
+          ? "clock"
+          : "checkmark.circle";
+  const status =
+    outcome === "undone"
+      ? gt`Undone`
+      : failed
+        ? gt`Nothing changed`
+        : canUndo
+          ? gt`Sending in a moment`
+          : outcome === "pending"
+            ? gt`Check thread for delivery`
+            : gt`Done`;
   return (
     <View
       className={cn(
         "flex-row items-center gap-3 rounded-2xl px-3 py-2",
-        action.outcome === "stale" ? "border border-warning-border bg-warning" : "bg-grouped-card",
+        failed ? "border border-warning-border bg-warning" : "bg-grouped-card",
       )}
       accessibilityLiveRegion="assertive"
     >
       <SymbolView
         name={icon}
         size={18}
-        tintColorClassName={
-          action.outcome === "stale" ? "accent-warning-foreground" : "accent-icon"
-        }
+        tintColorClassName={failed ? "accent-warning-foreground" : "accent-icon"}
       />
       <View className="min-w-0 flex-1">
         <AppText textRole="footnote" className="font-t3-semibold text-foreground" numberOfLines={2}>
-          {action.summary}
+          {props.receipt?.kind === "sent" ? props.receipt.text : action.summary}
         </AppText>
         <AppText textRole="caption" className="text-foreground-muted" numberOfLines={1}>
           {gt`${{ status }} · ${{ title: action.title }}`}

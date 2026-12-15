@@ -494,6 +494,8 @@ const make = Effect.gen(function* () {
     let lineEmptyPending = false;
     const history: Array<string> = [];
     let tally: VoiceActionTally = EMPTY_TALLY;
+    const deliveries = new Map<string, { threadId: ThreadId; kind: CeoCardAction["kind"] }>();
+    const deliveryWarnings: string[] = [];
     const messages = new Map<string, ReadonlyArray<ThreadMessageText>>();
 
     const nextId = (prefix: string) => `${prefix}_${++eventCount}`;
@@ -957,10 +959,16 @@ const make = Effect.gen(function* () {
       const acted = result.acted;
       // Recorded before the next request starts, so it never repeats this one.
       if (acted !== null && acted.result.outcome !== "stale") {
-        const summary =
-          acted.result.outcome === "pending" ? acted.result.summary : acted.act.readback;
-        history.push(`On "${card.title}": ${summary}`);
-        tally = countAction(tally, acted.act.action.kind);
+        const kind = acted.act.action.kind;
+        if (acted.result.outcome === "pending") {
+          history.push(
+            `On "${card.title}" (pending, delivery unconfirmed): ${acted.result.summary}`,
+          );
+          deliveries.set(acted.result.actionId, { threadId: card.threadId, kind });
+        } else {
+          history.push(`On "${card.title}": ${acted.act.readback}`);
+          tally = countAction(tally, kind);
+        }
       }
       yield* Effect.logInfo("CEO mode voice turn", {
         via: turn.via,
@@ -1016,6 +1024,8 @@ const make = Effect.gen(function* () {
       if (phase !== "live" || link === null || !quiet(nowMs)) return;
       // A result the voice never said goes first, so it is not lost to what comes next.
       const unsaid = answer !== null && !answer.said && !answer.shown ? answer.text : null;
+      const warning = deliveryWarnings.shift();
+      if (warning !== undefined) return yield* say(warning, null, nowMs, true);
       if (pendingRead !== null) {
         const { card, kind } = pendingRead;
         pendingRead = null;
@@ -1043,7 +1053,7 @@ const make = Effect.gen(function* () {
         yield* messagesFor(card).pipe(Effect.forkIn(scope));
         return;
       }
-      if (lineEmptyPending) {
+      if (lineEmptyPending && !line?.pending.some((action) => deliveries.has(action.actionId))) {
         lineEmptyPending = false;
         if (line?.checking?.length && answer?.shown) return;
         const empty = line?.checking?.length
@@ -1057,6 +1067,20 @@ const make = Effect.gen(function* () {
     const onLine = Effect.fn("CeoVoice.onLine")(function* (next: CeoLine) {
       const first = line === null;
       line = next;
+      // Pending includes the undo window. Silence or removal from the queue cannot confirm a send.
+      for (const note of next.notes) {
+        if (!note.actionId) continue;
+        const entry = deliveries.get(note.actionId);
+        if (!entry || entry.threadId !== note.threadId) continue;
+        deliveries.delete(note.actionId);
+        history.push(`On "${note.title}" (${note.kind}): ${note.text}`);
+        if (note.kind === "sent") tally = countAction(tally, entry.kind);
+        if (note.kind === "stale" || note.kind === "failed") {
+          deliveryWarnings.push(
+            note.kind === "stale" ? note.text : `The action failed on "${note.title}".`,
+          );
+        }
+      }
       const showing = presented;
       const step = followLine(showing?.card ?? null, next.cards);
       if (step.kind === "same") {
@@ -1075,7 +1099,7 @@ const make = Effect.gen(function* () {
       if (step.kind === "empty") {
         pendingRead = null;
         // Said once: when the last card leaves, or when voice starts with nothing to do.
-        lineEmptyPending = showing !== null || first;
+        lineEmptyPending ||= showing !== null || first;
         return;
       }
       pendingRead = { card: step.card, kind: "new" };

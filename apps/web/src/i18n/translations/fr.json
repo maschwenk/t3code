@@ -24217,5 +24217,9 @@
   "e8d0259efd1c2c6d": "Mute CTO mode sounds",
   "722301726c135547": "Le mode vocal a atteint le plafond de dépenses du jour : le mode CTO repasse au texte jusqu’à demain.",
   "b35f4e1b9cc138bb": "Le mode CTO a été désactivé sur cette machine.",
-  "bbc3cb63ac74ed2a": "Le mode vocal s’est arrêté : le mode CTO repasse au texte."
+  "bbc3cb63ac74ed2a": "Le mode vocal s’est arrêté : le mode CTO repasse au texte.",
+  "3011bd6367250f50": "Voix : envoi échoué",
+  "c1e34dbee6fcc5d3": "Annulé",
+  "e71906463da12a85": "Envoi imminent",
+  "087e6252d8a47d21": "Vérifier l’envoi dans le fil"
 }

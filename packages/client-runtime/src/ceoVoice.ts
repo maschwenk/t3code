@@ -2,6 +2,7 @@
 
 import {
   CEO_VOICE_MAX_EVENTS_PER_SEND,
+  type CeoNote,
   type CeoVoiceClientEvent,
   type CeoVoiceConnectInput,
   type CeoVoiceMode,
@@ -87,6 +88,14 @@ export interface CeoVoiceAction {
   readonly actionId: string | null;
   /** On this device's clock, so a skewed clock can't hide or stretch the undo window. */
   readonly undoUntilMs: number | null;
+}
+
+/** Only the exact action's receipt proves delivery. Losing an undo button proves nothing. */
+export function ceoVoiceReceipt(action: CeoVoiceAction, notes: readonly CeoNote[]) {
+  if (action.outcome !== "pending" || action.actionId === null) return undefined;
+  return notes.find(
+    (note) => note.actionId === action.actionId && note.threadId === action.threadId,
+  );
 }
 
 export interface CeoVoiceUsage {

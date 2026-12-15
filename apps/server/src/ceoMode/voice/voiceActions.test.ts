@@ -29,7 +29,7 @@ describe("planVoiceAction", () => {
     const result = plan(call("option", { number: 2, readback: "Merging, and checking tomorrow." }));
     assert.deepStrictEqual(result.act, {
       action: { kind: "option", index: 1 },
-      readback: "Merging, and checking tomorrow.",
+      readback: "Sending option two: Merge, check tomorrow.",
     });
     assert.deepStrictEqual(result.problems, []);
   });
@@ -105,7 +105,7 @@ describe("planVoiceAction", () => {
     );
     assert.deepStrictEqual(twoCalls.act, {
       action: { kind: "option", index: 0, snoozeAfter: {} },
-      readback: "Merging it, then snoozing until 8 AM.",
+      readback: "Sending option one: Merge it, then snoozing until 8 AM.",
     });
     assert.deepStrictEqual(twoCalls.problems, []);
   });
@@ -117,16 +117,19 @@ describe("planVoiceAction", () => {
       planVoiceAction(calls, slack, NOW_MS).act?.readback;
     assert.strictEqual(
       pick(call("option", { number: 2, readback: "Posting the update" })),
-      `Posting the update. ${posts}`,
+      `Sending option two: Post the update. ${posts}`,
     );
     assert.strictEqual(
       pick(
         call("option", { number: 2, readback: "Posting the update." }),
         call("snooze", { readback: "Snoozing until 8 AM." }),
       ),
-      `Posting the update, then snoozing until 8 AM. ${posts}`,
+      `Sending option two: Post the update, then snoozing until 8 AM. ${posts}`,
     );
-    assert.strictEqual(pick(call("option", { number: 1, readback: "Merging it." })), "Merging it.");
+    assert.strictEqual(
+      pick(call("option", { number: 1, readback: "Merging it." })),
+      "Sending option one: Merge it.",
+    );
   });
 
   it("refuses a snooze time with no zone or in the past, and then sends nothing either", () => {
@@ -146,10 +149,10 @@ describe("planVoiceAction", () => {
   it("takes only the first action and says which ones it did not do", () => {
     const result = plan(call("option", { number: 1 }), call("settle", {}));
     assert.deepStrictEqual(result.act?.action, { kind: "option", index: 0 });
-    assert.deepStrictEqual(result.problems, ["I only did the first thing; settle was not done."]);
+    assert.deepStrictEqual(result.problems, ["I skipped the extra settle request."]);
     // A settle sends no message, so a snooze after it is a second action.
     assert.deepStrictEqual(plan(call("settle", {}), call("snooze", {})).problems, [
-      "I only did the first thing; snooze was not done.",
+      "I skipped the extra snooze request.",
     ]);
   });
 

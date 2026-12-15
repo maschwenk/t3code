@@ -23,6 +23,8 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
   let counts = EMPTY_CEO_SESSION_TALLY;
   const byAction = new Map<string, keyof CeoSessionTally>();
   const cards = new Map<ThreadId, CeoCard>();
+  const voice = new Map<string, { threadId: ThreadId; key: keyof CeoSessionTally }>();
+  let latest: CeoLine | null = null;
   const listeners = new Set<() => void>();
   const publish = (next: CeoSessionTally) => {
     counts = next;
@@ -32,6 +34,17 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
     if (byAction.has(actionId)) return;
     byAction.set(actionId, key);
     publish({ ...counts, [key]: counts[key] + 1 });
+  };
+  // The voice stream and card line travel independently. Either can arrive first.
+  const matchVoice = () => {
+    if (!latest || !voice.size) return;
+    for (const note of latest.notes) {
+      if (!note.actionId) continue;
+      const entry = voice.get(note.actionId);
+      if (!entry || entry.threadId !== note.threadId) continue;
+      voice.delete(note.actionId);
+      if (note.kind === "sent") count(note.actionId, entry.key);
+    }
   };
   return {
     subscribe: (listener) => {
@@ -49,6 +62,8 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
       publish({ ...counts, [key]: Math.max(0, counts[key] - 1) });
     },
     seeLine: (line) => {
+      latest = line;
+      matchVoice();
       for (const card of line?.cards ?? []) {
         cards.delete(card.threadId);
         cards.set(card.threadId, card);
@@ -61,7 +76,10 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
     countVoice: (action) => {
       if (action.actionId === null) return;
       const key = ceoVoiceTallyKey(action, cards.get(action.threadId) ?? null);
-      if (key !== null) count(action.actionId, key);
+      if (key === null) return;
+      voice.set(action.actionId, { threadId: action.threadId, key });
+      if (voice.size > CARDS_KEPT) voice.delete(voice.keys().next().value!);
+      matchVoice();
     },
   };
 }

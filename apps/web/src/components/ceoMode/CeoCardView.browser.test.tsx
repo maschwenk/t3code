@@ -369,6 +369,7 @@ class FakeCeoServer {
 
 function Harness(props: {
   readonly server: FakeCeoServer;
+  readonly voiceActions?: ReadonlyArray<CeoVoiceAction>;
   readonly chime?: () => void;
   readonly onOpenThread?: (card: CeoCard) => void;
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
@@ -407,6 +408,7 @@ function Harness(props: {
         onEngage={props.onEngage}
         chime={props.chime ?? (() => undefined)}
         onMicToggle={props.onMicToggle}
+        voiceActions={props.voiceActions}
         tally={props.tally}
       />
     </>
@@ -587,16 +589,14 @@ describe("CeoCardView with voice on", () => {
     expect(micToggles).toHaveBeenCalledOnce();
   });
 
-  it("counts what the voice did in the session line once the cards run out", async () => {
+  it("confirms a spoken pick only when that exact action is delivered", async () => {
     const acted = card("thread-a", "Ship the login fix", {
       brief: readyBrief("thread-a", "The login fix passed.", ["Ship it", "Hold it"]),
     });
     const server = new FakeCeoServer(line([acted]));
     const tally = createCeoSessionTally();
     tally.seeLine(server.getLine());
-    await using screen = await render(<Harness server={server} tally={tally} />);
-    server.leave("thread-a");
-    tally.countVoice({
+    const spoken: CeoVoiceAction = {
       key: "action-9:1",
       threadId: acted.threadId,
       title: acted.title,
@@ -604,7 +604,40 @@ describe("CeoCardView with voice on", () => {
       summary: "Ship it",
       actionId: "action-9",
       undoUntilMs: Date.parse(COMMITS_AT),
-    });
+    };
+    const pending = {
+      actionId: "action-9",
+      threadId: acted.threadId,
+      title: acted.title,
+      summary: "Ship it",
+      commitsAt: COMMITS_AT,
+    };
+    const sent = {
+      ...pending,
+      id: "note-1",
+      kind: "sent" as const,
+      text: "Sent: Ship it",
+      at: AS_OF,
+    };
+    const publish = async (next: CeoLine) =>
+      act(() => {
+        server.push(next);
+        tally.seeLine(next);
+      });
+    tally.countVoice(spoken);
+    await using screen = await render(
+      <Harness server={server} tally={tally} voiceActions={[spoken]} />,
+    );
+    await publish(line([], { pending: [pending] }));
+    await expect.element(screen.getByText("Sending in a moment")).toBeVisible();
+    const done = screen.getByText("Voice did this");
+    await expect.element(done).not.toBeInTheDocument();
+    await publish(line([], { notes: [{ ...sent, actionId: "a-different-pick" }] }));
+    await expect.element(screen.getByText("Check thread for delivery")).toBeVisible();
+    await expect.element(done).not.toBeInTheDocument();
+    expect(tally.getSnapshot().sent).toBe(0);
+    await publish(line([], { notes: [sent] }));
+    await expect.element(done).toBeVisible();
     await expect
       .element(screen.getByText("This session: 1 card, 1 sent, 0 settled, 0 snoozed"))
       .toBeVisible();
@@ -1452,6 +1485,39 @@ function VoiceVisitingPage(props: { readonly voice: FakeVoiceActions }) {
 }
 
 describe("CTO mode voice actions", () => {
+  it("replaces the spoken pick with the exact rejection even when the next receipt is a success", async () => {
+    const target = card("thread-a", "Ship the fix");
+    const spoken: CeoVoiceAction = {
+      key: "spoken",
+      threadId: target.threadId,
+      title: target.title,
+      outcome: "pending",
+      summary: "Ship it",
+      actionId: "pick",
+      undoUntilMs: Date.parse(COMMITS_AT),
+    };
+    const note = { threadId: target.threadId, title: target.title, at: AS_OF };
+    const server = new FakeCeoServer(line([target]));
+    await using screen = await render(<Harness server={server} voiceActions={[spoken]} />);
+    for (const [kind, label] of [
+      ["stale", "Voice: nothing changed"],
+      ["failed", "Voice: not sent"],
+      ["undone", "Undone"],
+    ] as const) {
+      await act(() =>
+        server.push(
+          line([target], {
+            notes: [
+              { ...note, id: "rejection", actionId: "pick", kind, text: "No delivery" },
+              { ...note, id: "other", actionId: "other", kind: "sent", text: "Sent: Ship it" },
+            ],
+          }),
+        ),
+      );
+      await expect.element(screen.getByText(label, { exact: true })).toBeVisible();
+      await expect.element(screen.getByText("Voice did this")).not.toBeInTheDocument();
+    }
+  });
   it("visit a thread at once when the voice answers its card, even with the window in the back, but not when the voice skips it or changes nothing", async () => {
     const lastVisitedAt = finishedThreads([
       "thread-voice-answered",

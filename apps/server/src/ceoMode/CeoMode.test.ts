@@ -1056,6 +1056,7 @@ describe("CeoMode", () => {
             (next) => next.cards.length === 1 && next.pending.length === 0,
           );
           assert.strictEqual(back.notes.at(-1)?.kind, "undone");
+          assert.strictEqual(back.notes.at(-1)?.actionId, first.actionId);
 
           const second = yield* ceo.act(tap(back, 0, { kind: "option", index: 0 }, "tap-2"));
           if (second.outcome !== "pending")
@@ -1070,6 +1071,10 @@ describe("CeoMode", () => {
             next.notes.some((note) => note.kind === "sent"),
           );
           assert.deepStrictEqual(done.cards, []);
+          assert.strictEqual(
+            done.notes.find((note) => note.kind === "sent")?.actionId,
+            second.actionId,
+          );
           assert.strictEqual(world.sent.length, 1);
           const [sent] = world.sent;
           assert.strictEqual(sent?.source, "mobile");
@@ -1113,7 +1118,7 @@ describe("CeoMode", () => {
           const result = yield* ceo.act(
             tap(line, 0, { kind: "reply", text: "also update the changelog" }, "reply-1"),
           );
-          assert.strictEqual(result.outcome, "pending");
+          if (result.outcome !== "pending") throw new Error("expected a pending reply");
 
           // The user types into the thread before the undo window ends.
           yield* world.update(
@@ -1125,6 +1130,10 @@ describe("CeoMode", () => {
             next.notes.some((note) => note.kind === "stale"),
           );
           assert.deepStrictEqual(world.sent, []);
+          assert.strictEqual(
+            after.notes.find((note) => note.kind === "stale")?.actionId,
+            result.actionId,
+          );
           assert.deepStrictEqual(after.cards, []);
         }),
       ),
@@ -1483,6 +1492,121 @@ describe("CeoMode", () => {
             assert.strictEqual(yield* startedFor, "f");
           }),
           { gates, readAheadDepth: 5 },
+        );
+      }),
+  );
+
+  it.effect.each([
+    { state: "resolved", digest: "pending-question=resolved", live: false, followup: false },
+    {
+      state: "other work",
+      digest: "pr=merged;pending-question=yes-stale",
+      live: false,
+      followup: true,
+    },
+    { state: "partial", digest: "pending-question=resolved", live: false, followup: false },
+    { state: "live form", digest: "pending-question=resolved", live: true, followup: false },
+    { state: "unconfirmed", digest: "pending-question=yes", live: false, followup: false },
+  ])(
+    "reconciles a saved brief against the actual pending question ($state)",
+    ({ state, digest, live, followup }) =>
+      Effect.gen(function* () {
+        const fullRead = yield* Deferred.make<void>();
+        const item = askedView.item;
+        if (!item || item.type !== "user_input_request") throw new Error("Missing request");
+        const questions =
+          state === "partial"
+            ? [...item.questions, { ...whichDatabase, id: "q2", question: "When should it run?" }]
+            : item.questions;
+        const source = live
+          ? asking
+          : threadShell("asking", {
+              status: "cancelled",
+              pendingRuntimeRequest: asking.pendingRuntimeRequest,
+            });
+        yield* withCeoMode(
+          [source, finished("next", 1)],
+          Effect.gen(function* () {
+            const store = yield* CeoStore.CeoStore;
+            const world = yield* World;
+            yield* store.putBrief({
+              threadId: source.id,
+              briefKey: ceoBriefKey(source),
+              fromRunId: source.latestRunId,
+              writtenAt: DateTime.formatIso(minutesAgo(30)),
+              writer: { kind: "agent", modelSelection: null, durationMs: 1000 },
+              verdict: followup ? "decide" : "settle",
+              confidence: "high",
+              headline: "The migration ran on staging.",
+              needs: followup ? "Back up the logs?" : "nothing",
+              pendingQuestion: followup ? whichDatabase.question : null,
+              options: followup ? [ship] : [],
+              recommended: followup ? 0 : null,
+              spokenText: whichDatabase.question,
+              snoozeUntil: null,
+              wakeReason: null,
+              factsDigest: digest,
+              looseEnds: [
+                {
+                  kind: "question",
+                  what: "Migration target",
+                  evidence: "User chose staging",
+                  coveredBy: "Parent thread",
+                },
+              ],
+              unverified: [],
+            });
+            const ceo = yield* CeoMode.CeoMode;
+            yield* open(ceo);
+            yield* Deferred.succeed(fullRead, undefined);
+            const line = yield* lineWhere(
+              ceo,
+              (next) =>
+                next.cards.some((c) => c.threadId === "next" && c.brief.status === "ready") &&
+                next.cards.every((c) => !c.questionUnread),
+            );
+            const current = line.cards.find((c) => c.threadId === source.id);
+            if (state === "resolved") {
+              assert.isUndefined(current);
+              assert.strictEqual(line.toGo, 1);
+              yield* world.update(
+                runningShell({ ...source, pendingRuntimeRequest: null }, "run:new"),
+              );
+              yield* deliverChanges;
+              yield* world.update({ ...source, latestRunId: RunId.make("run:new") });
+              yield* deliverChanges;
+              const back = yield* lineWhere(ceo, (next) =>
+                next.cards.some((c) => c.threadId === source.id),
+              );
+              assert.strictEqual(back.cards[0]?.question?.requestId, ASKED);
+            } else if (followup) {
+              assert.strictEqual(current?.reason, "idle");
+              assert.isNull(current?.question);
+              if (current?.brief.status !== "ready") throw new Error("Missing saved brief");
+              assert.isNull(current.brief.brief.pendingQuestion);
+              assert.strictEqual(current.brief.brief.spokenText, "The migration ran on staging.");
+              assert.strictEqual(current.brief.brief.needs, "Back up the logs?");
+              assert.deepStrictEqual(current.brief.brief.options, [ship]);
+            } else {
+              assert.strictEqual(current?.reason, "waiting");
+              assert.strictEqual(current?.question?.requestId, ASKED);
+            }
+            assert.deepStrictEqual(world.sent, []);
+          }),
+          {
+            fullRead,
+            asked: new Map([
+              [
+                ASKED,
+                {
+                  ...askedView,
+                  item: { ...item, questions },
+                  questions,
+                  answer: live ? "live" : "message",
+                },
+              ],
+            ]),
+          },
         );
       }),
   );

@@ -63,6 +63,7 @@ import {
   recommendsLeavingSettled,
   type ReplySignal,
   replySignal,
+  resolvedDecision,
   settledTooEarlySignal,
 } from "./ceoLine.ts";
 import * as CeoStore from "./CeoStore.ts";
@@ -135,7 +136,11 @@ type CommitPlan = Extract<CeoActionPlan, { readonly kind: "commit" }>;
 
 // The same plan is displayed before and after commit. Reserve “Sent” for delivery.
 const pendingSummary = (plan: CommitPlan) =>
-  plan.summary.replace(/^Sent: /, "Sending: ").replace(/^Answered: /, "Answering: ");
+  plan.summary
+    .replace(/^Sent: /, "Sending: ")
+    .replace(/^Answered: /, "Answering: ")
+    .replace(/^Settled$/, "Settling")
+    .replace(/^Snoozed\b/, "Snoozing");
 
 interface PendingAction {
   readonly actionId: string;
@@ -275,12 +280,14 @@ const make = Effect.gen(function* () {
     card: Pick<CeoCard, "threadId" | "title">,
     kind: CeoNote["kind"],
     text: string,
+    actionId?: string,
   ) => {
     noteCount += 1;
     notes = [
       ...notes,
       {
         id: `note-${noteCount}`,
+        ...(actionId === undefined ? {} : { actionId }),
         at: iso(nowMs),
         threadId: card.threadId,
         title: card.title,
@@ -304,9 +311,22 @@ const make = Effect.gen(function* () {
     const revision = refreshId ? `|refresh:${refreshId}` : "";
     // Summary options are temporary. A retry may replace them without changing the run.
     const fallback = brief?.writer.fallback ? `|fallback:${brief.writtenAt}` : "";
-    return revision || fallback
-      ? { ...card, briefKey: `${card.briefKey}${revision}${fallback}` }
-      : card;
+    const key = `${card.briefKey}${revision}${fallback}`;
+    // Keep the real request for delivery checks. Neither the screen nor the voice should
+    // fall back to reading it as today's decision when the brief has verified its answer.
+    if (brief && !brief.writer.fallback && resolvedDecision(card.question, brief)) {
+      return {
+        ...card,
+        briefKey: `${key}|resolved`,
+        reason: "idle",
+        question: null,
+        brief: {
+          status: "ready",
+          brief: { ...brief, pendingQuestion: null, spokenText: brief.headline },
+        },
+      };
+    }
+    return revision || fallback ? { ...card, briefKey: key } : card;
   };
 
   const toCard = (entry: LineCard): CeoCard => {
@@ -365,6 +385,7 @@ const make = Effect.gen(function* () {
         kind: "question",
         text: requestAlertText(item) ?? "The agent asked you something.",
         questionId: answerable ? first.id : null,
+        ...(others.length > 0 ? { multipleQuestions: true } : {}),
         choices,
         acceptsTypedAnswer,
         answeredBy:
@@ -577,7 +598,9 @@ const make = Effect.gen(function* () {
         : yield* store.getBrief(threadId, entry.briefKey);
       if (Option.isSome(cached)) {
         storedBriefMovesACard ||=
-          entry.reason === "settled_too_early" && recommendsLeavingSettled(cached.value);
+          (entry.reason === "settled_too_early" && recommendsLeavingSettled(cached.value)) ||
+          (entry.reason === "waiting" &&
+            resolvedDecision(questionFor(entry.shell), cached.value) === "complete");
         briefs.set(threadId, {
           briefKey: entry.briefKey,
           state: { status: "ready", brief: cached.value },
@@ -661,9 +684,23 @@ const make = Effect.gen(function* () {
     }
     const order = () => {
       const leaveSettled = new Map<ThreadId, string>();
+      // Removing a resolved decision only affects the line. It sends no answer and never
+      // settles a thread. A new run or request changes the key and brings the thread back.
+      const hidden = new Set(held);
       for (const [threadId, slot] of briefs) {
-        if (slot.state.status === "ready" && recommendsLeavingSettled(slot.state.brief)) {
-          leaveSettled.set(threadId, slot.briefKey);
+        if (slot.state.status !== "ready") continue;
+        const brief = slot.state.brief;
+        if (recommendsLeavingSettled(brief)) leaveSettled.set(threadId, slot.briefKey);
+        const shell = shells.get(threadId);
+        if (
+          shell?.pendingRuntimeRequest &&
+          !shell.hasActionableProposedPlan &&
+          !brief.writer.fallback &&
+          !returned.has(threadId) &&
+          slot.briefKey === ceoBriefKey(shell) &&
+          resolvedDecision(questionFor(shell), brief) === "complete"
+        ) {
+          hidden.add(threadId);
         }
       }
       return buildLine({
@@ -671,7 +708,7 @@ const make = Effect.gen(function* () {
         nowMs,
         settledTooEarly,
         skipped,
-        held,
+        held: hidden,
         leaveSettled,
       });
     };
@@ -1020,6 +1057,14 @@ const make = Effect.gen(function* () {
         question: yield* questionView(threadId, step.requestId),
       } satisfies QuickReplyThreadView;
     }
+    if (step.requestId !== undefined) {
+      const request = yield* threads.request(threadId, step.requestId);
+      if (!request.pending || request.answer !== "message" || !request.questions) return {};
+      return {
+        question: { pending: true, questions: request.questions },
+        runs: yield* threads.runs(threadId, true),
+      } satisfies QuickReplyThreadView;
+    }
     const action = step.action;
     if (action.kind === "choice" || action.kind === "answer") {
       return {
@@ -1103,13 +1148,14 @@ const make = Effect.gen(function* () {
           plan.steps.length === 0 && (shell === undefined || ceoBriefKey(shell) !== card.briefKey);
         if (Exit.isFailure(result)) {
           yield* Effect.logWarning("CEO mode action failed", { actionId, cause: result.cause });
-          note(nowMs, card, "failed", `${card.title}: ${pendingSummary(plan)} failed.`);
+          note(nowMs, card, "failed", `${card.title}: ${pendingSummary(plan)} failed.`, actionId);
         } else if (movedOn || (result.value.sent === 0 && result.value.of > 0)) {
           note(
             nowMs,
             card,
             "stale",
             `${card.title}: nothing was done because the thread moved on.`,
+            actionId,
           );
         } else {
           const { sent, detail, failure } = result.value;
@@ -1152,7 +1198,7 @@ const make = Effect.gen(function* () {
             detail === null
               ? `Sent: ${plan.summary}`
               : plan.summary;
-          note(nowMs, card, "sent", detail === null ? summary : `${summary} (${detail})`);
+          note(nowMs, card, "sent", detail === null ? summary : `${summary} (${detail})`, actionId);
         }
         yield* rebuildUnlocked();
       }),
@@ -1264,7 +1310,13 @@ const make = Effect.gen(function* () {
         yield* FiberMap.remove(commits, input.actionId);
         pending.delete(input.actionId);
         const nowMs = yield* Clock.currentTimeMillis;
-        note(nowMs, action.card, "undone", `Undone: ${pendingSummary(action.plan)}`);
+        note(
+          nowMs,
+          action.card,
+          "undone",
+          `Undone: ${pendingSummary(action.plan)}`,
+          input.actionId,
+        );
         yield* rebuildUnlocked();
         return { outcome: "undone" } satisfies CeoUndoResult;
       }),

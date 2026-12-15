@@ -308,8 +308,8 @@ export function ceoVoiceTallyKey(
         : "snoozed";
     }
   }
-  if (action.summary === "Settled") return "settled";
-  if (action.summary.startsWith("Snoozed")) return "snoozed";
-  if (action.summary.startsWith("Answered: ") || action.summary.startsWith("Sent: ")) return "sent";
+  if (action.summary === "Settled" || action.summary === "Settling") return "settled";
+  if (/^Snooz(?:ed|ing)/.test(action.summary)) return "snoozed";
+  if (/^(?:Answered|Answering|Sent|Sending): /.test(action.summary)) return "sent";
   return null;
 }

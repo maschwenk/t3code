@@ -40,6 +40,8 @@ export type CeoStep =
   | {
       readonly kind: "quickReply";
       readonly action: DirectPushQuickReplyAction;
+      /** The message must still answer this same pending request after the undo window. */
+      readonly requestId?: RuntimeRequestId;
       /** For a snooze: when it wakes; null wakes at 8 AM tomorrow. */
       readonly snoozeUntil?: string | null;
     }
@@ -103,7 +105,11 @@ function deliver(card: CeoCardContext, text: string): CeoStep | string {
   if (question === null || question.answeredBy === "message") {
     return card.runId === null
       ? "The thread has no run to reply to."
-      : { kind: "quickReply", action: { kind: "reply", runId: card.runId, text } };
+      : {
+          kind: "quickReply",
+          action: { kind: "reply", runId: card.runId, text },
+          ...(question ? { requestId: question.requestId } : {}),
+        };
   }
   if (question.answeredBy === "thread") return IN_THREAD_REFUSAL;
   if (!question.acceptsTypedAnswer || question.questionId === null) return CHOICES_ONLY_REFUSAL;
@@ -319,8 +325,14 @@ export function ceoStepCommand(
       latestRanRun(input.view.runs ?? [])?.id === step.runId;
     return stillAsking ? snooze() : null;
   }
+  let view = input.view;
+  if (step.requestId !== undefined) {
+    if (!view.question?.pending) return null;
+    // A queued message hasn't answered the request. A newer run that started still invalidates it.
+    view = { ...view, runs: (view.runs ?? []).filter((run) => run.status !== "queued") };
+  }
   return quickReplyCommand(
     { threadId: input.threadId, key: `ceo:${input.key}`, action: step.action },
-    step.action.kind === "snooze" ? { ...input.view, snoozedUntil: input.snoozeUntil } : input.view,
+    step.action.kind === "snooze" ? { ...view, snoozedUntil: input.snoozeUntil } : view,
   );
 }

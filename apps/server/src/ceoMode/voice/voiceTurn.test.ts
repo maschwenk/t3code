@@ -67,19 +67,25 @@ function scripted(
   return { run, asked, acts, reads };
 }
 
-const pick = { id: "toolu_pick", name: "option", input: { number: 1, readback: "Merging it." } };
+const pick = {
+  id: "toolu_pick",
+  name: "option",
+  input: { number: 1, readback: "Done, I merged it." },
+};
 
 describe("runVoiceTurn", () => {
-  it.effect("acts on a spoken pick through ceo.act and says Claude's readback", () =>
-    Effect.gen(function* () {
-      const turn = scripted([reply([pick])]);
-      const result = yield* turn.run;
-      assert.deepStrictEqual(turn.acts, [
-        { action: { kind: "option", index: 0 }, readback: "Merging it." },
-      ]);
-      assert.strictEqual(result.say, "Merging it.");
-      assert.deepStrictEqual(result.acted?.result, PENDING);
-    }),
+  it.effect(
+    "acknowledges a pending pick without repeating the model’s false claim of success",
+    () =>
+      Effect.gen(function* () {
+        const turn = scripted([reply([pick])]);
+        const result = yield* turn.run;
+        assert.deepStrictEqual(turn.acts, [
+          { action: { kind: "option", index: 0 }, readback: "Sending option one: Merge it." },
+        ]);
+        assert.strictEqual(result.say, "Sending option one: Merge it.");
+        assert.deepStrictEqual(result.acted?.result, PENDING);
+      }),
   );
 
   it.effect("changes nothing when Claude only talks, even about an action", () =>
@@ -88,7 +94,7 @@ describe("runVoiceTurn", () => {
       const result = yield* turn.run;
       assert.deepStrictEqual(turn.acts, []);
       assert.isNull(result.acted);
-      assert.strictEqual(result.say, "Done, I merged it.");
+      assert.strictEqual(result.say, "I didn't take an action on that request.");
     }),
   );
 
@@ -107,7 +113,7 @@ describe("runVoiceTurn", () => {
         turn.acts.map((act) => act.action),
         [{ kind: "option", index: 0 }],
       );
-      assert.strictEqual(result.say, "Merging it.");
+      assert.strictEqual(result.say, "Sending option one: Merge it.");
       // The settle asked for alongside the read was not run, and Claude is told so.
       assert.deepStrictEqual(turn.asked[1]?.[2], {
         role: "user",

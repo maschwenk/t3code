@@ -24110,5 +24110,9 @@
   "e8d0259efd1c2c6d": "Mute CTO mode sounds",
   "722301726c135547": "El modo de voz alcanzó el límite de gasto de hoy, así que el modo CTO vuelve al texto hasta mañana.",
   "b35f4e1b9cc138bb": "El modo CTO se desactivó en esta máquina.",
-  "bbc3cb63ac74ed2a": "El modo de voz se detuvo, así que el modo CTO vuelve al texto."
+  "bbc3cb63ac74ed2a": "El modo de voz se detuvo, así que el modo CTO vuelve al texto.",
+  "3011bd6367250f50": "Voz: no se envió",
+  "c1e34dbee6fcc5d3": "Deshecho",
+  "e71906463da12a85": "Se enviará en un momento",
+  "087e6252d8a47d21": "Comprueba el envío en el hilo"
 }

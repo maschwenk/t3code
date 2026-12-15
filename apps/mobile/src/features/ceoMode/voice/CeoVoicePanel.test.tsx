@@ -59,6 +59,7 @@ const show = (props: { readonly problem?: CeoVoiceProblem; readonly paused?: boo
         muted={false}
         paused={props.paused ?? false}
         voiceCardTitle={null}
+        notes={[]}
         undoableIds={new Set()}
         undoneIds={new Set()}
         onUndo={() => {}}

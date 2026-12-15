@@ -55,18 +55,21 @@ Pick one verdict:
 - \`leave_active\`: the user typed in it within the last ~12 hours, or a run is due soon, and there's nothing for them to decide. Use sparingly.
 - \`unsettle\`: only for an already settled thread that still has real work left.
 
-An open question or approval request for the user, or a last agent message that asks them something, means \`decide\` (or \`unsettle\` for a settled thread), never \`settle\`.
+Before asking a question again, check the user's later replies, linked threads and the current outcome of the exact work. A pending request can survive a restart after the user answered elsewhere. Only for a question marked "answered by next message", when you directly verified the answer or completed outcome and have high confidence:
+- Record the exact token \`pending-question=resolved\` in \`factsDigest\`. Include a \`question\` in \`looseEnds\` with the concrete evidence and name the source in \`coveredBy\`. Set \`pendingQuestion\` to null. State what was decided in the headline. Never repeat the old question, offer its old choices, or tell the user to approve it again, even in speech.
+- If nothing else needs a decision, use verdict \`settle\`, needs \`nothing\`, no options and recommended null. Otherwise ask only about the remaining work and give options for that. Do not use this exception for a live request, an approval, a partial answer, conflicting evidence or an unverified report.
+An unresolved question or approval request for the user, or a last agent message that still needs an answer, means \`decide\` (or \`unsettle\` for a settled thread), never \`settle\`.
 
 - **headline**: one sentence, at most 160 characters: what the thread set out to do and where it ended.
 - **needs**: one sentence, at most 160 characters: one direct question for the user, or exactly \`nothing\`. Never \`nothing\` while something you couldn't read matters to the card, or something costs money and nobody owns it.
-- **options**: 2 to 4 choices specific to this thread, best first. Each has:
+- **options**: Unless the verified decision needs no follow-up, give 2 to 4 choices specific to this thread, best first. Each has:
   - \`label\`: at most 48 characters, starting with a verb ("Merge #136 to #138 in order").
   - \`explanation\`: one or two short sentences explaining what will happen. Avoid repeating the label or outsideEffect.
   - \`messageToThread\`: the exact message the thread's agent receives if the user picks this, written to that agent as the user's instruction: specific, self-contained, naming the pull request or flag and what "done" means. For a "drop it" option, tell the agent to close what's open, then settle the thread. \`null\` when the option needs no work from the agent (waiting, or settling as is).
   - \`then\`: what CTO mode does to the thread afterward: \`keep\` (stays active; the default after a message), \`snooze\` (also give \`snoozeUntil\`), or \`settle\`. A "hold for now" option is \`messageToThread: null, then: "snooze"\`, never a message telling the agent to do nothing.
   - \`outsideEffect\`: what picking it makes the agent do outside the thread in the user's name: post or send a message (chat, email, a pull request comment), open, merge or close a pull request, create an account or key, change a shared setting, flag or deploy, or spend money. Quote the text that will be posted when the thread shows it (Posts in the team channel: "…"), or say the text isn't in the thread. \`null\` when nothing happens outside the thread: reading, checking, or work that stays on the thread's own branch. Give it for every option, in at most 240 characters; quote the start of a long text and say it goes on.
 
-  The card always shows fixed buttons as well: Settle, Snooze to 8 AM tomorrow, Skip, Open thread, and Reply. Don't spend an option on a plain Settle or Snooze-to-tomorrow unless it is your recommendation. When the thread has an open question for the user, the options answer it (one per answer the agent offered, up to 4) and \`pendingQuestion\` holds the question.
+  The card always shows fixed buttons as well: Settle, Snooze to 8 AM tomorrow, Skip, Open thread, and Reply. Don't spend an option on a plain Settle or Snooze-to-tomorrow unless it is your recommendation. When the thread has an unresolved question for the user, the options answer it (one per answer the agent offered, up to 4) and \`pendingQuestion\` holds the question.
 
   When Inputs says the thread can't start a run, offer no option with a \`messageToThread\`: its agent would never get it. Say in \`needs\` what has to be fixed first.
 - **recommended**: the index of the option you recommend (normally 0). It must do what the verdict says: for \`settle\`, an option that settles (or, for a thread already settled, leaves it as it is); for \`snooze\`, one that snoozes; for \`unsettle\`, one that gives the agent work or snoozes, never one that settles; for \`leave_active\`, one that doesn't settle. If they disagree, fix whichever is wrong.
@@ -146,6 +149,13 @@ export function buildBriefPrompt(input: BriefPromptInput): string {
   }
   if (input.question !== null) {
     lines.push(`- open ${input.question.kind}: ${input.question.text}`);
+    if (
+      input.question.kind === "question" &&
+      input.question.answeredBy === "message" &&
+      !input.question.multipleQuestions
+    ) {
+      lines.push("- answered by next message; verify whether this question still needs an answer");
+    }
     if (input.question.choices.length > 0) {
       lines.push(
         `- its choices: ${input.question.choices.map((choice) => choice.label).join(" | ")}`,

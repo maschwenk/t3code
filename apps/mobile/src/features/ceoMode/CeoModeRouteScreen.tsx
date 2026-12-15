@@ -412,6 +412,7 @@ function CeoModeScreen(props: {
           muted={mode === "readAloud"}
           paused={voice.paused}
           voiceCardTitle={voiceCardTitle}
+          notes={line?.notes ?? []}
           undoableIds={new Set(undoable.map((action) => action.actionId))}
           undoneIds={voiceUndone}
           onUndo={(actionId) => void undoAction(actionId)}

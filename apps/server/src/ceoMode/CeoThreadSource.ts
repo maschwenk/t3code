@@ -111,9 +111,10 @@ export class CeoThreadSource extends Context.Service<
       threadIds?: ReadonlyArray<ThreadId>,
     ) => Effect.Effect<ReadonlyArray<OrchestrationV2ThreadShell>, CeoThreadReadError>;
     readonly changes: Stream.Stream<CeoThreadChange>;
-    /** The thread's newest runs. */
+    /** For a pending question the latest executed run may be buried behind unstarted messages. */
     readonly runs: (
       threadId: ThreadId,
+      forPendingReply?: boolean,
     ) => Effect.Effect<ReadonlyArray<CeoRunSummary>, CeoThreadReadError>;
     readonly request: (
       threadId: ThreadId,
@@ -170,9 +171,21 @@ export const layer = Layer.effect(
         Stream.filter((change): change is CeoThreadChange => change !== null),
         Stream.catchCause(() => Stream.empty),
       ),
-      runs: Effect.fn("CeoThreadSource.runs")(function* (threadId: ThreadId) {
+      runs: Effect.fn("CeoThreadSource.runs")(function* (
+        threadId: ThreadId,
+        forPendingReply = false,
+      ) {
         const { runs } = yield* projections
-          .getThreadRecords(threadId, ["runs"], { latestRunLimit: 3 })
+          .getThreadRecords(
+            threadId,
+            ["runs"],
+            forPendingReply
+              ? {
+                  runStatuses: ["preparing", "starting", "running", "waiting"],
+                  includeLatestExecutedRun: true,
+                }
+              : { latestRunLimit: 3 },
+          )
           .pipe(Effect.mapError(readFailed));
         return runs;
       }),

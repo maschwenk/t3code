@@ -181,6 +181,8 @@ export const CeoPendingQuestion = Schema.Struct({
   text: Schema.String,
   /** Set when one single-choice question can be answered from the card. */
   questionId: Schema.NullOr(Schema.String),
+  /** One answered part is insufficient to retire a whole request. */
+  multipleQuestions: Schema.optionalKey(Schema.Boolean),
   /** That question's choices; a `choice` action answers with one directly. */
   choices: Schema.Array(Schema.Struct({ label: Schema.String })),
   /** A typed or spoken reply, or an option's message, answers the question itself. */
@@ -241,6 +243,8 @@ export type CeoPendingAction = typeof CeoPendingAction.Type;
 /** A one-line note about the line, kept for a few minutes. */
 export const CeoNote = Schema.Struct({
   id: TrimmedNonEmptyString,
+  /** Correlate commit and undo results across devices, even for repeated picks on one thread. */
+  actionId: Schema.optionalKey(TrimmedNonEmptyString),
   at: IsoDateTime,
   threadId: ThreadId,
   title: Schema.String,
