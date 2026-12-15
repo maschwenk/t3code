@@ -37,7 +37,7 @@ export class CeoThreadReadError extends Schema.TaggedError<CeoThreadReadError>()
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "CEO mode could not read the threads.";
+    return "CTO mode could not read the threads.";
   }
 }
 
@@ -46,7 +46,7 @@ export class CeoCommandSendError extends Schema.TaggedError<CeoCommandSendError>
   { commandType: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `CEO mode could not send ${this.commandType}.`;
+    return `CTO mode could not send ${this.commandType}.`;
   }
 }
 
@@ -102,7 +102,7 @@ function toChange(event: OrchestrationV2DomainEvent): CeoThreadChange | null {
   return changesShell(event.type) ? { kind: "thread", threadId: event.threadId } : null;
 }
 
-/** What CEO mode reads from the threads and sends into them. */
+/** What CTO mode reads from the threads and sends into them. */
 export class CeoThreadSource extends Context.Service<
   CeoThreadSource,
   {

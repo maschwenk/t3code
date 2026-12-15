@@ -33,8 +33,8 @@ export interface CeoMotivatorsProps {
 }
 
 /**
- * CEO mode's header: the fleet strip, the burn gauge, the combo, today's records and a mute
- * button. Mount it once per CEO mode view; it plays its own sounds and celebrations.
+ * CTO mode's header: the fleet strip, the burn gauge, the combo, today's records and a mute
+ * button. Mount it once per CTO mode view; it plays its own sounds and celebrations.
  */
 export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
   const gt = useGT();
@@ -77,7 +77,7 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
     }
   }, [fleet, committedCombo]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- browsers allow audio only after a gesture, so the first tap or key while CEO mode is open unlocks it
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- browsers allow audio only after a gesture, so the first tap or key while CTO mode is open unlocks it
   useEffect(() => {
     const options = { capture: true, passive: true };
     window.addEventListener("pointerdown", unlockCeoAudio, options);
@@ -119,7 +119,7 @@ export function CeoMotivators({ fleet, line, className }: CeoMotivatorsProps) {
             variant="ghost"
             size="icon-sm"
             aria-pressed={muted}
-            aria-label={muted ? gt`Turn CEO mode sounds on` : gt`Mute CEO mode sounds`}
+            aria-label={muted ? gt`Turn CTO mode sounds on` : gt`Mute CTO mode sounds`}
             onClick={() => {
               unlockCeoAudio();
               setCeoSoundsMuted(!muted);

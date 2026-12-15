@@ -10608,7 +10608,6 @@
   "c0d52a56d369a998": "请会话中的智能体核实",
   "b6e3c811ec7138c8": "收起背景信息",
   "a1a3fc581400119f": "更多背景信息",
-  "b04636a77e7686a9": "推荐",
   "88520f583bd9918c": "收起详情",
   "2215a442ddb7a8bd": "显示将发到会话的消息",
   "cd841add2ef467f5": "隐藏活动",
@@ -10616,7 +10615,6 @@
   "afbd02493945dc1c": "核实完成后我会再次显示这张卡片。",
   "9f5f340ad9087f91": ["正在核查 ", ["title"], "…"],
   "087e6252d8a47d21": "在会话中确认是否送达",
-  "5df265c8c5f21445": "Leaves CEO mode and opens the thread.",
   "0a75f5865b1aa159": "Reply",
   "c607cda88c53fd1f": "This question takes one of its choices.",
   "41cd7215be2f3368": "Cancel the reply",
@@ -10639,8 +10637,6 @@
   "65fa0b1f44aaffa6": "Nothing waiting",
   "2bbb655d1ae90549": ["All ", ["count"], " working"],
   "77932f5f15a7532e": [["toGo"], " to go · ", ["working"], " working"],
-  "e3a3b68dee502679": "Opens CEO mode's cards",
-  "843db77785cda4c1": "CEO mode",
   "3b39756dfc650c5e": [
     [
       "count",
@@ -10651,11 +10647,6 @@
       }
     ]
   ],
-  "85fe7cd22a0ee172": "Leave CEO mode",
-  "a6929dd185e2a142": "Shows the next machine with CEO mode on.",
-  "552df3c988d1335e": "Text",
-  "59a129436dca6da3": "Read aloud",
-  "3e47a8b43d96655f": "Voice",
   "e915eda9b88a8a88": "Voice stopped.",
   "45af55c455628039": "Voice is on iPhone only for now.",
   "e4f9faa43c69dc0b": "Needs a newer build of the app.",
@@ -10665,7 +10656,6 @@
   "9807d5cb62e862f8": "Loading the line",
   "6a31e2dbe4e04931": ["Could not load the line: ", ["error"]],
   "3adc8f1eefe165f2": "The next card shows up here, with a chime, as soon as a thread needs you.",
-  "e129ac5f157d72de": "CEO mode was turned off on this machine.",
   "d40f59715b3d3c11": "Back to threads",
   "f1971ce5cf3c2bd6": "Too late to undo. It already went through.",
   "8e5603dbdc6a3f02": ["Nothing was done: ", ["reason"]],
@@ -13210,8 +13200,6 @@
     }
   ],
   "7253c6e6b8b65f6f": "Today and best days",
-  "66759dcc1078e816": "Turn CEO mode sounds on",
-  "b2ce6cd9e21ff35b": "Mute CEO mode sounds",
   "ab92d0d0077196c0": [["count"], " answers in a row"],
   "76482480611ff80d": "Most working at once",
   "9d6fd9556ce6e5a9": "Working hours",
@@ -13459,5 +13447,16 @@
   "1ab119761e56e578": "同时设置浅色和深色外观",
   "24acaf6376f08666": [["theme"], " 主题"],
   "fc81bc22e1922b68": [["mode"], " 外观"],
-  "8d545d54c0a9e950": "隐藏智能体执行的命令、编辑和搜索。“隐藏成功的调用”仍保留失败项；“专注模式”仅显示最终回答。审批、提问和错误始终显示。"
+  "8d545d54c0a9e950": "隐藏智能体执行的命令、编辑和搜索。“隐藏成功的调用”仍保留失败项；“专注模式”仅显示最终回答。审批、提问和错误始终显示。",
+  "2d4b6e124887f256": "Leaves CTO mode and opens the thread.",
+  "57ba5d996af746ed": "Opens CTO mode's cards",
+  "66f0807658fe3926": "CTO mode",
+  "00ff6e4666965b86": "Leave CTO mode",
+  "392b42d54fcabbdb": "Shows the next machine with CTO mode on.",
+  "3b96a1d368ec5fca": "Text",
+  "097923f3b9c8de45": "Read aloud",
+  "4ee94b14114fd611": "Voice",
+  "2d822696cbe08a31": "CTO mode was turned off on this machine.",
+  "9fb323abc019de3a": "Turn CTO mode sounds on",
+  "e8d0259efd1c2c6d": "Mute CTO mode sounds"
 }

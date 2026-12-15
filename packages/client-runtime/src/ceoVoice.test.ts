@@ -575,7 +575,7 @@ describe("createCeoVoiceSession: ending", () => {
     h.connections[0]!.end({
       kind: "failed",
       reason: "not_configured",
-      message: "CEO mode voice needs a realtime voice endpoint and key.",
+      message: "CTO mode voice needs a realtime voice endpoint and key.",
     });
     h.clock.advance(60_000);
     expect(h.connections).toHaveLength(1);

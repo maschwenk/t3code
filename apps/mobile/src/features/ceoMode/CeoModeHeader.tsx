@@ -30,7 +30,7 @@ export function CeoModeHeader(props: {
   readonly readyModes: ReadonlySet<CeoViewMode>;
   readonly unavailableHint: string;
   readonly onModeChange: (mode: CeoViewMode) => void;
-  /** The machine's name, shown when CEO mode is on for more than one; tapping moves to the next. */
+  /** The machine's name, shown when CTO mode is on for more than one; tapping moves to the next. */
   readonly environment: { readonly label: string; readonly onNext: () => void } | null;
   readonly onLeave: () => void;
 }) {
@@ -41,7 +41,7 @@ export function CeoModeHeader(props: {
     <View className="z-10 gap-1 px-3 pb-1">
       <View className="flex-row items-center gap-2">
         <IconButton
-          accessibilityLabel={gt`Leave CEO mode`}
+          accessibilityLabel={gt`Leave CTO mode`}
           icon="chevron.down"
           onPress={props.onLeave}
         />
@@ -52,7 +52,7 @@ export function CeoModeHeader(props: {
           numberOfLines={1}
         >
           {props.counts === null
-            ? gt`CEO mode`
+            ? gt`CTO mode`
             : gt`${{ toGo: props.counts.toGo }} to go · ${{ working: props.counts.working }} working`}
         </AppText>
         <IconButton
@@ -64,7 +64,7 @@ export function CeoModeHeader(props: {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={props.environment.label}
-            accessibilityHint={gt`Shows the next machine with CEO mode on.`}
+            accessibilityHint={gt`Shows the next machine with CTO mode on.`}
             onPress={props.environment.onNext}
             hitSlop={TAB_HIT_SLOP}
             className="min-h-8 max-w-40 flex-row items-center gap-1 rounded-full bg-grouped-card px-3 py-1.5 active:opacity-70"
@@ -105,9 +105,9 @@ function CeoModeSwitch(props: {
 }) {
   const gt = useGT();
   const labels: Record<CeoViewMode, string> = {
-    text: gt({ context: "CEO mode: text and taps" })`Text`,
-    readAloud: gt({ context: "CEO mode: cards read aloud" })`Read aloud`,
-    voice: gt({ context: "CEO mode: two-way voice" })`Voice`,
+    text: gt({ context: "CTO mode: text and taps" })`Text`,
+    readAloud: gt({ context: "CTO mode: cards read aloud" })`Read aloud`,
+    voice: gt({ context: "CTO mode: two-way voice" })`Voice`,
   };
   return (
     <View className="flex-row gap-2" accessibilityRole="tablist">

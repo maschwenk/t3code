@@ -18,7 +18,7 @@ import {
   BellOffIcon,
   CheckIcon,
   ChevronDownIcon,
-  ExternalLinkIcon,
+  MessagesSquareIcon,
   GlobeIcon,
   MessageSquareReplyIcon,
   PenLineIcon,
@@ -187,7 +187,7 @@ function keyHint(
 const EVERYTHING_ALLOWED = { settle: true, snooze: true, reply: true } as const;
 
 /**
- * The card side of CEO mode: the current card with its answers and fixed actions, undo toasts for
+ * The card side of CTO mode: the current card with its answers and fixed actions, undo toasts for
  * actions in their undo window (from any device), the latest note, and, with nothing left, how
  * many threads are working. Keys act on the current card unless focus is in something that takes
  * typing or owns the key.
@@ -349,7 +349,7 @@ export function CeoCardView(props: CeoCardViewProps) {
     const onCard =
       target === null || target === document.body || target.closest(CARD_VIEW_SELECTOR) !== null;
     if (!stillTyping && (ceoKey || isWakeKey(event))) props.onGesture();
-    // CEO mode's own keys wake the voice through what they do; Enter on a button does by pressing it.
+    // CTO mode's own keys wake the voice through what they do; Enter on a button does by pressing it.
     if (
       !stillTyping &&
       !ceoKey &&
@@ -388,7 +388,7 @@ export function CeoCardView(props: CeoCardViewProps) {
         return;
     }
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the document keydown listener for CEO mode's keys while the card view is mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the document keydown listener for CTO mode's keys while the card view is mounted
   useEffect(() => {
     const listener = (event: KeyboardEvent) => onKeyDown(event);
     document.addEventListener("keydown", listener);
@@ -558,6 +558,7 @@ function CeoCardPanel({
   const question = card.question;
   const settleLabel =
     card.reason === "settled_too_early" ? gt`Leave settled` : gt({ context: "verb" })`Settle`;
+  const openHint = keyHint(keybindings, "ceo.open");
   const fixedActions = [
     {
       command: "ceo.settle",
@@ -581,13 +582,6 @@ function CeoCardPanel({
       disabled,
     },
     {
-      command: "ceo.open",
-      label: gt`Open thread`,
-      icon: <ExternalLinkIcon />,
-      onClick: props.onOpen,
-      disabled: false,
-    },
-    {
       command: "ceo.reply",
       label: gt({ context: "verb" })`Reply`,
       icon: <MessageSquareReplyIcon />,
@@ -601,7 +595,7 @@ function CeoCardPanel({
       ref={ref}
       aria-label={gt`Current card`}
       aria-busy={disabled && props.canAct}
-      className="flex min-w-0 flex-col gap-4 p-4"
+      className="flex min-w-0 flex-col gap-4 p-4 sm:py-7"
       data-ceo-card={card.threadId}
     >
       <div className="flex min-w-0 flex-col gap-1.5">
@@ -623,11 +617,23 @@ function CeoCardPanel({
           <Button
             className="ms-auto"
             size="xs"
-            variant="outline"
+            variant="ghost-muted"
             disabled={disabled}
             onClick={() => props.onRefresh()}
           >
             <T>Refresh</T>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            aria-keyshortcuts={openHint?.aria}
+            aria-haspopup="dialog"
+            data-ceo-action="ceo.open"
+            onClick={props.onOpen}
+          >
+            <MessagesSquareIcon />
+            {gt`View thread`}
+            {openHint === null ? null : <Kbd aria-hidden>{openHint.text}</Kbd>}
           </Button>
         </div>
         <h2 className="line-clamp-2 text-sm font-medium text-muted-foreground">{card.title}</h2>
@@ -654,7 +660,7 @@ function CeoCardPanel({
       ) : null}
 
       {question !== null && brief === null ? (
-        <blockquote className="border-l-2 border-border ps-3 text-sm text-foreground/80 whitespace-pre-wrap">
+        <blockquote className="text-lg leading-snug font-semibold whitespace-pre-wrap text-pretty">
           {question.text}
         </blockquote>
       ) : null}
@@ -679,7 +685,7 @@ function CeoCardPanel({
         <OutsideEffect id={sharedEffectId}>{sharedEffect}</OutsideEffect>
       )}
       {props.picks.length > 0 ? (
-        <ol aria-label={gt`Answers`} className="m-0 flex list-none flex-col gap-1.5 p-0">
+        <ol aria-label={gt`Answers`} className="m-0 flex list-none flex-col gap-2 p-0">
           {props.picks.map((pick, index) => {
             const command = `ceo.option.${index + 1}` as KeybindingCommand;
             const hint = index < 4 ? keyHint(keybindings, command) : null;
@@ -699,13 +705,16 @@ function CeoCardPanel({
             return (
               <li
                 key={`${pick.action.kind}:${pick.action.index}`}
-                className="flex min-w-0 flex-col gap-1"
+                className={cn(
+                  "flex min-w-0 flex-col rounded-xl border bg-foreground/[0.025] transition-colors hover:border-primary/50 hover:bg-primary/5",
+                  pick.recommended ? "border-primary/40" : "border-border",
+                )}
               >
-                <div className="flex min-w-0 items-start gap-1">
+                <div className="flex min-w-0 items-start">
                   <Button
                     size="multiline"
-                    variant={pick.recommended ? "default" : "outline"}
-                    className="min-w-0 flex-1 justify-start"
+                    variant="ghost"
+                    className="min-w-0 flex-1 items-start justify-start"
                     disabled={disabled}
                     aria-keyshortcuts={hint?.aria}
                     aria-describedby={pick.outsideEffect === null ? undefined : effectId}
@@ -717,11 +726,18 @@ function CeoCardPanel({
                       </Kbd>
                     )}
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-                      <span>{pick.label}</span>
+                      <span className="flex flex-wrap items-baseline gap-x-2 text-base font-semibold">
+                        {pick.label}
+                        {pick.recommended ? (
+                          <span className="text-xs font-medium text-primary" aria-hidden>
+                            <T>Recommended</T>
+                          </span>
+                        ) : null}
+                      </span>
                       {!detail || detail === pick.label || detail === pick.outsideEffect ? null : (
                         <span
                           className={cn(
-                            "text-xs font-normal opacity-80",
+                            "text-sm font-normal text-muted-foreground",
                             expanded || explanation ? "whitespace-pre-wrap" : "truncate",
                           )}
                           data-ceo-option-message
@@ -735,6 +751,7 @@ function CeoCardPanel({
                     <Button
                       size="icon-sm"
                       variant="ghost-muted"
+                      className="me-2 mt-2"
                       aria-expanded={expanded}
                       aria-label={gt`Message for ${{ label: pick.label }}`}
                       onClick={() => toggleMessage(expandKey)}
@@ -787,7 +804,7 @@ function CeoCardPanel({
             <Button
               key={action.command}
               size="xs"
-              variant="outline"
+              variant="ghost-muted"
               disabled={action.disabled}
               aria-keyshortcuts={hint?.aria}
               aria-pressed={action.command === "ceo.reply" ? props.replyOpen : undefined}
@@ -923,11 +940,13 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
       const context = needs && needs !== heading && needs !== brief.headline ? needs : null;
       return (
         <div className="flex min-w-0 flex-col gap-2">
-          <p className="text-lg font-semibold leading-snug text-foreground text-pretty">
+          <p className="text-xl leading-snug font-semibold tracking-tight text-pretty text-foreground sm:text-2xl">
             {heading}
           </p>
           {heading !== brief.headline.trim() ? (
-            <p className="text-sm text-foreground/80 text-pretty">{brief.headline}</p>
+            <p className="text-base leading-relaxed text-pretty text-foreground/80">
+              {brief.headline}
+            </p>
           ) : null}
           {running.map((end) => (
             <p key={end.what} className="text-sm text-warning-foreground">
@@ -940,7 +959,7 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
           ))}
           {!context && other.length === 0 ? null : (
             <details>
-              <summary className="cursor-pointer text-sm">
+              <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground">
                 <T>More context</T>
               </summary>
               {context ? <p className="text-sm text-muted-foreground">{context}</p> : null}
@@ -963,10 +982,10 @@ function OutsideEffect(props: { readonly id: string; readonly children: ReactNod
   return (
     <p
       id={props.id}
-      className="flex min-w-0 items-start gap-1.5 rounded-md border border-warning/30 bg-warning-surface px-2 py-1.5 text-xs text-warning-foreground"
+      className="flex min-w-0 items-start gap-2 px-3 pb-3 text-sm text-warning-foreground sm:px-4"
       data-ceo-outside-effect
     >
-      <GlobeIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+      <GlobeIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
       <span className="min-w-0 whitespace-pre-wrap">{props.children}</span>
     </p>
   );

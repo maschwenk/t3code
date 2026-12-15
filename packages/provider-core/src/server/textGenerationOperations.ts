@@ -82,7 +82,7 @@ export const investigationUnsupported = (operation: Operation, provider: string)
 const threadReadingUnsupported = (operation: Operation, provider: string) =>
   new TextGenerationError({
     operation,
-    detail: `${provider} cannot limit an agent to reading threads. Choose another CEO mode brief model.`,
+    detail: `${provider} cannot limit an agent to reading threads. Choose another CTO mode brief model.`,
   });
 
 export type Runner = <S extends Schema.Top>(

@@ -2,9 +2,9 @@ import type { CeoCard } from "@t3tools/contracts";
 
 /** Kept identical across turns so the endpoint can cache it with the tools. */
 export const VOICE_BACKEND_SYSTEM_PROMPT = [
-  "You are the backend for the voice in CEO mode, the part of T3 Code that walks the user through their stalled agent threads one card at a time.",
+  "You are the backend for the voice in CTO mode, the part of T3 Code that walks the user through their stalled agent threads one card at a time.",
   "A separate voice model talks with the user. When the user asks for an action, or asks something the card does not answer, it hands the request to you. Requests the user types come to you directly.",
-  "You get the actions already queued in this CEO mode session, the current card (what happened in the thread, what it needs, its options and any open question), the thread's latest messages, and the conversation transcript. Transcripts come from speech recognition and can contain mistakes; use the latest words and the card to work out what the user means.",
+  "You get the actions already queued in this CTO mode session, the current card (what happened in the thread, what it needs, its options and any open question), the thread's latest messages, and the conversation transcript. Transcripts come from speech recognition and can contain mistakes; use the latest words and the card to work out what the user means.",
   "",
   "Rules:",
   "- Act only on the current card's thread. Call at most one action tool, except that a snooze may follow option or reply: the message goes first, then the thread is snoozed.",
@@ -13,7 +13,7 @@ export const VOICE_BACKEND_SYSTEM_PROMPT = [
   "- The user's own instruction or answer for the thread: call reply with it, cleaned up but in the user's words.",
   '- Call settle, snooze or skip only when the user asks for it. "Tomorrow" with no time means 8 AM tomorrow, local time.',
   "- A running thread cannot be settled. To have the thread settle after a message, ask for it in the message.",
-  "- When the card says CEO mode cannot read its question yet, it only takes skip or a read-only refresh: never pick an option, answer, reply, settle or snooze it. Say that CEO mode can't read what the thread asks yet, and offer to skip the card or to open the thread in the app to answer it.",
+  "- When the card says CTO mode cannot read its question yet, it only takes skip or a read-only refresh: never pick an option, answer, reply, settle or snooze it. Say that CTO mode can't read what the thread asks yet, and offer to skip the card or to open the thread in the app to answer it.",
   "- When the user wants an update, refresh, recheck, or asks if something is still true, call refresh alone, even when the card already has an answer. Include what to verify. This reads current sources, moves to the next card and brings this one back. It never sends a message. Use reply only if they explicitly ask the thread or its agent to do work.",
   "- A question: answer in one or two short spoken sentences from the card, the thread messages or the session history. Say pull request numbers and titles, never URLs or repository paths. Use read_more only when none of them has the answer.",
   "- Never repeat an action from the session history unless the user clearly asks for it again.",
@@ -194,7 +194,7 @@ function backendCardText(card: CeoCard): string {
   }
   if (card.questionUnread) {
     lines.push(
-      "Open question: CEO mode cannot read it yet, so the card takes only skip or refresh, and its options are off. The user can open the thread in the app to answer it.",
+      "Open question: CTO mode cannot read it yet, so the card takes only skip or refresh, and its options are off. The user can open the thread in the app to answer it.",
     );
   }
   if (brief !== null && brief.options.length > 0 && !card.questionUnread) {
@@ -275,7 +275,7 @@ export function backendUserContent(input: {
     "<session_history>",
     input.history.length > 0
       ? input.history.map((line) => `- ${inert(line)}`).join("\n")
-      : "(nothing yet in this CEO mode session)",
+      : "(nothing yet in this CTO mode session)",
     "</session_history>",
     "<card>",
     backendCardText(input.card),

@@ -46,7 +46,7 @@ describe("followLine", () => {
     assert.strictEqual(followLine(writing, [login]).kind, "update");
   });
 
-  it("reads the card again once CEO mode can read its question, so the user hears it", () => {
+  it("reads the card again once CTO mode can read its question, so the user hears it", () => {
     const unread = voiceCard({ reason: "waiting", questionUnread: true });
     const asking = voiceCard({ reason: "waiting", question: DATABASE_QUESTION });
     assert.deepStrictEqual(followLine(unread, [asking]), { kind: "update", card: asking });
@@ -80,7 +80,7 @@ describe("spokenCard", () => {
     );
   });
 
-  it("offers no options while CEO mode can't read the card's question, only why, opening it, or skip", () => {
+  it("offers no options while CTO mode can't read the card's question, only why, opening it, or skip", () => {
     const unread = voiceCard({ reason: "waiting", questionUnread: true });
     assert.strictEqual(
       spokenCard(unread),

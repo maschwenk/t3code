@@ -83,7 +83,7 @@ export const layerThreadTools = Layer.effect(
       open: Effect.fn("BriefThreadTools.open")(function* (threadId) {
         const session = yield* Effect.acquireRelease(
           auth.issueMcpClientSession({
-            label: "CEO mode brief writer",
+            label: "CTO mode brief writer",
             access: "read-only",
             peerLink: false,
             client: { deviceType: "bot" },

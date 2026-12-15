@@ -286,7 +286,7 @@ const KEYBINDING_GROUPS = [
     prefixes: ["theme", "appearance", "themeEditor"],
   },
   { id: "scripts", title: msg("Project scripts"), prefixes: ["script"] },
-  { id: "ceoMode", title: msg("CEO mode"), prefixes: ["ceo"] },
+  { id: "ceoMode", title: msg("CTO mode"), prefixes: ["ceo"] },
 ] as const;
 const OTHER_KEYBINDING_GROUP = {
   id: "other",
@@ -556,12 +556,12 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.popout": msg("Thread: Pop Out into Window"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),
-  "ceo.settle": msg("CEO mode: Settle"),
-  "ceo.snooze": msg("CEO mode: Snooze to 8 AM"),
-  "ceo.skip": msg("CEO mode: Skip"),
-  "ceo.open": msg("CEO mode: Open thread"),
-  "ceo.reply": msg("CEO mode: Reply"),
-  "ceo.mic": msg("CEO mode: Microphone"),
+  "ceo.settle": msg("CTO mode: Settle"),
+  "ceo.snooze": msg("CTO mode: Snooze to 8 AM"),
+  "ceo.skip": msg("CTO mode: Skip"),
+  "ceo.open": msg("CTO mode: View thread"),
+  "ceo.reply": msg("CTO mode: Reply"),
+  "ceo.mic": msg("CTO mode: Microphone"),
 };
 
 // Whole labels: search titles keep the encoded message, which cannot nest another one.
@@ -599,7 +599,7 @@ export function commandLabel(command: KeybindingCommand, resolve: MessageResolve
     return resolve(msg`Model Picker: Jump: ${{ n: raw.slice("modelPicker.jump.".length) }}`);
   }
   if (raw.startsWith("ceo.option.")) {
-    return resolve(msg`CEO mode: Answer ${{ n: raw.slice("ceo.option.".length) }}`);
+    return resolve(msg`CTO mode: Answer ${{ n: raw.slice("ceo.option.".length) }}`);
   }
   if (raw.startsWith("script.") && raw.endsWith(".run")) {
     return resolve(

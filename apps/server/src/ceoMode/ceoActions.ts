@@ -21,9 +21,9 @@ import { quickReplyCommand, type QuickReplyThreadView } from "../push/quickRepli
 export interface CeoCardContext {
   readonly threadId: ThreadId;
   readonly runId: RunId | null;
-  /** The question or approval the thread waits on, once CEO mode has read it. */
+  /** The question or approval the thread waits on, once CTO mode has read it. */
   readonly question: CeoPendingQuestion | null;
-  /** The thread waits on a question or approval CEO mode has not read, or cannot read. */
+  /** The thread waits on a question or approval CTO mode has not read, or cannot read. */
   readonly questionUnread: boolean;
   readonly options: ReadonlyArray<CeoBriefOption>;
   /** The thread is already settled, by an agent or an auto-settle rule, maybe too early. */
@@ -89,7 +89,7 @@ const choicePills = (question: CeoPendingQuestion): ReadonlyArray<NextStepPill> 
 
 const refused = (reason: string): CeoActionPlan => ({ kind: "refused", reason });
 
-const SIGN_OUT_REFUSAL = "CEO mode never signs a provider out. Send that from the thread.";
+const SIGN_OUT_REFUSAL = "CTO mode never signs a provider out. Send that from the thread.";
 const APPROVAL_REFUSAL = "Approvals are answered in the thread. Open it to approve or deny.";
 const IN_THREAD_REFUSAL = "This question can only be answered in the thread. Open it to answer.";
 const CHOICES_ONLY_REFUSAL =
@@ -134,7 +134,7 @@ export function planCeoAction(
   const question = card.question;
   if (question?.kind === "approval") return refused(APPROVAL_REFUSAL);
   const offered = optionPills(card.options);
-  // Leaving a settled thread settled sends nothing; CEO mode only stops asking about it.
+  // Leaving a settled thread settled sends nothing; CTO mode only stops asking about it.
   const settledPlan = (summary: string, outcome: NextStepOutcome): CeoActionPlan => {
     if (question !== null && question.answeredBy !== "message") {
       return refused(UNANSWERED_SETTLE_REFUSAL);

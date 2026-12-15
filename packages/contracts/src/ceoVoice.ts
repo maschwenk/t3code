@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /**
- * CEO mode's voice. The server holds one realtime voice session per client and relays audio over
+ * CTO mode's voice. The server holds one realtime voice session per client and relays audio over
  * the WebSocket: `ceo.voice.connect` streams server events to the client, and `ceo.voice.send`
  * carries the client's events up in order. The voice only talks; Claude, run by the server,
  * decides every action through `ceo.act`.
@@ -147,9 +147,9 @@ export class CeoVoiceError extends Schema.TaggedError<CeoVoiceError>()("CeoVoice
   override get message(): string {
     const base =
       this.reason === "not_configured"
-        ? "CEO mode voice needs a realtime voice endpoint and its API key in Settings."
+        ? "CTO mode voice needs a realtime voice endpoint and its API key in Settings."
         : this.reason === "capped"
-          ? "CEO mode voice reached today's spending cap. Text mode until tomorrow."
+          ? "CTO mode voice reached today's spending cap. Text mode until tomorrow."
           : this.reason === "unknown_session"
             ? "That voice session ended."
             : "The realtime voice endpoint could not be reached.";

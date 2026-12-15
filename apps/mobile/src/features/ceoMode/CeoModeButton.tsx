@@ -10,8 +10,8 @@ import { ceoModeEnvironment, useCeoModeEnvironments, useCeoViewResubscribes } fr
 import { useCeoWrapUp } from "./ceoWrapUp";
 
 /**
- * The way into CEO mode, at the top of the Threads list: how many cards wait on the first machine
- * that has CEO mode on. It shows only where the machine offers CEO mode and its Labs switch is on.
+ * The way into CTO mode, at the top of the Threads list: how many cards wait on the first machine
+ * that has CTO mode on. It shows only where the machine offers CTO mode and its Labs switch is on.
  */
 export function CeoModeButton(props: {
   /** Off while another screen covers the list, so the count stops streaming. */
@@ -48,7 +48,7 @@ export function CeoModeButton(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityHint={gt`Opens CEO mode's cards`}
+      accessibilityHint={gt`Opens CTO mode's cards`}
       onPress={() =>
         navigation.navigate("CeoMode", { environmentId: String(target.environmentId) })
       }
@@ -63,7 +63,7 @@ export function CeoModeButton(props: {
       </View>
       <View className="min-w-0 flex-1">
         <AppText textRole="body" className="font-t3-semibold">
-          {gt`CEO mode`}
+          {gt`CTO mode`}
         </AppText>
         <AppText textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
           {detail}

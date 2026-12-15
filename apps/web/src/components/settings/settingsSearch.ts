@@ -683,7 +683,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "ceo-mode",
-    title: msg("CEO mode"),
+    title: msg("CTO mode"),
     fork: true,
     ceoModeOnly: true,
     to: "/settings/labs",
@@ -696,18 +696,18 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "ceo-brief-model",
-    title: msg("CEO mode brief model"),
+    title: msg("CTO mode brief model"),
     fork: true,
     ceoModeOnly: true,
     to: "/settings/labs",
-    // Shown only while CEO mode is on, so search lands on the switch that turns it on.
+    // Shown only while CTO mode is on, so search lands on the switch that turns it on.
     targetId: "ceo-mode",
     scope: "environment-defaults",
     searchTerms: [msg("card brief writer model opus summary")],
   },
   {
     id: "ceo-read-ahead",
-    title: msg("CEO mode read-ahead"),
+    title: msg("CTO mode read-ahead"),
     fork: true,
     ceoModeOnly: true,
     to: "/settings/labs",
@@ -717,7 +717,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "ceo-brief-notes",
-    title: msg("CEO mode brief notes"),
+    title: msg("CTO mode brief notes"),
     fork: true,
     ceoModeOnly: true,
     to: "/settings/labs",
@@ -733,7 +733,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     targetId: "ceo-mode",
     scope: "environment-defaults",
-    searchTerms: [msg("CEO mode voice talk speak realtime base url")],
+    searchTerms: [msg("CTO mode voice talk speak realtime base url")],
   },
   {
     id: "ceo-voice-api-key",
@@ -743,7 +743,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     targetId: "ceo-mode",
     scope: "environment-defaults",
-    searchTerms: [msg("CEO mode voice talk speak realtime secret token credential")],
+    searchTerms: [msg("CTO mode voice talk speak realtime secret token credential")],
   },
   {
     id: "ceo-voice-name",
@@ -753,7 +753,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     targetId: "ceo-mode",
     scope: "environment-defaults",
-    searchTerms: [msg("CEO mode voice speaker sound name cedar")],
+    searchTerms: [msg("CTO mode voice speaker sound name cedar")],
   },
   {
     id: "ceo-voice-daily-cap",
@@ -763,7 +763,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     targetId: "ceo-mode",
     scope: "environment-defaults",
-    searchTerms: [msg("CEO mode voice cost limit dollars budget spend per day")],
+    searchTerms: [msg("CTO mode voice cost limit dollars budget spend per day")],
   },
   {
     id: "background-compaction-beta",

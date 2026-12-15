@@ -69,7 +69,7 @@ describe("planVoiceAction", () => {
     assert.isNull(planVoiceAction([call("choice", { number: 1 })], approval, NOW_MS).act);
   });
 
-  it("takes only a skip while CEO mode can't read the card's question, and says why with its words", () => {
+  it("takes only a skip while CTO mode can't read the card's question, and says why with its words", () => {
     const unread = voiceCard({ reason: "waiting", questionUnread: true });
     for (const refused of [
       call("settle", {}),

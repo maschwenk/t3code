@@ -1,22 +1,56 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
+import { ArrowLeftIcon, ExternalLinkIcon } from "lucide-react";
 
 import { ComposerHandleContext } from "../../composerHandleContext";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../../state/shell";
+import { Button } from "../ui/button";
+import { Sheet, SheetPopup, SheetTitle } from "../ui/sheet";
 import ChatView from "../ChatView";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { useOpenThreadFamily } from "../ThreadRouteView";
 
-/**
- * The current card's thread beside it: the same chat as anywhere, opened at its last reply, so the
- * details are a glance away. Its diffs and shell commands open the full thread view.
- */
-export function CeoThreadPane(props: {
+interface ThreadPaneProps {
   readonly threadRef: ScopedThreadRef;
   readonly onOpenFull: () => void;
-}) {
+}
+
+export function CeoThreadPane(
+  props: ThreadPaneProps & {
+    readonly title: string;
+    readonly onClose: () => void;
+  },
+) {
+  return (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <SheetPopup className="w-full max-w-5xl" showCloseButton={false}>
+        <div className="flex shrink-0 items-center gap-3 border-b px-3 py-2">
+          <Button variant="ghost" size="sm" onClick={props.onClose}>
+            <ArrowLeftIcon aria-hidden />
+            <T>Back to decision</T>
+          </Button>
+          <SheetTitle className="min-w-0 flex-1 max-sm:sr-only">
+            <span className="block truncate">{props.title}</span>
+          </SheetTitle>
+          <Button className="ms-auto" variant="ghost-muted" size="sm" onClick={props.onOpenFull}>
+            <T>Open thread</T>
+            <ExternalLinkIcon aria-hidden />
+          </Button>
+        </div>
+        <ThreadContent threadRef={props.threadRef} onOpenFull={props.onOpenFull} />
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+function ThreadContent(props: ThreadPaneProps) {
   const gt = useGT();
   const shell = useQuietThreadShell(props.threadRef);
   const snapshotLoaded = useEnvironmentShellHasSnapshot(props.threadRef.environmentId);
@@ -37,7 +71,6 @@ export function CeoThreadPane(props: {
   return (
     // The attribute is how the embedded chat knows the keyboard is meant for it.
     <div data-side-chat-pane className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {/* A background thread keeps its own digit shortcuts off, so 1 to 4 answer the card. */}
       <BackgroundThreadContext value>
         <ComposerHandleContext value={null}>
           <ChatView

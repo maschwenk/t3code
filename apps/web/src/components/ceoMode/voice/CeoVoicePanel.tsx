@@ -278,7 +278,7 @@ function CeoMicProblemText({ problem }: { readonly problem: CeoMicProblem }) {
   }
 }
 
-/** Why the page went back to text: today's cap, no endpoint set up, CEO mode switched off. */
+/** Why the page went back to text: today's cap, no endpoint set up, CTO mode switched off. */
 export function CeoVoiceStoppedNote(props: {
   readonly ended: CeoVoiceView;
   readonly onDismiss: () => void;
@@ -290,15 +290,15 @@ export function CeoVoiceStoppedNote(props: {
     switch (reason) {
       case "capped":
         // No amount: the cap that stopped it can be newer than the last spend report.
-        return gt`Voice reached today's spending cap, so CEO mode is back to text until tomorrow.`;
+        return gt`Voice reached today's spending cap, so CTO mode is back to text until tomorrow.`;
       case "not_configured":
         return gt`Voice isn't set up on this machine yet: it needs a realtime voice endpoint and an API key.`;
       case "disabled":
-        return gt`CEO mode was switched off on this machine.`;
+        return gt`CTO mode was switched off on this machine.`;
       case "unauthorized":
         return gt`This connection isn't allowed to use voice.`;
       default:
-        return gt`Voice stopped, so CEO mode is back to text.`;
+        return gt`Voice stopped, so CTO mode is back to text.`;
     }
   })();
   return (

@@ -11,7 +11,7 @@ import { CeoModeError, type CeoCard, type EnvironmentId } from "@t3tools/contrac
 import * as Schema from "effect/Schema";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { CrownIcon } from "lucide-react";
+import { ChevronDownIcon, CrownIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { isElectron } from "../../env";
@@ -22,7 +22,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { useRecordThreadVisit } from "../chat/ThreadVisitWatermark";
+import { ThreadVisitWatermark, useRecordThreadVisit } from "../chat/ThreadVisitWatermark";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
@@ -42,7 +42,7 @@ import { useCeoVoice } from "./voice/useCeoVoice";
 
 const isCeoModeError = Schema.is(CeoModeError);
 
-/** CEO mode: one stalled thread at a time, the card on the right and the thread itself on the left. */
+/** CTO mode shows one decision at a time. */
 export function CeoModePage() {
   const environmentId = useCeoEnvironmentId();
   return (
@@ -62,12 +62,12 @@ function CeoModeHeader(props: { readonly children?: ReactNode }) {
     <WorkspacePageHeader electron={isElectron} className="relative border-b bg-background">
       {/* At phone width the count and the mode switch need the room; screen readers keep the title. */}
       <WorkspaceBreadcrumb
-        ariaLabel={gt`CEO mode breadcrumb`}
+        ariaLabel={gt`CTO mode breadcrumb`}
         className={props.children === undefined ? "" : "max-sm:sr-only"}
       >
         <WorkspaceBreadcrumbItem current>
           <h1 className="truncate">
-            <T>CEO mode</T>
+            <T>CTO mode</T>
           </h1>
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
@@ -93,14 +93,14 @@ function CeoModeUnavailable() {
               </EmptyTitle>
               <EmptyDescription>
                 <T>
-                  CEO mode shows up once this app is connected to the machine running your threads.
+                  CTO mode shows up once this app is connected to the machine running your threads.
                 </T>
               </EmptyDescription>
             </>
           ) : (
             <>
               <EmptyTitle>
-                <T>CEO mode is off</T>
+                <T>CTO mode is off</T>
               </EmptyTitle>
               <EmptyDescription>
                 <T>
@@ -139,8 +139,8 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const live = useEnvironmentQuery(ceoMode.live({ environmentId, input: {} }));
   const canAct = useAtomValue(ceoMode.act.permissionAtom(environmentId));
-  const act = useAtomCommand(ceoMode.act, { label: "CEO mode card action", reportFailure: false });
-  const undo = useAtomCommand(ceoMode.undo, { label: "CEO mode undo", reportFailure: false });
+  const act = useAtomCommand(ceoMode.act, { label: "CTO mode card action", reportFailure: false });
+  const undo = useAtomCommand(ceoMode.undo, { label: "CTO mode undo", reportFailure: false });
   const voiceAvailable = useCeoVoiceAvailable(environmentId);
   const [viewMode, setViewMode] = useCeoViewMode(voiceAvailable);
   const recordVisit = useRecordThreadVisit();
@@ -173,6 +173,9 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   // While voice is on, the screen shows the card it is on, so what is said acts on what is shown.
   const shown = useCeoShownCard(line, voiceView?.card?.threadId ?? null);
   const card = shown.card;
+  const [showActivity, setShowActivity] = useState(false);
+  // Keep the thread the user opened even if voice moves on while they are reading it.
+  const [viewing, setViewing] = useState<CeoCard | null>(null);
   const pickMode = (mode: CeoViewMode) => {
     setVoiceStopped(null);
     setViewMode(mode);
@@ -192,13 +195,23 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
       <CeoModeHeader>
         {line === null ? null : (
           // At phone width the mode switch needs the room, so only the count of cards stays.
-          <p className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
-            {gt`${{ toGo: line.toGo }} to go`}
-            <span className="max-sm:hidden">
-              {" "}
-              <span aria-hidden>·</span> {gt`${{ working: line.working }} working`}
+          <Button
+            size="sm"
+            variant="ghost-muted"
+            className="min-w-0 shrink [-webkit-app-region:no-drag]"
+            title={gt`Activity`}
+            aria-expanded={showActivity}
+            onClick={() => setShowActivity((visible) => !visible)}
+          >
+            <span className="truncate tabular-nums">
+              {gt`${{ toGo: line.toGo }} to go`}
+              <span className="max-sm:hidden">
+                {" "}
+                <span aria-hidden>·</span> {gt`${{ working: line.working }} working`}
+              </span>
             </span>
-          </p>
+            <ChevronDownIcon aria-hidden className={showActivity ? "rotate-180" : undefined} />
+          </Button>
         )}
         <div className="min-w-0 flex-1" />
         <span className="shrink-0 [-webkit-app-region:no-drag]">
@@ -209,7 +222,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
           />
         </span>
       </CeoModeHeader>
-      <CeoMotivatorsSlot fleet={fleet} line={line} />
+      {showActivity ? <CeoMotivatorsSlot fleet={fleet} line={line} /> : null}
       {voiceStopped === null ? null : (
         <CeoVoiceStoppedNote ended={voiceStopped} onDismiss={() => setVoiceStopped(null)} />
       )}
@@ -219,7 +232,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
           role="alert"
         >
           <p className="min-w-0 flex-1">
-            {gt`Lost touch with CEO mode, so this is the last line it sent: ${{ error: live.error }}`}
+            {gt`Lost touch with CTO mode, so this is the last line it sent: ${{ error: live.error }}`}
           </p>
           <Button size="xs" variant="outline" onClick={live.refresh}>
             <T>Reconnect</T>
@@ -230,7 +243,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
         <Empty className="flex-1">
           <EmptyHeader>
             <EmptyTitle>
-              <T>CEO mode was turned off</T>
+              <T>CTO mode was turned off</T>
             </EmptyTitle>
             <EmptyDescription>
               <T>
@@ -248,27 +261,71 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
           {live.error}
         </p>
       ) : (
-        <div className="flex min-h-0 min-w-0 flex-1">
-          {/* Below md there is room for one thing, and the card is that thing. */}
-          {card === null ? null : (
-            <div className="hidden min-h-0 min-w-0 flex-1 flex-col border-r md:flex">
-              <CeoVisitAfterDwell threadId={card.threadId}>
-                <CeoThreadPane
-                  threadRef={scopeThreadRef(environmentId, card.threadId)}
-                  onOpenFull={() => openThread(card)}
-                />
-              </CeoVisitAfterDwell>
-            </div>
+        <section
+          aria-label={gt`Card`}
+          className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col"
+        >
+          {card === null || viewing !== null ? null : (
+            <CeoVisitAfterDwell threadId={card.threadId}>
+              <ThreadVisitWatermark threadRef={scopeThreadRef(environmentId, card.threadId)} />
+            </CeoVisitAfterDwell>
           )}
-          <aside
-            aria-label={gt`Card`}
-            className={
-              card === null
-                ? "flex min-h-0 min-w-0 flex-1 flex-col"
-                : "flex min-h-0 w-full min-w-0 flex-col md:w-[26rem] md:shrink-0 lg:w-[30rem]"
+          {viewing === null ? null : (
+            <CeoThreadPane
+              title={viewing.title}
+              threadRef={scopeThreadRef(environmentId, viewing.threadId)}
+              onOpenFull={() => openThread(viewing)}
+              onClose={() => setViewing(null)}
+            />
+          )}
+          <CeoCardView
+            line={line}
+            shown={shown}
+            keybindings={keybindings}
+            canAct={canAct}
+            act={async (target, action, via) =>
+              outcomeOf(
+                await act({
+                  environmentId,
+                  input: {
+                    threadId: target.threadId,
+                    briefKey: target.briefKey,
+                    action,
+                    via,
+                    source: "web",
+                    clientActionId: randomUUID(),
+                  },
+                }),
+                failedAction,
+                resolve,
+              )
             }
-          >
-            {viewMode === "text" ? null : (
+            undo={async (actionId) =>
+              outcomeOf(
+                await undo({ environmentId, input: { actionId } }),
+                gt`The undo did not reach the machine.`,
+                resolve,
+              )
+            }
+            onOpenThread={setViewing}
+            onWorkStarted={launchCardIntoFleet}
+            onAnswered={(target) => recordVisit(scopeThreadRef(environmentId, target.threadId))}
+            onGesture={() => {
+              armCeoChime();
+              voice.unlock();
+            }}
+            onEngage={voice.wake}
+            chime={playCeoChime}
+            onMicToggle={
+              viewMode === "text"
+                ? undefined
+                : () => pickMode(viewMode === "voice" ? "read_aloud" : "voice")
+            }
+            voiceActions={voiceView?.actions}
+            tally={tally}
+          />
+          {viewMode === "text" ? null : (
+            <div className="max-h-[40%] shrink-0 overflow-y-auto border-t">
               <CeoVoicePanel
                 view={voiceView}
                 paused={voice.paused}
@@ -282,55 +339,9 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 onResume={voice.resume}
                 onRetry={voice.retry}
               />
-            )}
-            <CeoCardView
-              line={line}
-              shown={shown}
-              keybindings={keybindings}
-              canAct={canAct}
-              act={async (target, action, via) =>
-                outcomeOf(
-                  await act({
-                    environmentId,
-                    input: {
-                      threadId: target.threadId,
-                      briefKey: target.briefKey,
-                      action,
-                      via,
-                      source: "web",
-                      clientActionId: randomUUID(),
-                    },
-                  }),
-                  failedAction,
-                  resolve,
-                )
-              }
-              undo={async (actionId) =>
-                outcomeOf(
-                  await undo({ environmentId, input: { actionId } }),
-                  gt`The undo did not reach the machine.`,
-                  resolve,
-                )
-              }
-              onOpenThread={openThread}
-              onWorkStarted={launchCardIntoFleet}
-              onAnswered={(target) => recordVisit(scopeThreadRef(environmentId, target.threadId))}
-              onGesture={() => {
-                armCeoChime();
-                voice.unlock();
-              }}
-              onEngage={voice.wake}
-              chime={playCeoChime}
-              onMicToggle={
-                viewMode === "text"
-                  ? undefined
-                  : () => pickMode(viewMode === "voice" ? "read_aloud" : "voice")
-              }
-              voiceActions={voiceView?.actions}
-              tally={tally}
-            />
-          </aside>
-        </div>
+            </div>
+          )}
+        </section>
       )}
     </div>
   );
@@ -343,15 +354,15 @@ function CeoModeSwitch(props: {
 }) {
   const gt = useGT();
   const modes = [
-    { value: "text", label: gt({ context: "CEO mode: answer by tapping and typing" })`Text` },
+    { value: "text", label: gt({ context: "CTO mode: answer by tapping and typing" })`Text` },
     { value: "read_aloud", label: gt`Read aloud` },
-    { value: "voice", label: gt({ context: "CEO mode: talk and listen" })`Voice` },
+    { value: "voice", label: gt({ context: "CTO mode: talk and listen" })`Voice` },
   ] as const;
   // Hidden where the machine cannot relay voice: one choice is no choice.
   if (props.ready.size < 2) return null;
   return (
     <ToggleGroup
-      aria-label={gt`How CEO mode talks to you`}
+      aria-label={gt`How CTO mode talks to you`}
       variant="segmented"
       value={[props.mode]}
       onValueChange={(next) => {

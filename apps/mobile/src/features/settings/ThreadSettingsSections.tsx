@@ -98,7 +98,7 @@ export function SettingsLabsRouteScreen() {
           description={gt`After a turn ends, a small model offers your likely next messages as buttons above the message box. Tap to send; long-press to edit first.`}
         />
         <MachineBetaSection
-          title={gt`CEO mode`}
+          title={gt`CTO mode`}
           icon="square.on.square"
           capability="ceoMode"
           setting="ceoModeEnabled"

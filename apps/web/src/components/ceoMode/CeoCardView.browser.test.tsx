@@ -18,7 +18,7 @@ import {
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
-import { type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -35,6 +35,7 @@ import {
   type CeoWorkStarted,
   useCeoShownCard,
 } from "./CeoCardView";
+import { CeoThreadPane } from "./CeoThreadPane";
 import { type CeoSessionTallyStore, createCeoSessionTally } from "./ceoSessionTally";
 import {
   CEO_VISIT_DWELL_MS,
@@ -212,7 +213,7 @@ function refusalOf(target: CeoCard, action: CeoCardAction): string | null {
 }
 
 /**
- * Stands in for the machine's CEO mode: answers card calls the way the server does (an answered
+ * Stands in for the machine's CTO mode: answers card calls the way the server does (an answered
  * card leaves the line during its undo window, a skip goes to the back, what the thread cannot
  * take is turned down) and lets a test push the line another device or a finished thread would
  * produce.
@@ -452,7 +453,7 @@ function finishedThreads(ids: ReadonlyArray<string>): () => ReadonlyArray<string
     ids.map((id) => appAtomRegistry.get(shellAtom(shellKey(visitRef(id))))?.lastVisitedAt);
 }
 
-/** CEO mode's page as far as visits go: the thread beside the card, and answers recorded. */
+/** CTO mode's page as far as visits go: the card's visit watermark, and answers recorded. */
 function VisitingPage(props: { readonly server: FakeCeoServer }) {
   const recordVisit = useRecordThreadVisit();
   return (
@@ -572,9 +573,11 @@ describe("CeoCardView with voice on", () => {
     expect(micToggles).not.toHaveBeenCalled();
     expect(engaged).not.toHaveBeenCalled();
 
-    // O, or the Open thread button, leaves for the thread and wakes nothing on the way out.
+    // O, or the View thread button, leaves for the thread and wakes nothing on the way out.
     await userEvent.keyboard("o");
-    await screen.getByRole("button", { name: /Open thread/ }).click();
+    const viewThread = screen.getByRole("button", { name: /View thread/ });
+    await expect.element(viewThread).toHaveAttribute("aria-haspopup", "dialog");
+    await viewThread.click();
     expect(opened).toHaveBeenCalledTimes(2);
     expect(engaged).not.toHaveBeenCalled();
 
@@ -609,6 +612,50 @@ describe("CeoCardView with voice on", () => {
 });
 
 describe("CeoCardView", () => {
+  it("keeps the decision and its draft while the thread is open and ignores option keys until return", async () => {
+    const target = card("thread-view", "Ship the login fix", {
+      brief: readyBrief("thread-view", "The login fix passed.", ["Ship it", "Hold it"]),
+    });
+    const server = new FakeCeoServer(line([target]));
+    function Decision() {
+      const [viewing, setViewing] = useState<CeoCard | null>(null);
+      return (
+        <>
+          <Harness server={server} onOpenThread={setViewing} />
+          {viewing === null ? null : (
+            <CeoThreadPane
+              title={viewing.title}
+              threadRef={visitRef(viewing.threadId)}
+              onClose={() => setViewing(null)}
+              onOpenFull={() => undefined}
+            />
+          )}
+        </>
+      );
+    }
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <Decision />
+      </AppAtomRegistryProvider>,
+    );
+    const thread = page.getByRole("dialog", { name: target.title });
+    await expect.element(thread).not.toBeInTheDocument();
+    const draft = screen.getByRole("textbox", { name: /Ask your assistant/ });
+    await draft.fill("Check CI");
+    await screen.getByRole("button", { name: "View thread" }).click();
+    await expect.element(thread).toBeVisible();
+    const back = thread.getByRole("button", { name: "Back to decision" });
+    (back.element() as HTMLElement).focus();
+    await userEvent.keyboard("1");
+    await back.click();
+    await expect.element(thread).not.toBeInTheDocument();
+    await expect.element(draft).toHaveValue("Check CI");
+    expect(server.acts).toEqual([
+      { threadId: target.threadId, action: { kind: "open" }, via: "tap" },
+    ]);
+  });
+
   it("walks the line with keys: numbers answer, letters run the fixed actions, typing in the reply box stays text", async () => {
     const question: CeoPendingQuestion = {
       requestId: RuntimeRequestId.make("request-1"),
@@ -777,7 +824,7 @@ describe("CeoCardView", () => {
     for (const name of ["Settle", "Snooze to 8 AM", "Reply"]) {
       await expect.element(screen.getByRole("button", { name, exact: true })).toBeDisabled();
     }
-    for (const name of ["Skip", "Open thread"]) {
+    for (const name of ["Skip", "View thread"]) {
       await expect.element(screen.getByRole("button", { name, exact: true })).toBeEnabled();
     }
     await expect.element(screen.getByRole("list", { name: "Answers" })).not.toBeInTheDocument();
@@ -786,7 +833,7 @@ describe("CeoCardView", () => {
     await expect.element(screen.getByRole("textbox", { name: /Reply to/ })).not.toBeInTheDocument();
     expect(server.acts).toEqual([]);
 
-    // CEO mode reads the question, one the next message answers, and sends the line again.
+    // CTO mode reads the question, one the next message answers, and sends the line again.
     server.push(
       line([
         {
@@ -1001,7 +1048,7 @@ describe("CeoCardView", () => {
       await expect.element(screen.getByRole("button", { name, exact: true })).toBeDisabled();
     }
     await expect
-      .element(screen.getByRole("button", { name: "Open thread", exact: true }))
+      .element(screen.getByRole("button", { name: "View thread", exact: true }))
       .toBeEnabled();
     await expect.element(screen.getByRole("list", { name: "Answers" })).not.toBeInTheDocument();
     await userEvent.keyboard("szr1");
@@ -1397,14 +1444,14 @@ class FakeVoiceActions {
   }
 }
 
-/** CEO mode's page as far as the voice's visits go. */
+/** CTO mode's page as far as the voice's visits go. */
 function VoiceVisitingPage(props: { readonly voice: FakeVoiceActions }) {
   const visitOnVoiceAction = useCeoVoiceActionVisit(VISITS_ENVIRONMENT);
   useEffect(() => props.voice.subscribe(visitOnVoiceAction), [props.voice, visitOnVoiceAction]);
   return null;
 }
 
-describe("CEO mode voice actions", () => {
+describe("CTO mode voice actions", () => {
   it("visit a thread at once when the voice answers its card, even with the window in the back, but not when the voice skips it or changes nothing", async () => {
     const lastVisitedAt = finishedThreads([
       "thread-voice-answered",

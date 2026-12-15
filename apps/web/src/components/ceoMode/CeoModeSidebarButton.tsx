@@ -13,7 +13,7 @@ import { armCeoChime } from "./ceoChime";
 const selectToGo = (result: AsyncResult.AsyncResult<CeoModeView, unknown>) =>
   AsyncResult.getOrElse(result, () => null)?.line?.toGo ?? null;
 
-/** Opens CEO mode from the top of the thread list, with how many cards wait in its line. */
+/** Opens CTO mode from the top of the thread list, with how many cards wait in its line. */
 export function CeoModeSidebarButton(props: { readonly onOpen?: () => void }) {
   const environmentId = useCeoEnvironmentId();
   if (environmentId === null) return null;
@@ -33,7 +33,7 @@ function CeoModeSidebarButtonFor(props: {
   const waiting = toGo ?? 0;
   return (
     <SidebarHeaderIconButton
-      label={waiting === 0 ? gt`CEO mode` : gt`CEO mode, ${{ count: waiting }} to go`}
+      label={waiting === 0 ? gt`CTO mode` : gt`CTO mode, ${{ count: waiting }} to go`}
       onClick={() => {
         armCeoChime();
         props.onOpen?.();

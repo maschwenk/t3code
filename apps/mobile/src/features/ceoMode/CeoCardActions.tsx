@@ -63,7 +63,7 @@ export function CeoFixedActions(props: {
       <FixedAction
         icon="arrow.up.right"
         label={gt({ context: "verb, open a thread" })`Open`}
-        hint={gt`Leaves CEO mode and opens the thread.`}
+        hint={gt`Leaves CTO mode and opens the thread.`}
         onPress={props.onOpen}
       />
       <FixedAction

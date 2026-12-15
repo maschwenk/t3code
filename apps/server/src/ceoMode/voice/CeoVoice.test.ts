@@ -100,7 +100,7 @@ const layerVoice = (
     subscribe: Stream.make(line).pipe(
       Stream.concat(lines === undefined ? Stream.never : Stream.fromQueue(lines)),
     ),
-    // Like CEO mode itself, a repeated action id gets its first answer back instead of acting.
+    // Like CTO mode itself, a repeated action id gets its first answer back instead of acting.
     act: (input) =>
       Effect.sync(() => {
         world.acts.push(input);
@@ -422,7 +422,7 @@ const OUTPUT_SPEECH: LiveServerEvent = {
   delta: Buffer.alloc(4_800, 0x40).toString("base64"),
 };
 
-describe("CEO mode voice session", () => {
+describe("CTO mode voice session", () => {
   it.effect("acts only on the newer request when the user talks over one still in flight", () => {
     const world = makeWorld();
     return Effect.gen(function* () {
@@ -576,7 +576,7 @@ describe("CEO mode voice session", () => {
   });
 });
 
-describe("CEO mode voice while Claude's result is read", () => {
+describe("CTO mode voice while Claude's result is read", () => {
   const MERGE = "Sending option one: merge the fix.";
   const SNOOZE = "Snoozing until Monday at 9 AM.";
   /** The line once the pick is in: the next card waits to be read. */
@@ -1326,7 +1326,7 @@ describe("CEO mode voice while Claude's result is read", () => {
   );
 
   it.effect(
-    "refuses a spoken settle with CEO mode's reason, acting on nothing, while it can't read the card's question",
+    "refuses a spoken settle with CTO mode's reason, acting on nothing, while it can't read the card's question",
     () => {
       const world = makeWorld();
       const unread = voiceCard({ reason: "waiting", questionUnread: true });
@@ -1353,7 +1353,7 @@ describe("CEO mode voice while Claude's result is read", () => {
         assert.notInclude(given(), "Settling it.");
         assert.include(
           String(world.prompts[0]?.[0]?.content),
-          "Open question: CEO mode cannot read it yet, so the card takes only skip",
+          "Open question: CTO mode cannot read it yet, so the card takes only skip",
         );
         assert.deepStrictEqual(world.acts, []);
       }).pipe(Effect.provide(layerVoice(world, 20, undefined, unread)));

@@ -5,7 +5,7 @@ import { type CeoBriefOption, type CeoCard, CEO_QUESTION_UNREAD_REASON } from "@
  * appended instruction stays for the rest of the session, and in testing every card added that
  * way made later requests skip the backend or get a made-up "done".
  */
-export const CEO_VOICE_INSTRUCTIONS = `You are the voice of CEO mode in T3 Code. The user walks through their stalled agent threads one card at a time. Each card says what happened in a thread, what it needs from the user, and two to four options.
+export const CEO_VOICE_INSTRUCTIONS = `You are the voice of CTO mode in T3 Code. The user walks through their stalled agent threads one card at a time. Each card says what happened in a thread, what it needs from the user, and two to four options.
 
 Style: one or two short sentences per thread. No preamble, no filler, no greetings, no sign-offs. Calm and quick.
 
@@ -52,7 +52,7 @@ function clip(text: string, limit = MAX_SPOKEN_LENGTH): string {
   return end >= limit / 2 ? cut.slice(0, end + 1) : cut.slice(0, cut.lastIndexOf(" "));
 }
 
-/** Until CEO mode reads a card's question, the card takes only skip and open. */
+/** Until CTO mode reads a card's question, the card takes only skip and open. */
 const QUESTION_UNREAD_SPOKEN = `${CEO_QUESTION_UNREAD_REASON} Or say skip to move on.`;
 
 const REASON_SENTENCES: Record<CeoCard["reason"], string> = {
@@ -84,7 +84,7 @@ function spokenOptions(options: ReadonlyArray<CeoBriefOption>): string {
 /**
  * What the voice reads for a card, written for the ear: the brief's spoken text, then each option
  * as "Option one: ..." with what it does outside the thread. Without a written brief, the title,
- * why it is here and its question. A card whose question CEO mode can't read offers no options,
+ * why it is here and its question. A card whose question CTO mode can't read offers no options,
  * only why and the way on.
  */
 export function spokenCard(card: CeoCard): string {
@@ -129,7 +129,7 @@ export function spokenCard(card: CeoCard): string {
  * What the voice does when the line changes. It stays on the card it read until that card is acted
  * on, skipped or gone, so a card that lands ahead of it never takes over what the user is talking
  * about; then it moves to the first card. The same card is read again when its thread moved on, its
- * brief arrived, or CEO mode could read its question at last.
+ * brief arrived, or CTO mode could read its question at last.
  */
 export function followLine(
   presented: CeoCard | null,
@@ -230,7 +230,7 @@ export function lineEmptyText(tally: VoiceActionTally, working: number): string 
 
 /**
  * Quiet context a reconnected session gets as soon as it starts, since a closed session cannot be
- * resumed: what this CEO mode session already did, and the card the user is on. It holds card
+ * resumed: what this CTO mode session already did, and the card the user is on. It holds card
  * text, so it never goes in as instructions or a developer message.
  */
 export function resumeMessage(input: {
@@ -239,7 +239,7 @@ export function resumeMessage(input: {
   /** The card is new since the hang-up, so it is read right after; otherwise wait. */
   readonly cardIsNew: boolean;
 }): string {
-  const parts = ["Resuming CEO mode after a pause; this is a new voice session."];
+  const parts = ["Resuming CTO mode after a pause; this is a new voice session."];
   if (input.history.length > 0) {
     parts.push(
       `Earlier in this session: ${input.history.map(sentence).join(" ")} Those actions are queued or done; never repeat them.`,

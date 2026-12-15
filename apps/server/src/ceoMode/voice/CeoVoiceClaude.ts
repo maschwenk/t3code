@@ -111,7 +111,7 @@ const REQUEST_BASE = {
 };
 
 /**
- * Claude for CEO mode's voice: through the Anthropic text generator in settings when there is
+ * Claude for CTO mode's voice: through the Anthropic text generator in settings when there is
  * one, else through the Claude CLI the way next-step pills run it, so a fresh install works.
  */
 export class CeoVoiceClaude extends Context.Service<
@@ -160,7 +160,7 @@ const make = Effect.gen(function* () {
     }
     const reply = yield* decodeReply(json).pipe(
       Effect.mapError(() =>
-        failed("The Anthropic text generator sent a reply CEO mode can't read."),
+        failed("The Anthropic text generator sent a reply CTO mode can't read."),
       ),
     );
     const endedAt = yield* Clock.currentTimeMillis;
