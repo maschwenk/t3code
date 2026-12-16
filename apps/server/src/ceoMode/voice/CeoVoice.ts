@@ -139,8 +139,8 @@ const TRANSCRIPT_SETTLE_MAX_MS = 800;
 /** The cap instead while nothing of the user's latest words is transcribed yet. */
 const TRANSCRIPT_WAIT_MAX_MS = 1_500;
 /**
- * A spoken request the user talked over never acts as it was decided: a newer hand-off replaces
- * it, or, when none comes this long after they stop, Claude decides it again with their words.
+ * Hold a spoken action for a replacement request or correction after mic activity. With no
+ * new words or hand-off, the original decision can finish once the mic has been quiet this long.
  */
 const INTERRUPT_WAIT_MS = 2_000;
 /**
@@ -207,8 +207,10 @@ interface Turn {
   readonly delegationId: string | null;
   readonly via: "voice" | "typed";
   readonly startedAt: number;
-  /** The user started talking after the hand-off: it waits to be replaced or decided again. */
+  /** Mic activity after the hand-off pauses the action while we listen for a correction. */
   interrupted: boolean;
+  /** Last user words included when asking about this request. */
+  transcriptVersion: number;
   /** Replaced or decided again: it never acts, and its result is not said. */
   cancelled: boolean;
   /** `ceo.act` was called: it finishes, and Undo covers a change of mind. */
@@ -489,8 +491,12 @@ const make = Effect.gen(function* () {
     let turnNumber = -1;
     let lastTurnKey = "";
     let line: CeoLine | null = null;
-    let presented: { readonly card: CeoCard; readonly spoken: string } | null = null;
-    let pendingRead: { readonly card: CeoCard; readonly kind: "new" | "update" } | null = null;
+    // The visible card accepts requests even when the microphone or a previous answer holds up audio.
+    let currentCard: CeoCard | null = null;
+    let pendingRead: "new" | "update" | null = null;
+    // Undefined until speech starts. Null means the user began speaking with an empty line.
+    let speechCard: CeoCard | null | undefined;
+    let transcriptVersion = 0;
     let lineEmptyPending = false;
     const history: Array<string> = [];
     let tally: VoiceActionTally = EMPTY_TALLY;
@@ -507,7 +513,9 @@ const make = Effect.gen(function* () {
           : Queue.offer(outbox, event).pipe(Effect.asVoid),
       );
     const emitState = Effect.suspend(() =>
-      phase === "ended" ? Effect.void : emit({ type: "state", state: phase, muted, note }),
+      phase === "ended"
+        ? Effect.void
+        : emit({ type: "state", state: phase, muted, note, working: activeTurns.size > 0 }),
     );
     const linkSeconds = (nowMs: number) =>
       link === null || linkUsage === null ? 0 : usageSeconds(linkUsage, nowMs);
@@ -755,6 +763,7 @@ const make = Effect.gen(function* () {
       nextPhase: "asleep" | "capped",
     ) {
       phase = nextPhase;
+      speechCard = undefined;
       speech = QUIET;
       buffered = [];
       keepEverything = false;
@@ -815,8 +824,8 @@ const make = Effect.gen(function* () {
       resumeNote = resume
         ? resumeMessage({
             history: history.slice(-HISTORY_LINES),
-            card: presented?.spoken ?? null,
-            cardIsNew: pendingRead?.kind === "new",
+            card: currentCard === null ? null : spokenCard(currentCard),
+            cardIsNew: pendingRead === "new",
           })
         : null;
       const session = {
@@ -897,23 +906,18 @@ const make = Effect.gen(function* () {
       }
     });
 
-    /** The voice left the request's card since it began, or something acted on that card. */
-    const cardMovedOn = (turn: Turn) => {
-      const current = presented?.card;
-      if (
-        current === undefined ||
-        current.threadId !== turn.card.threadId ||
-        current.briefKey !== turn.card.briefKey ||
-        (current.skipped && !turn.card.skipped)
-      ) {
-        return true;
-      }
-      return (actedOn.get(turn.card.threadId) ?? -1) >= turn.startedAt;
-    };
+    const stillShowing = (card: CeoCard) =>
+      currentCard !== null &&
+      currentCard.threadId === card.threadId &&
+      currentCard.briefKey === card.briefKey &&
+      !(currentCard.skipped && !card.skipped);
+
+    const cardMovedOn = (turn: Turn) =>
+      !stillShowing(turn.card) || (actedOn.get(turn.card.threadId) ?? -1) >= turn.startedAt;
 
     /** Acts once, only for a request that still stands, on the card it was about. */
     const actFor = Effect.fn("CeoVoice.actFor")(function* (turn: Turn, act: VoiceAct) {
-      // Talked over: it waits here until a newer request replaces it or it is decided again.
+      // A correction can arrive after the decision, while we are still listening.
       while (turn.interrupted && !turn.cancelled) yield* Effect.sleep("50 millis");
       return yield* Effect.uninterruptible(
         Effect.gen(function* () {
@@ -940,11 +944,14 @@ const make = Effect.gen(function* () {
       if (request.kind === "voice") yield* settleTranscript;
       const nowMs = yield* Clock.currentTimeMillis;
       const { card } = turn;
+      const now = yield* nowText;
+      const recent = yield* messagesFor(card);
+      turn.transcriptVersion = transcriptVersion;
       const userContent = backendUserContent({
-        now: yield* nowText,
+        now,
         history: history.slice(-HISTORY_LINES),
         card,
-        messages: yield* messagesFor(card),
+        messages: recent,
         turns: [...transcript],
         request,
       });
@@ -985,10 +992,18 @@ const make = Effect.gen(function* () {
       request: VoiceRequest,
       delegationId: string | null,
       nowMs: number,
-      card: CeoCard | undefined = presented?.card,
+      card: CeoCard | null = currentCard,
     ) {
-      if (card === undefined) {
-        return yield* say("There is no card right now; nothing changed.", delegationId, nowMs);
+      if (card === null) {
+        return yield* say(
+          "There is no card right now; nothing changed.",
+          delegationId,
+          nowMs,
+          true,
+        );
+      }
+      if (!stillShowing(card)) {
+        return yield* say("That card moved on. Nothing changed.", delegationId, nowMs, true);
       }
       const turn: Turn = {
         card,
@@ -996,11 +1011,13 @@ const make = Effect.gen(function* () {
         via: request.kind === "typed" ? "typed" : "voice",
         startedAt: nowMs,
         interrupted: false,
+        transcriptVersion,
         cancelled: false,
         acting: false,
         fiber: null,
       };
       activeTurns.add(turn);
+      if (activeTurns.size === 1) yield* emitState;
       turn.fiber = yield* turnLock
         .withPermits(1)(runTurn(turn, request))
         .pipe(
@@ -1026,12 +1043,11 @@ const make = Effect.gen(function* () {
       const unsaid = answer !== null && !answer.said && !answer.shown ? answer.text : null;
       const warning = deliveryWarnings.shift();
       if (warning !== undefined) return yield* say(warning, null, nowMs, true);
-      if (pendingRead !== null) {
-        const { card, kind } = pendingRead;
+      if (pendingRead !== null && currentCard !== null) {
+        const card = currentCard;
+        const kind = pendingRead;
         pendingRead = null;
-        lineEmptyPending = false;
         const spoken = spokenCard(card);
-        presented = { card, spoken };
         holdUntil = nowMs + SPEECH_START_HOLD_MS;
         lastActivity = nowMs;
         answer = null;
@@ -1041,7 +1057,6 @@ const make = Effect.gen(function* () {
         output = outputOpen(output);
         if (stalled) output = { ...output, droppingSince: nowMs };
         answerHeld = false;
-        markCard(card);
         // Quiet context asking for a word-for-word read, never an instruction; see CEO_VOICE_INSTRUCTIONS.
         yield* sendLive({
           type: "session.thinking.append",
@@ -1049,7 +1064,6 @@ const make = Effect.gen(function* () {
           delegation_id: null,
           content: cardReadContent(spoken, kind, unsaid),
         });
-        yield* emit({ type: "card", threadId: card.threadId, briefKey: card.briefKey });
         yield* messagesFor(card).pipe(Effect.forkIn(scope));
         return;
       }
@@ -1081,31 +1095,31 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const showing = presented;
-      const step = followLine(showing?.card ?? null, next.cards);
-      if (step.kind === "same") {
-        if (showing !== null) presented = { card: step.card, spoken: showing.spoken };
-        pendingRead = null;
-        return;
-      }
-      if (step.kind === "update") {
-        pendingRead = { card: step.card, kind: "update" };
-        return;
-      }
-      if (showing !== null) {
-        presented = null;
-        yield* emit({ type: "card", threadId: null, briefKey: null });
-      }
+      const showing = currentCard;
+      const step = followLine(showing, next.cards);
       if (step.kind === "empty") {
+        currentCard = null;
         pendingRead = null;
-        // Said once: when the last card leaves, or when voice starts with nothing to do.
+        if (showing !== null) yield* emit({ type: "card", threadId: null, briefKey: null });
         lineEmptyPending ||= showing !== null || first;
         return;
       }
-      pendingRead = { card: step.card, kind: "new" };
-      // A card that shows up while asleep is read at once (the line was empty or moved on).
-      yield* reconnect("card");
+      currentCard = step.card;
+      if (step.kind === "same") return;
+      lineEmptyPending = false;
+      pendingRead = pendingRead === "new" ? "new" : step.kind;
+      if (step.kind === "new" || showing?.briefKey !== step.card.briefKey) {
+        markCard(step.card);
+        yield* emit({ type: "card", threadId: step.card.threadId, briefKey: step.card.briefKey });
+      }
+      if (step.kind === "new") yield* reconnect("card");
     });
+
+    const pauseVoiceTurns = () => {
+      for (const turn of activeTurns) {
+        if (turn.via === "voice" && !turn.acting && !turn.cancelled) turn.interrupted = true;
+      }
+    };
 
     const onClient = Effect.fn("CeoVoice.onClient")(function* (
       event: CeoVoiceClientEvent,
@@ -1129,15 +1143,17 @@ const make = Effect.gen(function* () {
           if (speech.speaking) lastActivity = nowMs;
           if (step.started) {
             lastSpeechStartAt = nowMs;
+            // A pause inside one request must not retarget the first words to another card.
+            if (speechCard === undefined || nowMs - lastSpeechEndAt > REPLY_WINDOW_MS) {
+              speechCard = currentCard;
+            }
             // Over a result being checked or what the voice says after one, all of it is cut;
             // its reply to the user is heard. Only a hand-off's hold stays.
             const cut = relay.matching || answerHeld;
             const talkedOver = cut || outputTalkingUntil(output) > nowMs;
             answer = null;
             relay.stop();
-            for (const turn of activeTurns) {
-              if (turn.via === "voice" && !turn.acting && !turn.cancelled) turn.interrupted = true;
-            }
+            pauseVoiceTurns();
             if (phase === "live" && link !== null && talkedOver) yield* bargeIn(nowMs, cut);
           }
           if (step.ended) {
@@ -1163,6 +1179,7 @@ const make = Effect.gen(function* () {
           muted = event.type === "mute";
           if (muted) silenceSentAt = nowMs;
           lastActivity = nowMs;
+          if (muted && speech.speaking) lastSpeechEndAt = nowMs;
           if (muted) speech = QUIET;
           yield* sendLive({
             type: `session.input_audio.${event.type}`,
@@ -1224,6 +1241,12 @@ const make = Effect.gen(function* () {
         case "session.input_transcript.delta": {
           lastActivity = nowMs;
           lastUserTranscriptAt = nowMs;
+          if (speechCard === undefined) speechCard = currentCard;
+          if (event.delta.trim() !== "") {
+            transcriptVersion += 1;
+            // A quiet correction may be transcribed without tripping the local speech detector.
+            pauseVoiceTurns();
+          }
           yield* addTranscript("user", "voice", event.delta);
           return;
         }
@@ -1278,7 +1301,9 @@ const make = Effect.gen(function* () {
               content: HANDED_OFF_INSTRUCTION,
             });
           }
-          yield* startTurn({ kind: "voice" }, event.delegation.id, nowMs);
+          const target = speechCard;
+          speechCard = undefined;
+          yield* startTurn({ kind: "voice" }, event.delegation.id, nowMs, target);
           return;
         }
         case "session.usage.updated": {
@@ -1318,15 +1343,19 @@ const make = Effect.gen(function* () {
       if ((phase === "live" || phase === "connecting") && capReached(yield* spend(nowMs, capUsd))) {
         return yield* stopForCap(nowMs);
       }
-      // Talked over and not replaced: Claude decides it again with everything the user said.
+      // A mic spike pauses an action for corrections. Only new words require a new decision.
       for (const turn of activeTurns) {
         if (
           turn.interrupted &&
           !turn.cancelled &&
           !turn.acting &&
           !speech.speaking &&
-          nowMs - lastSpeechEndAt >= INTERRUPT_WAIT_MS
+          nowMs - Math.max(lastSpeechEndAt, lastUserTranscriptAt) >= INTERRUPT_WAIT_MS
         ) {
+          if (turn.transcriptVersion === transcriptVersion) {
+            turn.interrupted = false;
+            continue;
+          }
           yield* cancelTurns((candidate) => candidate === turn);
           yield* startTurn({ kind: "voice" }, turn.delegationId, nowMs, turn.card);
         }
@@ -1477,6 +1506,7 @@ const make = Effect.gen(function* () {
               // session; nothing else of this one carries over.
               link = null;
               linkUsage = null;
+              speechCard = undefined;
               phase = "asleep";
               if (answer !== null && !answer.said)
                 waitingResults.push({ text: answer.text, shown: answer.shown });
@@ -1500,6 +1530,7 @@ const make = Effect.gen(function* () {
           case "turnEnded": {
             const { turn, result } = input;
             activeTurns.delete(turn);
+            if (activeTurns.size === 0) yield* emitState;
             lastActivity = nowMs;
             // Replaced or decided again: the newer request speaks for it.
             if (turn.cancelled || result === "cancelled") return;

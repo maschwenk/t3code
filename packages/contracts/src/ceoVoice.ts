@@ -53,6 +53,8 @@ export const CeoVoiceServerEvent = Schema.Union([
     state: CeoVoiceState,
     /** The mic is muted (read-aloud): mic audio is ignored until `unmute`. */
     muted: Schema.Boolean,
+    /** A request is still being processed, even with the microphone off. */
+    working: Schema.optional(Schema.Boolean),
     /** A line for the user, such as why voice stopped. */
     note: Schema.NullOr(Schema.String),
   }),

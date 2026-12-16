@@ -212,9 +212,9 @@ function CeoVoiceStateText(props: {
     case "connecting":
       return gt`Connecting`;
     case "live":
+      if (view.working) return gt`Working on it`;
       if (view.muted) return view.playing ? gt`Reading aloud` : gt`Read aloud is on`;
       if (view.userSpeaking) return gt`Listening`;
-      if (view.working) return gt`Working on it`;
       return view.playing ? gt`Speaking` : gt`Live: say what to do`;
     case "asleep":
       return gt`Asleep. Talk or tap Wake to go on.`;

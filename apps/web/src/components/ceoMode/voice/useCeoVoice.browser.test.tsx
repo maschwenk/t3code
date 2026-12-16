@@ -154,6 +154,31 @@ function micAfterClick() {
 }
 
 describe("useCeoVoice", () => {
+  it("shows that the server is still working if I turn off the mic after a pick", async () => {
+    const server = fakeVoiceServer();
+    await using screen = await render(
+      <VoiceHarness transport={server.transport} micWanted={false} />,
+    );
+    await vi.waitFor(() => expect(server.streams).toHaveLength(1));
+    const stream = server.streams[0]!;
+    await act(() => {
+      stream.emit({ type: "state", state: "live", muted: true, note: null, working: true });
+      stream.emit({
+        type: "transcript",
+        turn: 0,
+        via: "voice",
+        speaker: "user",
+        text: "Let's do option three.",
+      });
+    });
+    await expect.element(screen.getByText("Live · working on it")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /Mic off/ })).toBeVisible();
+    await act(() =>
+      stream.emit({ type: "state", state: "live", muted: true, note: null, working: false }),
+    );
+    await expect.element(screen.getByText("Live · reading aloud, mic off")).toBeVisible();
+  });
+
   it("stops the voice session and the mic while the window is hidden, and only Resume brings them back", async () => {
     const server = fakeVoiceServer();
     await using mic = micAfterClick();

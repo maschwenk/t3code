@@ -374,6 +374,8 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
   // The working cue: from the end of a request until the first word of the answer.
   let waitingSince: number | null = null;
   let heardWords = false;
+  let cuePlaying = false;
+  let processing = false;
   let cancelCueCheck: (() => void) | null = null;
 
   const checkCue = () => {
@@ -389,10 +391,12 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       !speech.speaking &&
       elapsed >= WORKING_CUE_AFTER_MS &&
       elapsed < WORKING_CUE_MAX_MS;
-    if (on !== view.working) {
+    if (on !== cuePlaying) {
+      cuePlaying = on;
       options.audio.setWorkingCue(on);
-      setView({ working: on });
     }
+    const working = on || (processing && view.phase === "live" && !speech.speaking && !closed);
+    if (working !== view.working) setView({ working });
     if (elapsed === null || closed) return;
     const next =
       elapsed < WORKING_CUE_AFTER_MS
@@ -420,6 +424,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
   const onServerEvent = (event: CeoVoiceServerEvent) => {
     switch (event.type) {
       case "state": {
+        processing = event.working === true;
         ready = true;
         if (event.state === "live") reconnects = 0;
         if (event.state !== "asleep") sendingWhileAsleep = false;
@@ -503,6 +508,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     closeStream = null;
     ready = false;
     dead = true;
+    processing = false;
     queue = queue.filter((entry) => entry.event.type === "typed");
     // What this stream queued must not play over the next one, nor be reported to it.
     options.audio.clear();
@@ -676,7 +682,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       queue = [];
       closeStream?.();
       closeStream = null;
-      if (view.working) options.audio.setWorkingCue(false);
+      if (cuePlaying) options.audio.setWorkingCue(false);
       options.audio.clear();
       setView({ phase: "ended", working: false, playing: false, reconnecting: false });
     },

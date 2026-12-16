@@ -406,6 +406,26 @@ describe("createCeoVoiceSession: the working cue", () => {
     expect(h.audio.cue).toEqual([true, false]);
   });
 
+  it("shows a request still in progress after muting, without beeping until it finishes", () => {
+    const h = harness();
+    h.state("live");
+    const working = (value: boolean) =>
+      h.connections[0]!.emit({
+        type: "state",
+        state: "live",
+        muted: true,
+        note: null,
+        working: value,
+      });
+    h.session.mute();
+    working(true);
+    h.clock.advance(15000);
+    expect(h.session.getView().working).toBe(true);
+    expect(h.audio.cue).toEqual([]);
+    working(false);
+    expect(h.session.getView().working).toBe(false);
+  });
+
   it("never starts for noise the voice heard no words in", () => {
     const h = harness();
     h.state("live");
