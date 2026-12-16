@@ -42,17 +42,33 @@ const DEFAULT_LIMIT = 250;
 const RECEIPT_TTL_MS = 10 * 60_000;
 export const MAX_BATCH_STEPS = 20;
 
-export type SnapshotInput = {
-  readonly app: string;
-  readonly includeImage: boolean;
+type SnapshotFilters = {
   readonly query?: string | undefined;
   readonly roles?: readonly string[] | undefined;
-  /** A ref from the caller's latest snapshot of this app whose subtree to walk. */
-  readonly root?: number | undefined;
-  readonly offset?: number | undefined;
   readonly limit?: number | undefined;
   readonly includeOffscreen?: boolean | undefined;
 };
+export type SnapshotInput = SnapshotFilters & {
+  readonly app: string;
+  readonly includeImage: boolean;
+  /** A ref from the caller's latest snapshot of this app whose subtree to walk. */
+  readonly root?: number | undefined;
+  readonly offset?: number | undefined;
+};
+
+const snapshotOptions = (
+  input: SnapshotFilters,
+  offset = 0,
+  root?: ElementTarget,
+): SnapshotOptions => ({
+  ...(input.query?.trim() ? { query: input.query.trim() } : {}),
+  ...(input.roles?.length ? { roles: input.roles } : {}),
+  ...(root ? { root } : {}),
+  offset,
+  limit: input.limit ?? DEFAULT_LIMIT,
+  includeOffscreen: input.includeOffscreen ?? false,
+});
+
 /** The one snapshot element a step names; undefined when absent or ambiguous. */
 export function resolveStepTarget(
   elements: readonly ElementTarget[],
@@ -292,6 +308,7 @@ export class ComputerUse extends Context.Service<
         readonly snapshotId: string;
         readonly steps: readonly ComputerStep[];
         readonly includeImage?: boolean | undefined;
+        readonly after?: SnapshotFilters;
       },
     ) => Effect.Effect<ActResult, ComputerUseError>;
     /** Launches or reopens an allowed app, without bringing it forward unless asked. */
@@ -457,14 +474,12 @@ const make = Effect.gen(function* () {
             root = latest.snapshot.elements.find((element) => element.ref === input.root);
             if (!root) return yield* fail("invalid_ref");
           }
-          const observation = yield* observe(caller, input.app, input.includeImage, {
-            ...(input.query?.trim() ? { query: input.query.trim() } : {}),
-            ...(input.roles?.length ? { roles: input.roles } : {}),
-            ...(root ? { root } : {}),
-            offset: input.offset ?? 0,
-            limit: input.limit ?? DEFAULT_LIMIT,
-            includeOffscreen: input.includeOffscreen ?? false,
-          });
+          const observation = yield* observe(
+            caller,
+            input.app,
+            input.includeImage,
+            snapshotOptions(input, input.offset, root),
+          );
           yield* cursor.look(caller, observation);
           return observation;
         }).pipe(reportingSentBack),
@@ -611,9 +626,11 @@ const make = Effect.gen(function* () {
                 if (dropped) yield* cursor.point(caller, { kind: "move" }, dropped);
                 completed.push(outcome.success.via ?? "accessibility");
               }
-              const options = { ...receipt.options, offset: 0 };
+              const options = input.after
+                ? snapshotOptions(input.after)
+                : { ...receipt.options, offset: 0 };
               const includeImage = input.includeImage ?? false;
-              let sameView = receipt.options.offset === 0;
+              let sameView = input.after === undefined && receipt.options.offset === 0;
               let after = yield* Effect.result(
                 authorized(app, includeImage, observe(caller, app, includeImage, options, receipt)),
               );

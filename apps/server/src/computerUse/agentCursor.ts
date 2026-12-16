@@ -134,7 +134,11 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const previous = last.get(caller);
     const from = previous?.point ?? { x: point.x + 140, y: point.y + 110 };
-    const durationMs = computerCursorGlideMs(Math.hypot(point.x - from.x, point.y - from.y));
+    const distance = Math.hypot(point.x - from.x, point.y - from.y);
+    // Looking runs in parallel. Actions wait for arrival, so use a shorter
+    // glide and play the cue immediately when the cursor is already there.
+    const glide = computerCursorGlideMs(distance);
+    const durationMs = cursor.cue === "look" ? glide : distance === 0 ? 0 : Math.round(glide / 4);
     const shown = yield* desktop.showComputerCursor({
       ...point,
       ...cursor,
@@ -176,7 +180,7 @@ export const make = Effect.gen(function* () {
         cue: cursorCue(action, "ref" in target ? target.role : null),
         bounds,
       });
-      if (durationMs !== undefined) yield* Effect.sleep(durationMs + 60);
+      if (durationMs) yield* Effect.sleep(durationMs);
     }),
     /**
      * Moves to the app window when the agent observes it, without waiting.

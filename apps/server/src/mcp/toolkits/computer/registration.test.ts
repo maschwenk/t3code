@@ -163,6 +163,38 @@ it.effect("exposes Claude tools with image content and session-bound action rece
   );
 });
 
+it.effect("can replace filters in the action's only refresh and continue from its result", () => {
+  const calls: WorkerRequest[] = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const shot = yield* server.callTool({
+      name: "computer_snapshot",
+      arguments: { app: "Calculator", roles: ["button"] },
+    });
+    const id = (result: typeof shot) =>
+      /snapshotId=([\w-]+)/.exec((result.content[0] as { text: string }).text)![1];
+    const steps = [{ action: "click", ref: 1 }];
+    const result = yield* server.callTool({
+      name: "computer_action",
+      arguments: { snapshotId: id(shot), steps, after: { query: " 7 ", limit: 10 } },
+    });
+    expect(calls.map((call) => call.kind)).toEqual(["snapshot", "action", "snapshot"]);
+    expect(calls.at(-1)).toMatchObject({ options: { query: "7", limit: 10, offset: 0 } });
+    expect(calls.at(-1)).not.toHaveProperty("options.roles");
+    expect((result.content[0] as { text: string }).text).toContain('[1] button "7" {press}');
+    const next = yield* server.callTool({
+      name: "computer_action",
+      arguments: { snapshotId: id(result), steps },
+    });
+    expect(calls.at(-1)).toMatchObject({ options: { query: "7", limit: 10 } });
+    expect((next.content[0] as { text: string }).text).toContain("No changes since");
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+    Effect.provideService(McpSchema.McpServerClient, client),
+    Effect.provide(layerTest(calls)),
+  );
+});
+
 it.effect(
   "denies external callers, malformed input and revoked capture permission before native work",
   () => {
