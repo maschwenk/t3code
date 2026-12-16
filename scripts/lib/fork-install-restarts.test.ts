@@ -181,6 +181,34 @@ describe("runPgrep", () => {
 });
 
 describe("restart threads", () => {
+  it("lets an idle install proceed while a queued message is on hold, then waits when it is released", () => {
+    const db = makeDb();
+    addThread(db, "follow-up", { runStatus: "queued" });
+    const setQueue = db.prepare(
+      `UPDATE orchestration_v2_projection_runs SET payload_json = ? WHERE run_id = 'run:follow-up'`,
+    );
+    const restartIds = () =>
+      readRestartThreads(db, readResumeSettings({}), NOW).map((thread) => thread.runId);
+
+    assert.deepStrictEqual(readWorkingTurns(db), ["Thread follow-up"]);
+    setQueue.run('{"queueHeld":true}');
+    assert.deepStrictEqual(readWorkingTurns(db), []);
+    assert.deepStrictEqual(restartIds(), []);
+
+    db.exec(`INSERT INTO orchestration_v2_projection_runs
+             VALUES ('current', 'follow-up', 'running', '2026-11-17T10:00:00.000Z', '{}')`);
+    assert.deepStrictEqual(readWorkingTurns(db), ["Thread follow-up"]);
+    assert.deepStrictEqual(restartIds(), ["current"]);
+
+    db.exec(
+      `UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'current'`,
+    );
+    setQueue.run('{"queueHeld":false}');
+    assert.deepStrictEqual(readWorkingTurns(db), ["Thread follow-up"]);
+    assert.deepStrictEqual(restartIds(), ["run:follow-up"]);
+    db.close();
+  });
+
   it("records cut turns, turns waiting on the user, and why a turn will not be continued", () => {
     const db = makeDb();
     addThread(db, "plain");

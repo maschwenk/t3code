@@ -11,6 +11,8 @@ import type * as NodeSqlite from "node:sqlite";
 export const WORKING_RUN_STATUSES = ["preparing", "queued", "starting", "running"] as const;
 /** A run waiting on an approval or answer keeps its question across a restart. */
 const WAITING_RUN_STATUS = "waiting";
+// Use the same hold check as canStartQueuedRun. A restart cannot interrupt a held message.
+const HELD_MESSAGE_SQL = `(runs.status = 'queued' AND json_extract(runs.payload_json, '$.queueHeld') IS 1)`;
 /**
  * True for a run that waits on the user, which the server keeps rather than continues after a
  * restart (`restartContinuationBlocked`). An open question, approval or secret request usually
@@ -43,6 +45,7 @@ export function readWorkingTurns(db: NodeSqlite.DatabaseSync): ReadonlyArray<str
          FROM orchestration_v2_projection_runs AS runs
          LEFT JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
         WHERE runs.status IN (${WORKING_RUN_STATUSES.map(() => "?").join(", ")})
+          AND NOT ${HELD_MESSAGE_SQL}
           AND NOT ${WAITING_ON_USER_SQL}`,
     )
     .all(...WORKING_RUN_STATUSES)
@@ -213,6 +216,7 @@ export function readRestartThreads(
          JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
          LEFT JOIN projection_projects AS projects ON projects.project_id = threads.project_id
         WHERE runs.status IN (${statuses.map(() => "?").join(", ")})
+          AND NOT ${HELD_MESSAGE_SQL}
         ORDER BY runs.requested_at`,
     )
     .all(...statuses) as unknown as ReadonlyArray<RunRow>;
