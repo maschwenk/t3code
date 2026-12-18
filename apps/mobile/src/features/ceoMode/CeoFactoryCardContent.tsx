@@ -6,6 +6,8 @@ import { AppText } from "../../components/ui/AppText";
 import { useNowMinuteMs } from "../../lib/clock";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { relativeTime } from "../../lib/time";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { Choice, DecorativeIcon, OutsideEffect } from "./CeoCardContent";
 import {
   type CeoCardChoice,
@@ -127,6 +129,7 @@ export function CeoFactoryCardContent(props: {
   const taskKindLabel = useTaskKindLabel();
   const { card } = props;
   const optionText = useCeoFactoryOptionText();
+  const markdownStyles = useMarkdownPreviewStyles();
   const choices = ceoFactoryChoices(card, optionText);
   const sharedOutside = ceoSharedOutsideEffect(choices);
   const pullRequestUrl = card.pullRequestUrl;
@@ -154,9 +157,7 @@ export function CeoFactoryCardContent(props: {
         {card.title}
       </AppText>
       {card.body.trim() === "" ? null : (
-        <AppText textRole="body" className="text-foreground-secondary">
-          {card.body}
-        </AppText>
+        <SelectableMarkdownText markdown={card.body} textStyle={markdownStyles.nativeTextStyle} />
       )}
       {card.tasks.length === 0 ? null : (
         <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">

@@ -1639,7 +1639,7 @@ const mergeCard = factoryCard({
   cardKey: "ask-merge|1",
   taskTitle: "Export invoices as CSV",
   title: "Merge Export invoices as CSV?",
-  body: "Review passed and checks are green.",
+  body: 'Review passed and `pnpm test` is green.\n\n<img src="x" onerror="window.__factoryBodyRan = true">',
   pullRequestUrl: "https://example.test/pr/7",
   options: [
     { key: "merge", label: "Merge", outsideEffect: null },
@@ -1688,6 +1688,12 @@ describe("CeoCardView factory cards", () => {
     await expect
       .element(screen.getByRole("link", { name: "Open the pull request" }))
       .toHaveAttribute("href", "https://example.test/pr/7");
+    // The lead's body is Markdown; HTML a model put in it shows as text and never runs.
+    await expect.element(screen.getByText("pnpm test")).toBeVisible();
+    expect(screen.getByText("pnpm test").element().tagName).toBe("CODE");
+    await expect.element(screen.getByText(/<img src="x" onerror=/)).toBeVisible();
+    expect(document.querySelector('img[src="x"]')).toBeNull();
+    expect(Reflect.get(window, "__factoryBodyRan")).toBeUndefined();
     await userEvent.keyboard("r");
     await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
     await userEvent.keyboard("2");

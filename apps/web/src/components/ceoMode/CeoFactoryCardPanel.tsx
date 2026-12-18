@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { Ref } from "react";
 
+import ChatMarkdown from "../ChatMarkdown";
 import { RelativeTime } from "../RelativeTime";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -205,9 +206,14 @@ export function CeoFactoryCardPanel({
         {card.title}
       </p>
       {card.body.trim() === "" ? null : (
-        <p className="text-base leading-relaxed whitespace-pre-wrap text-pretty text-foreground/80">
-          {card.body}
-        </p>
+        // A model writes the body, so raw HTML in it stays text.
+        <ChatMarkdown
+          text={card.body}
+          cwd={undefined}
+          isStreaming={false}
+          parseRawHtml={false}
+          className="text-base text-foreground/80"
+        />
       )}
       {split ? (
         <ol
