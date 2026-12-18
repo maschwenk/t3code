@@ -158,6 +158,8 @@ function shipToTestFlight(env: NodeJS.ProcessEnv): Build {
   }
 }
 
+const MISSING_WORKSPACE = Symbol("missing Xcode workspace");
+
 function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
   const hash = fingerprint(env);
   const number = buildNumber(new Date());
@@ -182,7 +184,11 @@ function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
   }
 
   const workspace = NodeFS.readdirSync(ios).find((name) => name.endsWith(".xcworkspace"));
-  if (!workspace) throw new Error("prebuild made no Xcode workspace.");
+  if (!workspace) {
+    throw new Error("prebuild made no Xcode workspace. Check the CocoaPods log", {
+      cause: MISSING_WORKSPACE,
+    });
+  }
   const scheme = workspace.replace(/\.xcworkspace$/, "");
   const archive = NodePath.join(
     NodeOS.homedir(),
@@ -339,6 +345,7 @@ interface BuildFailures {
   readonly commit: string;
   readonly count: number;
   readonly lastAt: string;
+  readonly missingWorkspace?: boolean;
 }
 
 interface PhoneState {
@@ -352,14 +359,16 @@ interface PhoneState {
   readonly lastSeen?: string;
 }
 
-/** A failed build of `commit` retries hourly and gives up after three attempts. */
+/** Only a missing workspace can retry past the cap. Xcode has not started an upload yet. */
 export function shouldBuild(
   failures: BuildFailures | undefined,
   commit: string,
   nowMs: number,
 ): boolean {
   if (failures === undefined || failures.commit !== commit) return true;
-  return failures.count < BUILD_ATTEMPTS && nowMs - Date.parse(failures.lastAt) >= BUILD_RETRY_MS;
+  const elapsed = nowMs - Date.parse(failures.lastAt);
+  if (failures.count < BUILD_ATTEMPTS) return elapsed >= BUILD_RETRY_MS;
+  return failures.missingWorkspace === true && elapsed >= 24 * BUILD_RETRY_MS;
 }
 
 /**
@@ -437,14 +446,18 @@ function deliverToPhone(env: NodeJS.ProcessEnv, device: string): void {
       target = shipToTestFlight(env).number;
     } catch (error) {
       const count = state.buildFailures?.commit === commit ? state.buildFailures.count + 1 : 1;
+      const missingWorkspace = error instanceof Error && error.cause === MISSING_WORKSPACE;
       writePhoneState({
         ...readPhoneState(),
-        buildFailures: { commit, count, lastAt: new Date().toISOString() },
+        buildFailures: { commit, count, lastAt: new Date().toISOString(), missingWorkspace },
       });
+      const retry = missingWorkspace
+        ? "It retries hourly for three attempts, then daily."
+        : "It stops after three attempts.";
       reportOnce(
         `build:${commit}`,
         "T3 Fork phone build failed",
-        `Main at ${commit.slice(0, 9)} changed native code, and building it failed: ${errorMessage(error)}. It retries hourly, three times in all.`,
+        `Main at ${commit.slice(0, 9)} changed native code, and building it failed: ${errorMessage(error)}. ${retry}`,
       );
       throw error;
     }
@@ -544,8 +557,8 @@ function noteWhatPhoneHas(app: InstalledApp | null, target: string): void {
       : app.build === ""
         ? "the phone has no T3 Fork"
         : `the phone has build ${app.build} ${app.developerSigned ? "from this Mac" : "from TestFlight"}`;
-  const state = readPhoneState();
-  if (state.lastSeen === seen) return;
+  const { buildFailures, ...state } = readPhoneState();
+  if (!buildFailures && state.lastSeen === seen) return;
   writePhoneState({ ...state, lastSeen: seen });
   log(`${seen}; main's newest build is ${target}`);
 }
