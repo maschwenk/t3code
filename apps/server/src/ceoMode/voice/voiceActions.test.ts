@@ -3,7 +3,14 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { NOW_MS } from "../testkit.ts";
 import { parseSnoozeTime, planVoiceAction, type VoiceToolCall } from "./voiceActions.ts";
-import { DATABASE_QUESTION, SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
+import {
+  DATABASE_QUESTION,
+  SLACK_OPTIONS,
+  voiceBrief,
+  voiceCard,
+  voiceFactoryCard,
+  voiceSplitCard,
+} from "./voiceTestCards.ts";
 
 const BAD_TIME = "I couldn't use that snooze time, so nothing changed.";
 
@@ -198,5 +205,54 @@ describe("parseSnoozeTime", () => {
       "2026-12-11T14:00:00.000Z",
     );
     assert.isNull(parseSnoozeTime("next Monday", NOW_MS));
+  });
+});
+
+describe("planVoiceAction on a factory card", () => {
+  const merge = voiceFactoryCard();
+  const onMerge = (...calls: ReadonlyArray<VoiceToolCall>) => planVoiceAction(calls, merge, NOW_MS);
+
+  it("turns a spoken pick into that option's key and says what it does", () => {
+    assert.deepStrictEqual(onMerge(call("option", { number: 2 })).act, {
+      action: { kind: "option", index: 1 },
+      factory: { kind: "option", key: "hold" },
+      readback:
+        "Choosing option two: Hold. Leaves the pull request open. Bring the card back from the factory board.",
+    });
+    assert.deepStrictEqual(onMerge(call("option", { number: 3 })).problems, [
+      "The card has no option three; nothing changed.",
+    ]);
+  });
+
+  it("takes the user's own words only on a card that asks for them", () => {
+    assert.deepStrictEqual(onMerge(call("reply", { message: "merge after lunch" })), {
+      act: null,
+      readMore: null,
+      problems: ["This card takes one of its options, not your own words; nothing changed."],
+    });
+    const split = planVoiceAction(
+      [call("reply", { message: "Split the ledger work in two" })],
+      voiceSplitCard(),
+      NOW_MS,
+    );
+    assert.deepStrictEqual(split.act, {
+      action: { kind: "reply", text: "Split the ledger work in two" },
+      factory: { kind: "reply", text: "Split the ledger work in two" },
+      readback: "Asking the lead to redo the split.",
+    });
+  });
+
+  it("skips, and refuses what only a thread takes", () => {
+    assert.deepStrictEqual(onMerge(call("skip", { readback: "Later." })).act?.factory, {
+      kind: "skip",
+    });
+    for (const name of ["settle", "snooze", "refresh"]) {
+      const result = onMerge(call(name, name === "refresh" ? { what: "checks" } : {}));
+      assert.isNull(result.act);
+      assert.deepStrictEqual(result.problems, [
+        "A factory card can't be settled, snoozed or rechecked; nothing changed. Say skip to move on.",
+      ]);
+    }
+    assert.isNull(onMerge(call("choice", { number: 1 })).act);
   });
 });

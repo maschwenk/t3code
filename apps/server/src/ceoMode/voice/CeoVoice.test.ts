@@ -1,8 +1,10 @@
 import {
   type CeoActInput,
   type CeoActResult,
-  type CeoCard,
+  type CeoAnyCard,
+  type CeoFactoryActInput,
   type CeoStreamItem,
+  isCeoFactoryCard,
   type CeoVoiceClientEvent,
   type CeoVoiceServerEvent,
   CEO_QUESTION_UNREAD_REASON,
@@ -34,7 +36,7 @@ import * as CeoVoiceStore from "./CeoVoiceStore.ts";
 import { type LiveEnd, type LiveOpenInput, LiveVoiceTransport } from "./LiveVoiceLink.ts";
 import type { VoiceToolCall } from "./voiceActions.ts";
 import { type LiveServerEvent, pcmDurationMs } from "./voiceProtocol.ts";
-import { SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
+import { SLACK_OPTIONS, voiceBrief, voiceCard, voiceFactoryCard } from "./voiceTestCards.ts";
 
 /** One session the fake endpoint opened: what it was sent, and how often it was closed. */
 interface FakeLive {
@@ -60,6 +62,7 @@ interface World {
   readonly replies: Array<ScriptedReply>;
   readonly prompts: Array<ReadonlyArray<ClaudeMessage>>;
   readonly acts: Array<CeoActInput>;
+  readonly factoryActs: Array<CeoFactoryActInput>;
   readonly results: Map<string, CeoActResult>;
 }
 
@@ -68,6 +71,7 @@ const makeWorld = (): World => ({
   replies: [],
   prompts: [],
   acts: [],
+  factoryActs: [],
   results: new Map(),
 });
 
@@ -83,13 +87,14 @@ const layerVoice = (
   world: World,
   dailyCapUsd = 20,
   lines?: Queue.Queue<CeoStreamItem>,
-  card: CeoCard = voiceCard(),
+  card: CeoAnyCard = voiceCard(),
 ) => {
   const line: CeoStreamItem = {
     kind: "line",
     line: {
       asOf: "2026-12-10T15:00:00.000Z",
-      cards: [card],
+      cards: isCeoFactoryCard(card) ? [] : [card],
+      ...(isCeoFactoryCard(card) ? { factory: [card] } : {}),
       toGo: 1,
       working: 0,
       pending: [],
@@ -117,6 +122,18 @@ const layerVoice = (
               };
         world.results.set(input.clientActionId, result);
         return result;
+      }),
+    factoryAct: (input) =>
+      Effect.sync(() => {
+        world.factoryActs.push(input);
+        return input.action.kind === "skip"
+          ? { outcome: "done" }
+          : {
+              outcome: "pending",
+              actionId: `ceo-${input.clientActionId}`,
+              commitsAt: "2026-12-10T15:00:05.000Z",
+              summary: input.action.kind === "option" ? input.action.key : input.action.text,
+            };
       }),
     undo: () => Effect.die("undo is not used here"),
   });
@@ -424,6 +441,38 @@ const OUTPUT_SPEECH: LiveServerEvent = {
 };
 
 describe("CTO mode voice session", () => {
+  it.effect("answers a factory card's option through the factory, never as a thread action", () => {
+    const world = makeWorld();
+    const card = voiceFactoryCard();
+    return Effect.gen(function* () {
+      world.replies.push({ calls: [toolCall("option", { number: 1 })] });
+      const user = yield* client("voice-factory");
+      yield* user.send({ type: "typed", text: "Merge it." });
+      yield* until("the factory answer", () => world.factoryActs.length > 0);
+      assert.deepStrictEqual(
+        world.factoryActs.map(({ askId, cardKey, action }) => ({ askId, cardKey, action })),
+        [{ askId: card.askId, cardKey: card.cardKey, action: { kind: "option", key: "merge" } }],
+      );
+      assert.deepStrictEqual(world.acts, []);
+      const shown = user.events().find((event) => event.type === "card");
+      assert.deepStrictEqual(shown, {
+        type: "card",
+        threadId: card.leadThreadId,
+        briefKey: card.cardKey,
+        askId: card.askId,
+      });
+      yield* until("the action event", () =>
+        user.events().some((event) => event.type === "action"),
+      );
+      const action = user.events().find((event) => event.type === "action");
+      assert.strictEqual(action?.type === "action" ? action.askId : undefined, card.askId);
+      // The card's own text, not a thread's messages, is what Claude was given.
+      const prompt = JSON.stringify(world.prompts[0]);
+      assert.include(prompt, "Agent factory card (not a thread).");
+      assert.include(prompt, "1. Merge (The lead merges the pull request");
+    }).pipe(Effect.provide(layerVoice(world, 20, undefined, card)));
+  });
+
   it.effect("snoozes the visible card before voice has a quiet moment to read it", () => {
     const world = makeWorld();
     return Effect.gen(function* () {

@@ -1,4 +1,4 @@
-import type { CeoActResult, CeoCard, CeoModeError } from "@t3tools/contracts";
+import type { CeoActResult, CeoAnyCard, CeoModeError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import type { CeoVoiceClaudeError, ClaudeMessage, ClaudeReply } from "./CeoVoiceClaude.ts";
@@ -40,7 +40,7 @@ const NOT_RUN = "Not run: read first, then call it again if it is still wanted."
  */
 export const runVoiceTurn = Effect.fn("CeoVoice.turn")(function* (
   deps: VoiceTurnDeps,
-  input: { readonly card: CeoCard; readonly userContent: string; readonly nowMs: number },
+  input: { readonly card: CeoAnyCard; readonly userContent: string; readonly nowMs: number },
 ) {
   const messages: Array<ClaudeMessage> = [{ role: "user", content: input.userContent }];
   const calls: Array<{ ms: number; stopReason: string | null; route: ClaudeReply["route"] }> = [];

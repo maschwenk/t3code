@@ -1,4 +1,9 @@
-import type { CeoCard } from "@t3tools/contracts";
+import {
+  type CeoAnyCard,
+  type CeoCard,
+  type CeoFactoryCard,
+  isCeoFactoryCard,
+} from "@t3tools/contracts";
 
 /** Kept identical across turns so the endpoint can cache it with the tools. */
 export const VOICE_BACKEND_SYSTEM_PROMPT = [
@@ -220,6 +225,53 @@ function backendCardText(card: CeoCard): string {
   return inert(lines.join("\n"));
 }
 
+const FACTORY_ASKS: Record<CeoFactoryCard["kind"], string> = {
+  split_approval:
+    "the lead split a design document into tasks; nothing starts until the user answers",
+  decision: "a question the factory's lead could not settle",
+  approval: "an action only the user may approve; the body names its exact target",
+  failed_proof: "the check after merging a task's pull request failed",
+  merge: "a reviewed pull request with green checks waits for the user's go to merge",
+};
+
+/** A factory card as Claude sees it: no thread, its own options and what each one does. */
+function backendFactoryCardText(card: CeoFactoryCard): string {
+  const lines = [
+    "Agent factory card (not a thread).",
+    `Project: ${flat(card.projectTitle)}`,
+    ...(card.taskTitle === null ? [] : [`Task: ${flat(card.taskTitle)}`]),
+    `What it is: ${FACTORY_ASKS[card.kind]}`,
+    `Ask: ${flat(card.title)}`,
+  ];
+  if (card.body.trim() !== "") lines.push(`Details: ${flat(card.body)}`);
+  if (card.tasks.length > 0) {
+    lines.push(
+      `Proposed tasks:\n${card.tasks
+        .map(
+          (task) =>
+            `- ${flat(task.title)} (${task.kind}${task.complexity === "complex" ? ", complex" : ""}; worker model ${task.model ?? "not set"})`,
+        )
+        .join("\n")}`,
+    );
+  }
+  const options = card.options.map((option, index) => {
+    const effect = option.outsideEffect?.trim();
+    return `${index + 1}. ${flat(option.label)}${effect ? ` (${flat(effect)})` : ""}`;
+  });
+  lines.push(`Options (pick with option):\n${options.join("\n")}`);
+  const recommended = card.options.findIndex((option) => option.key === card.recommended);
+  if (recommended !== -1) lines.push(`Recommended: option ${recommended + 1}`);
+  lines.push(
+    card.acceptsText
+      ? card.kind === "split_approval"
+        ? "A reply asks the lead to redo the split with the user's words."
+        : "A reply sends the user's own answer to the lead."
+      : "It takes only its options; a reply is refused.",
+    "Settle, snooze, choice and refresh don't apply to it; skip does.",
+  );
+  return inert(lines.join("\n"));
+}
+
 /** The latest messages, newest kept when they run long. */
 export function threadMessagesText(
   messages: ReadonlyArray<ThreadMessageText>,
@@ -262,7 +314,7 @@ export type VoiceRequest =
 export function backendUserContent(input: {
   readonly now: string;
   readonly history: ReadonlyArray<string>;
-  readonly card: CeoCard;
+  readonly card: CeoAnyCard;
   readonly messages: ReadonlyArray<ThreadMessageText>;
   readonly turns: ReadonlyArray<VoiceTurnText>;
   readonly request: VoiceRequest;
@@ -275,7 +327,7 @@ export function backendUserContent(input: {
       : "(nothing yet in this CTO mode session)",
     "</session_history>",
     "<card>",
-    backendCardText(input.card),
+    isCeoFactoryCard(input.card) ? backendFactoryCardText(input.card) : backendCardText(input.card),
     "</card>",
     "<thread_messages>",
     threadMessagesText(input.messages),
