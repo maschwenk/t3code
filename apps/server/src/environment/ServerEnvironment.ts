@@ -256,6 +256,7 @@ export const make = Effect.gen(function* () {
       nextStepPills: true,
       ceoMode: true,
       ceoVoice: true,
+      factory: true,
       threadAutoSettlementScope: true,
       threadRestartContinuation: true,
       projectSettingsOverrides: true,
