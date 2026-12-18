@@ -33,10 +33,8 @@ export function FactoryStartProjectDialog(props: {
   const [title, setTitle] = useState("");
   const [pickedProjectId, setPickedProjectId] = useState<ProjectId | null>(null);
   const [starting, setStarting] = useState(false);
-  const projectId =
-    props.projects.find((project) => project.id === pickedProjectId)?.id ??
-    props.projects[0]?.id ??
-    null;
+  // No default: a preselected project silently sends the work to the wrong repository.
+  const projectId = props.projects.find((project) => project.id === pickedProjectId)?.id ?? null;
   const document = factoryDocumentFromInput(location);
   const ready = document !== null && projectId !== null && !starting;
 
@@ -53,6 +51,7 @@ export function FactoryStartProjectDialog(props: {
     if (!started) return;
     setLocation("");
     setTitle("");
+    setPickedProjectId(null);
     props.onOpenChange(false);
   };
 
@@ -115,7 +114,9 @@ export function FactoryStartProjectDialog(props: {
                     aria-label={gt`Project the work lands in`}
                   >
                     <SelectValue>
-                      {props.projects.find((project) => project.id === projectId)?.title}
+                      {props.projects.find((project) => project.id === projectId)?.title ?? (
+                        <span className="text-muted-foreground">{gt`Pick a project`}</span>
+                      )}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup alignItemWithTrigger={false}>

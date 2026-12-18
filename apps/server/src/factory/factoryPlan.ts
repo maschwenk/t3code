@@ -164,13 +164,6 @@ const REVIEWERS_PER_REVIEW = 2;
 /** How long a pull request with no checks at all waits for some to appear. */
 const NO_CHECKS_GRACE_MS = 5 * 60 * 1000;
 
-/**
- * Whether the engine started this thread: it names every lead, worker and reviewer after its
- * project or task id. CTO mode leaves these threads to the factory's own cards.
- */
-export const isFactoryThread = (threadId: string): boolean =>
-  threadId.startsWith("factory-project:") || threadId.startsWith("factory-task:");
-
 /** The option keys of the engine's own asks. */
 export const ENGINE_ASK_OPTIONS = [
   { key: "retry", label: "Retry" },

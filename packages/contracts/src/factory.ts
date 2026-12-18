@@ -157,6 +157,14 @@ export const modelFamily = (model: string): ModelFamily => {
   return (match?.[1] as ModelFamily | undefined) ?? "other";
 };
 
+/**
+ * Whether the factory started this thread: it names every lead, worker and reviewer after its
+ * project or task id. The factory raises its own cards for them, so alerts and CTO mode leave them
+ * out unless they wait on a prompt only the user can answer.
+ */
+export const isFactoryThreadId = (threadId: string): boolean =>
+  threadId.startsWith("factory-project:") || threadId.startsWith("factory-task:");
+
 /** A design document: a URL, or a file path on the server's machine. */
 export const FactoryDocument = Schema.Struct({
   kind: Schema.Literals(["url", "file"]),

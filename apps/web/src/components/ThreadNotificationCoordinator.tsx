@@ -49,6 +49,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   createThreadNotificationGate,
+  factoryThreadStaysQuiet,
   isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
@@ -308,6 +309,7 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     if (isThreadMuted(state.thread.tags)) return;
+    if (factoryThreadStaysQuiet(state.thread.id, kind, state.requestId)) return;
     // CEO mode in front shows a finished thread as its next card, so a notification would repeat it.
     if (
       kind === "completion" &&

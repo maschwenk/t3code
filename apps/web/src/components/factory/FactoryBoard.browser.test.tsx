@@ -121,12 +121,18 @@ describe("factory board", () => {
 
     await userEvent.fill(page.getByLabelText("Design document"), " ~/plans/checkout.md ");
     await userEvent.fill(page.getByLabelText("Title (optional)"), "Checkout rewrite");
+    // No project is picked for the user: the work must not land in whichever repo is listed first.
+    await expect.element(page.getByText("Pick a project")).toBeVisible();
+    await expect.element(start).toBeDisabled();
+    await userEvent.click(page.getByRole("combobox", { name: "Project the work lands in" }));
+    await userEvent.click(page.getByRole("option", { name: "Docs" }));
     await expect.element(start).toBeEnabled();
+    await userEvent.click(page.getByLabelText("Title (optional)"));
     await userEvent.keyboard("{Enter}");
 
     expect(onStart).toHaveBeenCalledWith({
       document: { kind: "file", location: "~/plans/checkout.md" },
-      projectId: TARGET_PROJECT_ID,
+      projectId: ProjectId.make("project:docs"),
       title: "Checkout rewrite",
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);

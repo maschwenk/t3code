@@ -2280,21 +2280,40 @@ describe("CeoMode factory cards", () => {
       ),
   );
 
-  it.effect("leaves threads the factory started to its own cards", () =>
-    withCeoMode(
-      [
-        finished("factory-project:billing:lead", 1),
-        finished("factory-task:export:worker:1", 2),
-        finished("a", 3),
-      ],
-      Effect.gen(function* () {
-        const ceo = yield* CeoMode.CeoMode;
-        yield* open(ceo);
-        const line = yield* lineWhere(ceo, (next) => next.cards.length > 0);
-        assert.deepStrictEqual(ceoLineCards(line).map(ceoCardId), ["a"]);
-      }),
-      { factory: true },
-    ),
+  it.effect(
+    "leaves threads the factory started to its own cards, unless one waits on a prompt",
+    () =>
+      withCeoMode(
+        [
+          finished("factory-project:billing:lead", 1),
+          finished("factory-task:export:worker:1", 2),
+          threadShell("factory-task:import:worker:1", {
+            status: "waiting",
+            activityRunStatus: "waiting",
+            activeRunId: RunId.make("run:factory-approval"),
+            latestRunCompletedAt: null,
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("request:factory-approval"),
+              kind: "command",
+              createdAt: minutesAgo(4),
+            },
+          }),
+          finished("a", 3),
+        ],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          yield* open(ceo);
+          const line = yield* lineWhere(ceo, (next) =>
+            ceoLineCards(next).some((card) => ceoCardId(card) === "a"),
+          );
+          // Only the user can answer the prompt, and the engine sees that thread as running.
+          assert.deepStrictEqual(ceoLineCards(line).map(ceoCardId).toSorted(), [
+            "a",
+            "factory-task:import:worker:1",
+          ]);
+        }),
+        { factory: true },
+      ),
   );
 
   it.effect("takes a typed answer to a decision and drops a card the factory withdraws", () =>

@@ -1,5 +1,6 @@
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
+  isFactoryThreadId,
   isListedThreadLineage,
   isThreadMuted,
   type CompletionNotificationTriageInput,
@@ -403,9 +404,12 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
   return {
     projectId: input.thread.value.projectId,
-    // A muted thread publishes nothing, so a waiting subagent's alert stays quiet too.
+    // A muted thread publishes nothing, so a waiting subagent's alert stays quiet too. The
+    // factory's threads publish only a wait on the user; the factory raises cards for the rest.
     state:
-      isThreadMuted(input.thread.value.tags) || snoozedCompletion(input.thread.value, state)
+      isThreadMuted(input.thread.value.tags) ||
+      snoozedCompletion(input.thread.value, state) ||
+      (isFactoryThreadId(input.thread.value.id) && !isWaitingPhase(state?.phase))
         ? null
         : sanitizeRelayAgentActivityState(state),
     subagentWait: childDrivesWait ? input.pendingSubagentRequest : null,

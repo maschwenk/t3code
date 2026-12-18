@@ -24,6 +24,7 @@ import {
   type FactorySnapshot,
   type FactoryTask,
   type FactoryTaskId,
+  isFactoryThreadId,
   type OrchestrationV2ThreadShell,
   type RunId,
   type RuntimeRequestId,
@@ -48,7 +49,6 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { Factory } from "../factory/Factory.ts";
-import { isFactoryThread } from "../factory/factoryPlan.ts";
 import * as NextStepOffers from "../persistence/NextStepOffers.ts";
 import { requestAlertText } from "../push/alertText.ts";
 import { snoozeUntilTomorrow, type QuickReplyThreadView } from "../push/quickReplies.ts";
@@ -526,6 +526,7 @@ const make = Effect.gen(function* () {
       const runId = shell.latestRunId;
       if (
         runId !== null &&
+        !isFactoryThreadId(shell.id) &&
         isRecentSettleNotByUser(shell, nowMs) &&
         settleChecks.get(shell.id)?.runId !== runId
       ) {
@@ -852,8 +853,11 @@ const make = Effect.gen(function* () {
         }
       }
       return buildLine({
-        // The factory raises its own cards for what its threads need from the user.
-        threads: [...shells.values()].filter((shell) => !isFactoryThread(shell.id)),
+        // The factory raises its own cards for what its threads need from the user, except a
+        // prompt only the user can answer.
+        threads: [...shells.values()].filter(
+          (shell) => !isFactoryThreadId(shell.id) || shell.pendingRuntimeRequest !== null,
+        ),
         nowMs,
         settledTooEarly,
         skipped,

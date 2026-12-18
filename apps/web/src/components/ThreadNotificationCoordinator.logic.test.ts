@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createThreadNotificationGate,
+  factoryThreadStaysQuiet,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
@@ -145,6 +146,17 @@ describe("createThreadNotificationGate", () => {
       ["thread", "completion"],
       ["thread", "completion"],
     ]);
+  });
+});
+
+describe("factoryThreadStaysQuiet", () => {
+  it("lets a factory thread alert only for a prompt waiting on the user", () => {
+    const worker = "factory-task:export:worker:1";
+    expect(factoryThreadStaysQuiet(worker, "completion", null)).toBe(true);
+    // A failed or usage-limited turn needs attention but has no prompt: the factory handles it.
+    expect(factoryThreadStaysQuiet(worker, "input", null)).toBe(true);
+    expect(factoryThreadStaysQuiet(worker, "input", "request:approve")).toBe(false);
+    expect(factoryThreadStaysQuiet("thread:mine", "completion", null)).toBe(false);
   });
 });
 

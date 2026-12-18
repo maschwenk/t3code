@@ -5,6 +5,7 @@ import {
   type FactoryProjectId,
   type FactorySettings,
   type FactoryTask,
+  isFactoryThreadId,
   type ModelSelection,
   modelFamily,
   ProjectId,
@@ -25,7 +26,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { Factory } from "./Factory.ts";
 import * as FactoryEngine from "./FactoryEngine.ts";
 import { type FakeAgents, makeFakeAgents } from "./factoryEngine.testkit.ts";
-import { type FactoryPullRequestStatus, isFactoryThread } from "./factoryPlan.ts";
+import type { FactoryPullRequestStatus } from "./factoryPlan.ts";
 import { gatingChecks } from "./FactoryEngineLive.ts";
 import * as FactoryLive from "./FactoryLive.ts";
 import * as FactoryStore from "./FactoryStore.ts";
@@ -344,7 +345,7 @@ describe("FactoryEngine", () => {
 
         expect((yield* factory.getProject(projectId)).state).toBe("done");
         // CTO mode leaves the factory's threads to its cards; it knows them by name.
-        expect([...agents.threads.keys()].filter((id) => !isFactoryThread(id))).toEqual([]);
+        expect([...agents.threads.keys()].filter((id) => !isFactoryThreadId(id))).toEqual([]);
         // No reviewer was a GPT model or of its author's family.
         expect(
           reviewerThreads(agents).map((thread) => modelFamily(thread.model.model)),
