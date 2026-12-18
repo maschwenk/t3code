@@ -623,3 +623,17 @@ export type ReportFrictionInput = typeof ReportFrictionInput.Type;
 
 export const ReportFrictionResult = Schema.Struct({ id: FrictionReportId });
 export type ReportFrictionResult = typeof ReportFrictionResult.Type;
+
+/** An agent starts a factory project in its own thread's project. */
+export const FactoryStartProjectToolInput = Schema.Struct({
+  document: FactoryDocument,
+  title: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+});
+export type FactoryStartProjectToolInput = typeof FactoryStartProjectToolInput.Type;
+
+export const FactoryStartProjectToolResult = Schema.Struct({
+  id: FactoryProjectId,
+  title: Schema.String,
+  state: FactoryProjectState,
+});
+export type FactoryStartProjectToolResult = typeof FactoryStartProjectToolResult.Type;
