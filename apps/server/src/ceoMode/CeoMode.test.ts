@@ -2518,6 +2518,48 @@ describe("CeoMode factory cards", () => {
       ),
   );
 
+  it.effect(
+    "keeps a thread the user rechecked first, then merges a new decision with waiting threads by age",
+    () =>
+      withCeoMode(
+        [asking, finished("done", 2)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const factory = yield* Factory;
+          yield* open(ceo);
+          const before = yield* lineWhere(ceo, briefsReady(2));
+          const project = yield* runningProject(["schema"]);
+          const decision = yield* factory.openAsk({
+            projectId: project.projectId,
+            taskId: null,
+            kind: "decision",
+            title: "Which currency first?",
+            body: "",
+            options: [
+              { key: "usd", label: "Start with dollars" },
+              { key: "eur", label: "Start with euros" },
+            ],
+            recommended: null,
+          });
+          yield* factoryCardWhere(ceo, decision.id);
+          const done = before.cards.findIndex((card) => card.threadId === "done");
+          yield* ceo.act(tap(before, done, { kind: "refresh" }, "recheck-done"));
+          yield* deliverChanges;
+          const line = yield* lineWhere(
+            ceo,
+            (next) => next.cards[0]?.threadId === "done" && factoryCardsOf(next).length === 1,
+          );
+          // The asking thread has waited longer than the minute-old decision.
+          assert.deepStrictEqual(ceoLineCards(line).map(ceoCardId), [
+            "done",
+            "asking",
+            decision.id,
+          ]);
+        }),
+        { factory: true },
+      ),
+  );
+
   it.effect("undoes an answer inside its window and refuses one on a card that changed", () =>
     withCeoMode(
       [],
@@ -2554,6 +2596,95 @@ describe("CeoMode factory cards", () => {
           factoryTap(card, { kind: "option", key: "ship" }, "start-missing"),
         );
         assert.strictEqual(missing.outcome, "stale");
+      }),
+      { factory: true },
+    ),
+  );
+
+  it.effect(
+    "drops an answer whose ask was answered and reopened elsewhere inside its undo window",
+    () =>
+      withCeoMode(
+        [],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const factory = yield* Factory;
+          yield* open(ceo);
+          const project = yield* runningProject(["export"], "start_full_stop");
+          const taskId = project.taskIds[0]!;
+          yield* approvedTask(taskId);
+          yield* factory.transitionTask(taskId, "awaiting_merge");
+          const mergeAsk = (yield* factory.getTask({ taskId })).asks.find(
+            (ask) => ask.kind === "merge" && ask.status === "open",
+          )!;
+          const card = yield* factoryCardWhere(ceo, mergeAsk.id);
+          const result = yield* ceo.factoryAct(
+            factoryTap(card, { kind: "option", key: "merge" }, "merge-late"),
+          );
+          assert.strictEqual(result.outcome, "pending");
+
+          // Another device holds the merge, then brings the card back, before the window ends.
+          yield* TestClock.adjust("1 second");
+          yield* factory.answerAsk({ askId: mergeAsk.id, optionKey: "hold" });
+          yield* TestClock.adjust("1 second");
+          yield* factory.reopenAsk({ askId: mergeAsk.id });
+          yield* commitAnswers;
+
+          assert.strictEqual((yield* factory.getTask({ taskId })).task.state, "awaiting_merge");
+          const reopened = yield* askOf(mergeAsk.id, taskId, project.projectId);
+          assert.strictEqual(reopened.status, "open");
+          const line = yield* lineWhere(ceo, (next) =>
+            factoryCardsOf(next).some((shown) => shown.askId === mergeAsk.id),
+          );
+          assert.ok(
+            line.notes.some(
+              (shown) => shown.actionId === "ceo-merge-late" && shown.kind === "stale",
+            ),
+          );
+          assert.deepStrictEqual(line.pending, []);
+        }),
+        { factory: true },
+      ),
+  );
+
+  it.effect("follows the factory switch at once, dropping an answer still in its undo window", () =>
+    withCeoMode(
+      [],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const factory = yield* Factory;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* open(ceo);
+        const project = yield* proposedProject(["schema"]);
+        const card = yield* factoryCardWhere(ceo, project.askId);
+        const result = yield* ceo.factoryAct(
+          factoryTap(card, { kind: "option", key: "start" }, "start-off"),
+        );
+        assert.strictEqual(result.outcome, "pending");
+
+        yield* settings.updateSettings({ factory: { enabled: false } });
+        yield* deliverChanges;
+        const off = yield* lineWhere(
+          ceo,
+          (next) => factoryCardsOf(next).length === 0 && next.pending.length === 0,
+        );
+        assert.ok(
+          off.notes.some(
+            (shown) =>
+              shown.actionId === "ceo-start-off" &&
+              shown.kind === "stale" &&
+              shown.text.includes("the factory is off"),
+          ),
+        );
+
+        yield* settings.updateSettings({ factory: { enabled: true } });
+        yield* deliverChanges;
+        yield* lineWhere(ceo, (next) => factoryCardsOf(next).length === 1);
+        yield* commitAnswers;
+        assert.strictEqual(
+          (yield* factory.getProject(project.projectId)).state,
+          "awaiting_split_approval",
+        );
       }),
       { factory: true },
     ),

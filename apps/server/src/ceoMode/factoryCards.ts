@@ -104,14 +104,16 @@ type Slot =
   | { readonly kind: "factory"; readonly card: UnplacedFactoryCard };
 
 /**
- * Where factory cards go among the thread cards: split approvals and approvals first, since they
- * hold up workers; the other asks among the threads waiting on the user, oldest first; skipped
- * ones at the back in skip order. Thread cards keep their own order.
+ * Where factory cards go among the thread cards: after the `broughtBack` threads the user asked
+ * to see again (first in `threadCards`); then split approvals and approvals, since they hold up
+ * workers; the other asks among the threads waiting on the user, oldest first; skipped ones at
+ * the back in skip order. Thread cards keep their own order.
  */
 export function placeFactoryCards(
   threadCards: ReadonlyArray<Pick<CeoCard, "reason" | "skipped" | "since">>,
   factory: ReadonlyArray<UnplacedFactoryCard>,
   skipOrder: ReadonlyArray<FactoryAskId>,
+  broughtBack = 0,
 ): ReadonlyArray<CeoFactoryCard> {
   const live = factory.filter((card) => !card.skipped);
   const front = live.filter((card) => BLOCKS_WORKERS.has(card.kind)).toSorted(byAge);
@@ -123,8 +125,11 @@ export function placeFactoryCards(
       (left, right) =>
         (skipRank.get(left.askId) ?? 0) - (skipRank.get(right.askId) ?? 0) || byAge(left, right),
     );
-  const slots: Array<Slot> = front.map((card) => ({ kind: "factory", card }));
+  const slots: Array<Slot> = [];
   let thread = 0;
+  for (; thread < Math.min(broughtBack, threadCards.length); thread++)
+    slots.push({ kind: "thread" });
+  for (const card of front) slots.push({ kind: "factory", card });
   for (const card of waiting) {
     while (
       thread < threadCards.length &&

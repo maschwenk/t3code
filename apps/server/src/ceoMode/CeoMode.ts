@@ -214,6 +214,13 @@ function mirrorSnapshot(mirror: FactoryMirror, snapshot: FactorySnapshot | null)
 const factoryCardTitle = (card: CeoFactoryCard) =>
   card.taskTitle === null ? card.projectTitle : `${card.projectTitle} · ${card.taskTitle}`;
 
+/** Who a factory card's notes are about. */
+const factoryNoteAbout = (card: CeoFactoryCard) => ({
+  threadId: card.leadThreadId,
+  askId: card.askId,
+  title: factoryCardTitle(card),
+});
+
 interface BriefSlot {
   /** Keep the user’s question when retrying a failed check. */
   readonly recheck?: { readonly id: string; readonly question: string };
@@ -730,8 +737,14 @@ const make = Effect.gen(function* () {
     days = yield* store.days(day);
   });
 
-  /** The factory's open asks to the user as cards, placed among the thread cards. */
-  const factoryCards = (threadCards: ReadonlyArray<CeoCard>): ReadonlyArray<CeoFactoryCard> => {
+  /**
+   * The factory's open asks to the user as cards, placed among the thread cards, behind the first
+   * `broughtBack` of them: the threads the user asked to see again.
+   */
+  const factoryCards = (
+    threadCards: ReadonlyArray<CeoCard>,
+    broughtBack: number,
+  ): ReadonlyArray<CeoFactoryCard> => {
     if (!factoryOn) return [];
     const answering = new Set([...factoryPending.values()].map((action) => action.card.askId));
     const unplaced = [...mirror.asks.values()].flatMap((ask) => {
@@ -749,8 +762,45 @@ const make = Effect.gen(function* () {
     for (const [askId, cardKey] of factorySkipped) {
       if (keys.get(askId) !== cardKey) factorySkipped.delete(askId);
     }
-    return placeFactoryCards(threadCards, unplaced, [...factorySkipped.keys()]);
+    return placeFactoryCards(threadCards, unplaced, [...factorySkipped.keys()], broughtBack);
   };
+
+  /**
+   * Whether an answer still fits the card it was given on: the ask is open, unchanged since then,
+   * and its project still takes answers. A reopened ask keeps its id but not its card key.
+   */
+  const answerStillFits = (action: FactoryPendingAction): boolean => {
+    const ask = factoryOn ? mirror.asks.get(action.card.askId) : undefined;
+    if (ask === undefined) return false;
+    const card = factoryCardOf({
+      ask,
+      project: mirror.projects.get(ask.projectId),
+      tasks: mirror.tasks,
+      skipped: factorySkipped,
+    });
+    return card?.cardKey === action.card.cardKey;
+  };
+
+  const noteFactoryStale = (nowMs: number, action: FactoryPendingAction, reason: string) => {
+    const about = factoryNoteAbout(action.card);
+    note(
+      nowMs,
+      about,
+      "stale",
+      `${about.title}: nothing was done because ${reason}.`,
+      action.actionId,
+    );
+  };
+
+  /** Cancels each waiting answer whose ask closed or changed before it was sent. Under the line lock. */
+  const dropStaleAnswers = Effect.fn("CeoMode.dropStaleAnswers")(function* (nowMs: number) {
+    for (const action of [...factoryPending.values()]) {
+      if (action.committing || answerStillFits(action)) continue;
+      yield* FiberMap.remove(commits, action.actionId);
+      factoryPending.delete(action.actionId);
+      noteFactoryStale(nowMs, action, factoryOn ? "the factory moved on" : "the factory is off");
+    }
+  });
 
   const rebuildUnlocked = Effect.fn("CeoMode.rebuild")(function* () {
     if (!enabled || !loaded) return;
@@ -758,6 +808,7 @@ const make = Effect.gen(function* () {
     notes = notes.filter(
       (entry) => nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(entry.at)) <= NOTE_TTL_MS,
     );
+    yield* dropStaleAnswers(nowMs);
     const settledTooEarly = new Set<ThreadId>();
     for (const threadId of settleChecks.keys()) {
       const shell = shells.get(threadId);
@@ -845,7 +896,10 @@ const make = Effect.gen(function* () {
       }
     }
     currentCards = cards;
-    currentFactory = factoryCards(cards);
+    currentFactory = factoryCards(
+      cards,
+      cards.filter((card) => returned.has(card.threadId)).length,
+    );
     const working = workingShells();
     const next: CeoLine = {
       asOf: iso(nowMs),
@@ -1098,13 +1152,19 @@ const make = Effect.gen(function* () {
           on: value.ceoModeEnabled,
           depth: value.ceoReadAheadDepth,
           writer: briefWriterOf(value),
+          factory: value.factory.enabled,
         })),
         Stream.changesWith(
           (left, right) =>
-            left.on === right.on && left.depth === right.depth && left.writer === right.writer,
+            left.on === right.on &&
+            left.depth === right.depth &&
+            left.writer === right.writer &&
+            left.factory === right.factory,
         ),
         Stream.runForEach((next) =>
           Effect.gen(function* () {
+            // The factory's cards come or go at once, and answers waiting on them are dropped.
+            if (next.factory !== factoryOn && enabled) yield* syncFactory(false);
             if (next.writer !== writer) {
               writer = next.writer;
               yield* lock.withPermits(1)(
@@ -1463,9 +1523,17 @@ const make = Effect.gen(function* () {
 
   const commitFactory = Effect.fn("CeoMode.commitFactory")(function* (actionId: string) {
     const action = yield* lock.withPermits(1)(
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const found = factoryPending.get(actionId);
-        if (found !== undefined) found.committing = true;
+        if (found === undefined) return undefined;
+        // The ask may have been answered and reopened elsewhere meanwhile, keeping its id.
+        if (!answerStillFits(found)) {
+          factoryPending.delete(actionId);
+          noteFactoryStale(yield* Clock.currentTimeMillis, found, "the factory moved on");
+          yield* rebuildUnlocked();
+          return undefined;
+        }
+        found.committing = true;
         return found;
       }),
     );
@@ -1473,35 +1541,34 @@ const make = Effect.gen(function* () {
     const answered = yield* factory
       .answerAsk({ askId: action.card.askId, ...action.answer })
       .pipe(Effect.exit);
+    if (Exit.isSuccess(answered)) {
+      // The answer is in; its event may come later, and the card must not come back meanwhile.
+      // Applied under the snapshot lock, so a snapshot read before the answer can't undo it.
+      yield* factorySync.withPermits(1)(
+        Effect.sync(() => mirrorEvent(mirror, { kind: "ask", ask: answered.value })),
+      );
+    }
     const nowMs = yield* Clock.currentTimeMillis;
     const day = yield* today;
     yield* lock.withPermits(1)(
       Effect.gen(function* () {
         factoryPending.delete(actionId);
-        const about = {
-          threadId: action.card.leadThreadId,
-          askId: action.card.askId,
-          title: factoryCardTitle(action.card),
-        };
+        const about = factoryNoteAbout(action.card);
         if (Exit.isFailure(answered)) {
-          yield* Effect.logWarning("CTO mode could not answer a factory card", {
-            actionId,
-            cause: answered.cause,
-          });
           const error = Cause.findErrorOption(answered.cause);
-          const moved = Option.isSome(error) && error.value.reason === "invalid_transition";
-          note(
-            nowMs,
-            about,
-            moved ? "stale" : "failed",
-            moved
-              ? `${about.title}: nothing was done because the factory moved on.`
-              : `${about.title}: ${action.summary} failed.`,
-            actionId,
-          );
+          const reason = Option.isSome(error) ? error.value.reason : null;
+          if (reason === "invalid_transition") {
+            noteFactoryStale(nowMs, action, "the factory moved on");
+          } else if (reason === "disabled") {
+            noteFactoryStale(nowMs, action, "the factory is off");
+          } else {
+            yield* Effect.logWarning("CTO mode could not answer a factory card", {
+              actionId,
+              cause: answered.cause,
+            });
+            note(nowMs, about, "failed", `${about.title}: ${action.summary} failed.`, actionId);
+          }
         } else {
-          // The answer is in; its event may come later, and the card must not come back meanwhile.
-          mirrorEvent(mirror, { kind: "ask", ask: answered.value });
           streak = extendStreak(streak, nowMs);
           yield* store.addToDay(day, { cardsAnswered: 1, bestStreak: streak.count }, iso(nowMs));
           days = yield* store.days(day);
@@ -1620,11 +1687,7 @@ const make = Effect.gen(function* () {
         } else if (answer !== undefined) {
           note(
             nowMs,
-            {
-              threadId: answer.card.leadThreadId,
-              askId: answer.card.askId,
-              title: factoryCardTitle(answer.card),
-            },
+            factoryNoteAbout(answer.card),
             "undone",
             `Undone: ${answer.summary}`,
             input.actionId,
