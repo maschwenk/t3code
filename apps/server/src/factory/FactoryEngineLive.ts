@@ -43,7 +43,7 @@ const failed = (what: string) => (cause: unknown) =>
     cause,
   });
 
-export const layerThreads = Layer.effect(
+const layerThreads = Layer.effect(
   FactoryThreads,
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -246,7 +246,7 @@ export const gatingChecks = (checks: ReadonlyArray<PullRequestCheck>) => {
   };
 };
 
-export const layerPullRequests = Layer.effect(
+const layerPullRequests = Layer.effect(
   FactoryPullRequests,
   Effect.gen(function* () {
     const pullRequests = yield* PullRequestService.PullRequestService;

@@ -3,11 +3,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
   type FactoryProjectId,
+  type FactorySettings,
   type FactoryTask,
   type ModelSelection,
   ProjectId,
   ProviderInstanceId,
-  type ThreadId,
+  type PullRequestCheck,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Duration from "effect/Duration";
@@ -20,6 +21,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { Factory } from "./Factory.ts";
 import * as FactoryEngine from "./FactoryEngine.ts";
 import { type FakeAgents, makeFakeAgents } from "./factoryEngine.testkit.ts";
+import { gatingChecks } from "./FactoryEngineLive.ts";
 import * as FactoryLive from "./FactoryLive.ts";
 import { modelFamily } from "./factoryRules.ts";
 import * as FactoryStore from "./FactoryStore.ts";
@@ -45,19 +47,27 @@ const SETTINGS = {
   reviewers: { claude: neon, gemini: opus, gpt: opus, deepseek: opus, other: opus },
 };
 
-const layerFor = (agents: FakeAgents, filename = ":memory:") =>
+const layerFor = (
+  agents: FakeAgents,
+  options: {
+    readonly filename?: string;
+    readonly settings?: Partial<FactorySettings>;
+  } = {},
+) =>
   FactoryEngine.layer.pipe(
     Layer.provideMerge(FactoryLive.layer),
     Layer.provideMerge(FactoryStore.layer),
     Layer.provide(
       Layer.mergeAll(
         agents.layer,
-        ServerSettings.ServerSettingsService.layerTest({ factory: SETTINGS }),
+        ServerSettings.ServerSettingsService.layerTest({
+          factory: { ...SETTINGS, ...options.settings },
+        }),
         NodeCrypto.layerSecureRandom,
         NodeServices.layer,
       ),
     ),
-    Layer.provideMerge(NodeSqliteClient.layer({ filename })),
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: options.filename ?? ":memory:" })),
   );
 
 const taskByKey = Effect.fn("test.taskByKey")(function* (projectId: FactoryProjectId, key: string) {
@@ -364,7 +374,7 @@ describe("FactoryEngine", () => {
           two,
           projectTasks: yield* factory.listTasks(projectId),
         };
-      }).pipe(Effect.provide(layerFor(agents, filename)));
+      }).pipe(Effect.provide(layerFor(agents, { filename })));
 
       const startsBefore = agents.startCalls.length;
       const messagesBefore = agents.thread(before.one.workerThreadId).messages.length;
@@ -388,7 +398,7 @@ describe("FactoryEngine", () => {
           yield* mergeAndProve(agents, before.projectId, key, url);
         }
         expect((yield* factory.getProject(before.projectId)).state).toBe("done");
-      }).pipe(Effect.provide(layerFor(agents, filename)));
+      }).pipe(Effect.provide(layerFor(agents, { filename })));
     }).pipe(Effect.provide(NodeServices.layer));
   });
 
@@ -441,26 +451,32 @@ describe("FactoryEngine", () => {
         ["f1", "working"],
         ["f2", "working"],
       ]);
-    }).pipe(
-      Effect.provide(
-        FactoryEngine.layer.pipe(
-          Layer.provideMerge(FactoryLive.layer),
-          Layer.provideMerge(FactoryStore.layer),
-          Layer.provide(
-            Layer.mergeAll(
-              agents.layer,
-              ServerSettings.ServerSettingsService.layerTest({
-                factory: { ...SETTINGS, maxWorkers: 3, maxPerfWorkers: 1 },
-              }),
-              NodeCrypto.layerSecureRandom,
-              NodeServices.layer,
-            ),
-          ),
-          Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
-        ),
-      ),
-    );
+    }).pipe(Effect.provide(layerFor(agents, { settings: { maxWorkers: 3, maxPerfWorkers: 1 } })));
   });
 });
 
-export type { ThreadId };
+describe("gatingChecks", () => {
+  const check = (name: string, status: PullRequestCheck["status"], required?: boolean) => ({
+    name,
+    status,
+    description: null,
+    url: null,
+    ...(required === undefined ? {} : { required }),
+  });
+
+  it("gates on the required checks when the host marks any, else on all of them", () => {
+    // An optional check failing does not hold back a PR whose required checks pass.
+    expect(
+      gatingChecks([check("build", "success", true), check("flaky-e2e", "failure", false)]),
+    ).toEqual({ checks: "passing", failingCheck: null });
+    expect(gatingChecks([check("build", "pending", true), check("lint", "success")])).toEqual({
+      checks: "pending",
+      failingCheck: null,
+    });
+    expect(gatingChecks([check("build", "success"), check("lint", "failure")])).toEqual({
+      checks: "failing",
+      failingCheck: "lint",
+    });
+    expect(gatingChecks([])).toEqual({ checks: "passing", failingCheck: null });
+  });
+});
