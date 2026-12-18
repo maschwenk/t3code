@@ -1,19 +1,39 @@
 import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
 import {
   CEO_OPTION_KEYBINDING_COMMANDS,
+  type CeoAnyCard,
   type CeoBriefOption,
   type CeoCard,
   type CeoCardAction,
+  ceoCardId,
+  type CeoFactoryAction,
+  type CeoFactoryCard,
   type CeoLine,
+  ceoLineCards,
   type CeoLooseEnd,
   type CeoOptionKeybindingCommand,
   type CeoPendingAction,
+  isCeoFactoryCard,
   type KeybindingCommand,
-  type ThreadId,
 } from "@t3tools/contracts";
 
-/** A skip, or a new state of the thread, makes a different card. */
-export const ceoCardKey = (card: CeoCard) => `${card.threadId}:${card.briefKey}:${card.skipped}`;
+/** A skip, or a new state of the thread or the ask, makes a different card. */
+export const ceoCardKey = (card: CeoAnyCard) =>
+  isCeoFactoryCard(card)
+    ? `factory:${card.askId}:${card.cardKey}:${card.skipped}`
+    : `${card.threadId}:${card.briefKey}:${card.skipped}`;
+
+/** The card an undo entry is about: its factory ask, or its thread. */
+export const ceoPendingCardId = (pending: Pick<CeoPendingAction, "askId" | "threadId">) =>
+  pending.askId ?? pending.threadId;
+
+/** The card's one line in "up next" and the thread pane: a factory card's project, task and ask. */
+export const ceoCardTitle = (card: CeoAnyCard) =>
+  isCeoFactoryCard(card) ? `${ceoFactoryHeading(card)}: ${card.title}` : card.title;
+
+/** The project, then the task when the factory card is about one. */
+export const ceoFactoryHeading = (card: CeoFactoryCard) =>
+  card.taskTitle === null ? card.projectTitle : `${card.projectTitle} · ${card.taskTitle}`;
 
 /** Which card is on screen, kept from render to render. */
 export interface CeoShown {
@@ -23,8 +43,8 @@ export interface CeoShown {
    * the same card at the back of the line, so the key alone would keep it on screen.
    */
   readonly done: string | null;
-  /** After an undo: that thread's card, once the line no longer holds the undone action. */
-  readonly returnTo: { readonly threadId: ThreadId; readonly actionId: string } | null;
+  /** After an undo: that card (`ceoCardId`), once the line no longer holds the undone action. */
+  readonly returnTo: { readonly cardId: string; readonly actionId: string } | null;
 }
 
 export const NOTHING_SHOWN: CeoShown = { key: null, done: null, returnTo: null };
@@ -38,16 +58,16 @@ export const NOTHING_SHOWN: CeoShown = { key: null, done: null, returnTo: null }
 export function ceoShownCard(
   line: CeoLine | null,
   shown: CeoShown,
-  follow: ThreadId | null = null,
-): { readonly card: CeoCard | null; readonly shown: CeoShown } {
-  const cards = line?.cards ?? [];
+  follow: string | null = null,
+): { readonly card: CeoAnyCard | null; readonly shown: CeoShown } {
+  const cards = line === null ? [] : ceoLineCards(line);
   const followed =
-    follow === null ? undefined : cards.find((candidate) => candidate.threadId === follow);
+    follow === null ? undefined : cards.find((candidate) => ceoCardId(candidate) === follow);
   const { returnTo } = shown;
   const back =
     returnTo === null || followed !== undefined
       ? undefined
-      : cards.find((card) => card.threadId === returnTo.threadId);
+      : cards.find((card) => ceoCardId(card) === returnTo.cardId);
   const kept =
     shown.key === null || shown.key === shown.done
       ? undefined
@@ -99,7 +119,9 @@ export interface CeoCardAllows {
 
 const NOTHING_ALLOWED: CeoCardAllows = { settle: false, snooze: false, reply: false };
 
-export function ceoCardAllows(card: CeoCard): CeoCardAllows {
+export function ceoCardAllows(card: CeoAnyCard): CeoCardAllows {
+  // A factory card has no thread to settle or snooze; some take a typed answer for the lead.
+  if (isCeoFactoryCard(card)) return { settle: false, snooze: false, reply: card.acceptsText };
   if (card.questionUnread) return NOTHING_ALLOWED;
   const question = card.question;
   if (question === null) return { settle: true, snooze: true, reply: true };
@@ -227,6 +249,48 @@ export function ceoKeyIntent(
       return allows.reply ? { kind: "reply" } : null;
     case "ceo.mic":
       return { kind: "mic" };
+    default:
+      return null;
+  }
+}
+
+/** What labels and effects a factory card's options show, by kind and key; null keeps the server's. */
+export type CeoFactoryOptionText = (
+  card: CeoFactoryCard,
+  key: string,
+) => { readonly label: string; readonly outsideEffect: string | null } | null;
+
+/** A factory card's options as numbered answers, in the card's terms. */
+export function ceoFactoryPicks(
+  card: CeoFactoryCard,
+  text: CeoFactoryOptionText,
+): ReadonlyArray<CeoPick> {
+  return card.options.map((option, index) => {
+    const shown = text(card, option.key);
+    return {
+      action: { kind: "option", index },
+      label: shown?.label ?? option.label,
+      recommended: option.key === card.recommended,
+      message: null,
+      outsideEffect: shown === null ? option.outsideEffect : shown.outsideEffect,
+    };
+  });
+}
+
+/** A card action on a factory card as the factory call it is; null for what the card doesn't take. */
+export function ceoFactoryAction(
+  card: CeoFactoryCard,
+  action: CeoCardAction,
+): CeoFactoryAction | null {
+  switch (action.kind) {
+    case "option": {
+      const option = card.options[action.index];
+      return option === undefined ? null : { kind: "option", key: option.key };
+    }
+    case "reply":
+      return card.acceptsText ? { kind: "reply", text: action.text } : null;
+    case "skip":
+      return { kind: "skip" };
     default:
       return null;
   }
