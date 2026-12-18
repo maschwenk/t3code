@@ -2,6 +2,8 @@ import type { FactoryView } from "@t3tools/client-runtime/state/factory";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import type {
   EnvironmentId,
+  FactoryAsk,
+  FactoryAskId,
   FactoryProject,
   FactoryProjectAction,
   FactoryProjectId,
@@ -21,9 +23,10 @@ import {
   PauseIcon,
   PlayIcon,
   RotateCcwIcon,
+  UndoIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { Fragment, memo, type ReactNode, useId, useState } from "react";
 
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -36,6 +39,8 @@ import {
   factoryTaskChecks,
   factoryTaskReview,
   factoryTaskStateCounts,
+  groupTasksByProject,
+  heldMergeAsk,
   httpUrlOrNull,
 } from "./factoryBoard.logic";
 import {
@@ -47,6 +52,21 @@ import {
 import { FactoryTaskHistory } from "./FactoryTaskHistory";
 import type { FactoryTargetProject } from "./FactoryStartProjectDialog";
 
+/** What this client may change; the server checks every call again. */
+export interface FactoryPermissions {
+  readonly start: boolean;
+  readonly changeProjects: boolean;
+  readonly changeTasks: boolean;
+  readonly reopenAsks: boolean;
+}
+
+type ProjectActionHandler = (projectId: FactoryProjectId, action: FactoryProjectAction) => void;
+type TaskActionHandler = (taskId: FactoryTaskId, action: FactoryTaskAction) => void;
+type ReopenAskHandler = (askId: FactoryAskId) => void;
+
+const NO_TASKS: ReadonlyArray<FactoryTask> = [];
+const NO_GROUPS: ReadonlyMap<FactoryProjectId, ReadonlyArray<FactoryTask>> = new Map();
+
 const isEnded = (project: FactoryProject) =>
   project.state === "done" || project.state === "cancelled";
 
@@ -55,19 +75,31 @@ export function FactoryProjectList(props: {
   readonly environmentId: EnvironmentId;
   readonly view: FactoryView;
   readonly targetProjects: ReadonlyArray<FactoryTargetProject>;
-  readonly onProjectAction: (projectId: FactoryProjectId, action: FactoryProjectAction) => void;
-  readonly onTaskAction: (taskId: FactoryTaskId, action: FactoryTaskAction) => void;
+  readonly permissions: FactoryPermissions;
+  readonly onProjectAction: ProjectActionHandler;
+  readonly onTaskAction: TaskActionHandler;
+  readonly onReopenAsk: ReopenAskHandler;
 }) {
   const [toggled, setToggled] = useState<ReadonlySet<FactoryProjectId>>(new Set());
+  // Kept across renders so a project whose tasks did not change hands its section the same array.
+  const [grouped, setGrouped] = useState(() => ({
+    source: props.view.tasks,
+    groups: groupTasksByProject(props.view.tasks, NO_GROUPS),
+  }));
+  const groups =
+    grouped.source === props.view.tasks
+      ? grouped.groups
+      : groupTasksByProject(props.view.tasks, grouped.groups);
+  if (grouped.source !== props.view.tasks) setGrouped({ source: props.view.tasks, groups });
+  const onToggle = (projectId: FactoryProjectId) =>
+    setToggled((current) => {
+      const next = new Set(current);
+      if (!next.delete(projectId)) next.add(projectId);
+      return next;
+    });
   const projects = [...props.view.projects.values()].sort(
     (a, b) => Number(isEnded(a)) - Number(isEnded(b)) || b.createdAt.localeCompare(a.createdAt),
   );
-  const tasksByProject = new Map<FactoryProjectId, FactoryTask[]>();
-  for (const task of props.view.tasks.values()) {
-    const list = tasksByProject.get(task.projectId);
-    if (list === undefined) tasksByProject.set(task.projectId, [task]);
-    else list.push(task);
-  }
   return (
     <div className="flex flex-col gap-6">
       {projects.map((project) => (
@@ -75,18 +107,19 @@ export function FactoryProjectList(props: {
           key={project.id}
           environmentId={props.environmentId}
           project={project}
-          tasks={(tasksByProject.get(project.id) ?? []).sort((a, b) => a.ordinal - b.ordinal)}
+          tasks={groups.get(project.id) ?? NO_TASKS}
+          asks={props.view.asks}
           targetTitle={
             props.targetProjects.find((target) => target.id === project.projectId)?.title ?? null
           }
           open={isEnded(project) === toggled.has(project.id)}
-          onToggle={() => {
-            const next = new Set(toggled);
-            if (!next.delete(project.id)) next.add(project.id);
-            setToggled(next);
-          }}
+          onToggle={onToggle}
+          canChangeProject={props.permissions.changeProjects}
+          canChangeTasks={props.permissions.changeTasks}
+          canReopenAsks={props.permissions.reopenAsks}
           onProjectAction={props.onProjectAction}
           onTaskAction={props.onTaskAction}
+          onReopenAsk={props.onReopenAsk}
         />
       ))}
     </div>
@@ -117,15 +150,20 @@ function ThreadLink(props: {
   );
 }
 
-function FactoryProjectSection(props: {
+const FactoryProjectSection = memo(function FactoryProjectSection(props: {
   readonly environmentId: EnvironmentId;
   readonly project: FactoryProject;
   readonly tasks: ReadonlyArray<FactoryTask>;
+  readonly asks: ReadonlyMap<FactoryAskId, FactoryAsk>;
   readonly targetTitle: string | null;
   readonly open: boolean;
-  readonly onToggle: () => void;
-  readonly onProjectAction: (projectId: FactoryProjectId, action: FactoryProjectAction) => void;
-  readonly onTaskAction: (taskId: FactoryTaskId, action: FactoryTaskAction) => void;
+  readonly onToggle: (projectId: FactoryProjectId) => void;
+  readonly canChangeProject: boolean;
+  readonly canChangeTasks: boolean;
+  readonly canReopenAsks: boolean;
+  readonly onProjectAction: ProjectActionHandler;
+  readonly onTaskAction: TaskActionHandler;
+  readonly onReopenAsk: ReopenAskHandler;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -133,23 +171,56 @@ function FactoryProjectSection(props: {
   const documentUrl =
     project.document.kind === "url" ? httpUrlOrNull(project.document.location) : null;
   const counts = factoryTaskStateCounts(props.tasks);
-  const actions = factoryProjectActions(project.state);
+  const actions = props.canChangeProject ? factoryProjectActions(project.state) : [];
+  const details: Array<readonly [string, ReactNode]> = [
+    ...(props.targetTitle === null
+      ? []
+      : [
+          [
+            "target",
+            <T key="target">
+              In <Var>{props.targetTitle}</Var>
+            </T>,
+          ] as const,
+        ]),
+    ["merge", m(FACTORY_MERGE_MODE_LABELS[project.mergeMode])],
+    [
+      "document",
+      documentUrl === null ? (
+        <span className="flex max-w-80 min-w-0 font-mono">
+          <MiddleTruncate value={project.document.location} />
+        </span>
+      ) : (
+        <a
+          href={documentUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
+        >
+          <T>Design document</T>
+          <ExternalLinkIcon className="size-3" aria-hidden />
+        </a>
+      ),
+    ],
+  ];
   return (
     <section className="flex flex-col gap-2" aria-label={project.title}>
       <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          aria-expanded={props.open}
-          onClick={props.onToggle}
-        >
-          {props.open ? (
-            <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
-          )}
-          <h2 className="truncate text-sm font-medium text-foreground">{project.title}</h2>
-        </button>
+        <h2 className="flex min-w-0 text-sm font-medium text-foreground">
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            aria-expanded={props.open}
+            onClick={() => props.onToggle(project.id)}
+          >
+            {props.open ? (
+              <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            ) : (
+              <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            )}
+            <span className="truncate">{project.title}</span>
+          </button>
+        </h2>
         <Badge variant={project.state === "awaiting_split_approval" ? "warning" : "outline"}>
           {m(FACTORY_PROJECT_STATE_LABELS[project.state])}
         </Badge>
@@ -207,31 +278,12 @@ function FactoryProjectSection(props: {
         )}
       </div>
       <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 ps-5.5 text-xs text-muted-foreground">
-        {props.targetTitle === null ? null : (
-          <span>
-            <T>
-              In <Var>{props.targetTitle}</Var>
-            </T>
-          </span>
-        )}
-        <span aria-hidden>·</span>
-        <span>{m(FACTORY_MERGE_MODE_LABELS[project.mergeMode])}</span>
-        <span aria-hidden>·</span>
-        {documentUrl === null ? (
-          <span className="flex max-w-80 min-w-0 font-mono">
-            <MiddleTruncate value={project.document.location} />
-          </span>
-        ) : (
-          <a
-            href={documentUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
-          >
-            <T>Design document</T>
-            <ExternalLinkIcon className="size-3" aria-hidden />
-          </a>
-        )}
+        {details.map(([key, node], index) => (
+          <Fragment key={key}>
+            {index === 0 ? null : <span aria-hidden>·</span>}
+            <span className="flex min-w-0">{node}</span>
+          </Fragment>
+        ))}
       </p>
       {counts.length === 0 ? null : (
         <ul
@@ -242,7 +294,7 @@ function FactoryProjectSection(props: {
             <li key={state}>
               <Badge variant="outline">
                 {m(FACTORY_TASK_STATE_LABELS[state])}
-                <span className="tabular-nums text-muted-foreground">{count}</span>
+                <span className="text-muted-foreground tabular-nums">{count}</span>
               </Badge>
             </li>
           ))}
@@ -261,22 +313,35 @@ function FactoryProjectSection(props: {
           environmentId={props.environmentId}
           project={project}
           tasks={props.tasks}
+          asks={props.asks}
+          canChangeTasks={props.canChangeTasks}
+          canReopenAsks={props.canReopenAsks}
           onTaskAction={props.onTaskAction}
+          onReopenAsk={props.onReopenAsk}
         />
       )}
     </section>
   );
-}
+});
 
 function FactoryTaskTable(props: {
   readonly environmentId: EnvironmentId;
   readonly project: FactoryProject;
   readonly tasks: ReadonlyArray<FactoryTask>;
-  readonly onTaskAction: (taskId: FactoryTaskId, action: FactoryTaskAction) => void;
+  readonly asks: ReadonlyMap<FactoryAskId, FactoryAsk>;
+  readonly canChangeTasks: boolean;
+  readonly canReopenAsks: boolean;
+  readonly onTaskAction: TaskActionHandler;
+  readonly onReopenAsk: ReopenAskHandler;
 }) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState<FactoryTaskId | null>(null);
+  const onToggle = (taskId: FactoryTaskId) =>
+    setExpanded((current) => (current === taskId ? null : taskId));
+  const asks = [...props.asks.values()];
+  const splitApproved = props.project.splitApprovedAt !== null;
   return (
-    <Table>
+    <Table aria-label={gt`Tasks in ${{ project: props.project.title }}`}>
       <TableHeader>
         <TableRow>
           <TableHead>
@@ -312,11 +377,15 @@ function FactoryTaskTable(props: {
           <FactoryTaskRows
             key={task.id}
             environmentId={props.environmentId}
-            project={props.project}
             task={task}
+            splitApproved={splitApproved}
+            heldAsk={heldMergeAsk(task, asks)}
             expanded={expanded === task.id}
-            onToggle={() => setExpanded(expanded === task.id ? null : task.id)}
+            onToggle={onToggle}
+            canChangeTasks={props.canChangeTasks}
+            canReopenAsks={props.canReopenAsks}
             onTaskAction={props.onTaskAction}
+            onReopenAsk={props.onReopenAsk}
           />
         ))}
       </TableBody>
@@ -324,17 +393,23 @@ function FactoryTaskTable(props: {
   );
 }
 
-function FactoryTaskRows(props: {
+const FactoryTaskRows = memo(function FactoryTaskRows(props: {
   readonly environmentId: EnvironmentId;
-  readonly project: FactoryProject;
   readonly task: FactoryTask;
+  readonly splitApproved: boolean;
+  /** The merge card the user held, which the menu can bring back. */
+  readonly heldAsk: FactoryAsk | null;
   readonly expanded: boolean;
-  readonly onToggle: () => void;
-  readonly onTaskAction: (taskId: FactoryTaskId, action: FactoryTaskAction) => void;
+  readonly onToggle: (taskId: FactoryTaskId) => void;
+  readonly canChangeTasks: boolean;
+  readonly canReopenAsks: boolean;
+  readonly onTaskAction: TaskActionHandler;
+  readonly onReopenAsk: ReopenAskHandler;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { task } = props;
+  const historyId = useId();
+  const { task, heldAsk } = props;
   const checks = factoryTaskChecks(task);
   const review = factoryTaskReview(task);
   // A rejection's reasons already show under the review; progress notes only while it works.
@@ -342,9 +417,10 @@ function FactoryTaskRows(props: {
   const note =
     (reasonShownInReview ? null : task.stateReason) ??
     (task.state === "working" ? (task.lastProgress?.text ?? null) : null);
-  const actions = factoryTaskActions(task, props.project);
-  const pullRequestUrl =
-    task.result?.kind === "pull_request" ? httpUrlOrNull(task.result.pullRequestUrl) : null;
+  const actions = props.canChangeTasks ? factoryTaskActions(task, props.splitApproved) : [];
+  const canBringBack = heldAsk !== null && props.canReopenAsks;
+  const pullRequest = task.result?.kind === "pull_request" ? task.result : null;
+  const pullRequestUrl = pullRequest === null ? null : httpUrlOrNull(pullRequest.pullRequestUrl);
   const pullRequestNumber =
     pullRequestUrl === null
       ? null
@@ -353,15 +429,22 @@ function FactoryTaskRows(props: {
     <>
       <TableRow data-factory-task={task.key} data-state={task.state}>
         <TableCell className="max-w-72">
-          <button
-            type="button"
-            className="flex max-w-full min-w-0 flex-col items-start text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            aria-expanded={props.expanded}
-            aria-label={gt`History of ${{ task: task.title }}`}
-            onClick={props.onToggle}
-          >
-            <span className="max-w-full truncate text-sm text-foreground">{task.title}</span>
-            <span className="text-muted-foreground">
+          <div className="flex min-w-0 flex-col items-start">
+            <button
+              type="button"
+              className="flex max-w-full min-w-0 items-center gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              aria-expanded={props.expanded}
+              aria-controls={props.expanded ? historyId : undefined}
+              onClick={() => props.onToggle(task.id)}
+            >
+              {props.expanded ? (
+                <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              ) : (
+                <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              )}
+              <span className="max-w-full truncate text-sm text-foreground">{task.title}</span>
+            </button>
+            <span className="ps-4.5 text-muted-foreground">
               {m(FACTORY_TASK_KIND_LABELS[task.kind])}
               {task.complexity === "complex" ? (
                 <>
@@ -370,11 +453,18 @@ function FactoryTaskRows(props: {
                 </>
               ) : null}
             </span>
-          </button>
+          </div>
         </TableCell>
         <TableCell className="max-w-64">
-          <div className="flex min-w-0 flex-col">
-            <span className="text-foreground">{m(FACTORY_TASK_STATE_LABELS[task.state])}</span>
+          <div className="flex min-w-0 flex-col items-start">
+            <span className="flex items-center gap-1.5 text-foreground">
+              {m(FACTORY_TASK_STATE_LABELS[task.state])}
+              {heldAsk === null ? null : (
+                <Badge variant="outline">
+                  <T context="a merge the user put on hold">Held</T>
+                </Badge>
+              )}
+            </span>
             {note === null ? null : (
               <span className="line-clamp-2 whitespace-normal text-muted-foreground">{note}</span>
             )}
@@ -405,23 +495,32 @@ function FactoryTaskRows(props: {
         </TableCell>
         <TableCell>
           {task.result?.kind === "report" ? (
-            <span className="text-muted-foreground">
-              <T context="a factory task's result that is a written report, not a pull request">
-                Report
-              </T>
-            </span>
-          ) : pullRequestUrl === null || task.result?.kind !== "pull_request" ? null : (
+            <div className="flex min-w-0 flex-col items-start">
+              <span className="text-muted-foreground">
+                <T context="a factory task's result that is a written report, not a pull request">
+                  Report
+                </T>
+              </span>
+              <span className="flex max-w-56 min-w-0 font-mono text-muted-foreground">
+                <MiddleTruncate value={task.result.filePath} />
+              </span>
+            </div>
+          ) : pullRequest === null ? null : (
             <span className="flex items-center gap-1.5">
-              <a
-                href={pullRequestUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-foreground underline-offset-2 hover:underline"
-              >
-                {pullRequestNumber === null ? gt`Pull request` : `#${pullRequestNumber}`}
-              </a>
+              {pullRequestUrl === null ? (
+                <span className="text-foreground">{gt`Pull request`}</span>
+              ) : (
+                <a
+                  href={pullRequestUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-foreground underline-offset-2 hover:underline"
+                >
+                  {pullRequestNumber === null ? gt`Pull request` : `#${pullRequestNumber}`}
+                </a>
+              )}
               <span className="font-mono text-muted-foreground">
-                {task.result.headSha.slice(0, 7)}
+                {pullRequest.headSha.slice(0, 7)}
               </span>
               {checks === "pending" ? (
                 <Badge variant="info">
@@ -448,11 +547,19 @@ function FactoryTaskRows(props: {
                 <T context="a reviewer is checking the task now">Reviewing</T>
               </ThreadLink>
             )
-          ) : review.kind === "approved" ? (
+          ) : review.kind === "proving" && task.reviewerThreadId !== null ? (
+            <ThreadLink
+              environmentId={props.environmentId}
+              threadId={task.reviewerThreadId}
+              label={gt`Open the proof checker's thread for ${{ task: task.title }}`}
+            >
+              <T>Checking the proof</T>
+            </ThreadLink>
+          ) : review.kind === "approved" || review.kind === "proving" ? (
             <Badge variant="success">
               <T context="review verdict">Approved</T>
             </Badge>
-          ) : (
+          ) : review.kind === "reviewing" ? null : (
             <div className="flex min-w-0 flex-col items-start">
               <Badge variant={review.kind === "changes_requested" ? "warning" : "info"}>
                 {review.kind === "changes_requested" ? (
@@ -470,7 +577,7 @@ function FactoryTaskRows(props: {
           )}
         </TableCell>
         <TableCell>
-          {actions.length === 0 ? null : (
+          {actions.length === 0 && !canBringBack ? null : (
             <Menu>
               <MenuTrigger
                 render={
@@ -484,6 +591,12 @@ function FactoryTaskRows(props: {
                 <MoreHorizontalIcon className="size-4" />
               </MenuTrigger>
               <MenuPopup align="end">
+                {canBringBack ? (
+                  <MenuItem onClick={() => props.onReopenAsk(heldAsk.id)}>
+                    <UndoIcon />
+                    {gt`Bring back the merge card`}
+                  </MenuItem>
+                ) : null}
                 {actions.map((action) => (
                   <MenuItem key={action} onClick={() => props.onTaskAction(task.id, action)}>
                     {action === "cancel" ? (
@@ -505,7 +618,7 @@ function FactoryTaskRows(props: {
         </TableCell>
       </TableRow>
       {props.expanded ? (
-        <TableRow>
+        <TableRow id={historyId}>
           <TableCell colSpan={8} className="whitespace-normal">
             <FactoryTaskHistory environmentId={props.environmentId} task={task} />
           </TableCell>
@@ -513,4 +626,4 @@ function FactoryTaskRows(props: {
       ) : null}
     </>
   );
-}
+});

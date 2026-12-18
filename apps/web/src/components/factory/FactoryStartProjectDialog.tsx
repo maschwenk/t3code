@@ -88,7 +88,7 @@ export function FactoryStartProjectDialog(props: {
               </span>
               <Input
                 maxLength={2048}
-                placeholder={gt`https://… or a file path on this machine`}
+                placeholder={gt`https://… or a file path on the server`}
                 value={location}
                 onChange={(event) => setLocation(event.target.value)}
               />

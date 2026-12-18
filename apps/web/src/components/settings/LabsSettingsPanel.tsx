@@ -31,6 +31,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { CeoModeRow } from "./CeoModeSettings";
+import { FactoryRow } from "./FactorySettings";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { ScopedSwitch } from "./ScopedSwitch";
 import {
@@ -66,6 +67,7 @@ export function LabsSettingsPanel() {
         <WorkflowSkippedRunsRow />
         <PromptSuggestionsRow />
         <CeoModeRow />
+        <FactoryRow />
         <WatchReviewModelRow />
         <BackgroundCompactionRow />
         <McpGatewayRow />

@@ -11,21 +11,30 @@ export const factory = createFactoryAtoms(connectionAtomRuntime);
 
 export const FACTORY_PATH = "/factory";
 
-const factoryEnvironmentIdAtom = Atom.make((get) => {
+/** Connected machines with Labs → Agent factory on, the primary one first. */
+const factoryEnvironmentIdsAtom = Atom.make((get) => {
   const configs = get(environmentPresentations.serverConfigsAtom);
   const serving = get(environmentSummaries.connectedEnvironmentIdsAtom).filter(
     (id) => configs.get(id)?.settings.factory.enabled === true,
   );
   const primary = get(primaryEnvironmentIdAtom);
-  return primary !== null && serving.includes(primary) ? primary : (serving[0] ?? null);
-});
+  return primary !== null && serving.includes(primary)
+    ? [primary, ...serving.filter((id) => id !== primary)]
+    : serving;
+}).pipe(
+  Atom.withEquality(
+    (a: ReadonlyArray<EnvironmentId>, b: ReadonlyArray<EnvironmentId>) =>
+      a.length === b.length && a.every((id, index) => id === b[index]),
+  ),
+);
 
-/**
- * The machine the factory page shows: the primary one when its Labs switch is on, else the first
- * connected one with it on. Null hides the page's entries.
- */
+export function useFactoryEnvironmentIds(): ReadonlyArray<EnvironmentId> {
+  return useAtomValue(factoryEnvironmentIdsAtom);
+}
+
+/** The machine the page opens on: the primary one when its factory is on, else the first one. */
 export function useFactoryEnvironmentId(): EnvironmentId | null {
-  return useAtomValue(factoryEnvironmentIdAtom);
+  return useAtomValue(factoryEnvironmentIdsAtom, (ids) => ids[0] ?? null);
 }
 
 export function useFactorySettings(environmentId: EnvironmentId): FactorySettings | null {

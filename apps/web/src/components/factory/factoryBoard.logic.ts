@@ -1,12 +1,14 @@
 import { openUserAsks, type FactoryView } from "@t3tools/client-runtime/state/factory";
 import {
   FactoryTaskState,
+  type FactoryAsk,
   type FactoryDocument,
-  type FactoryProject,
   type FactoryProjectAction,
+  type FactoryProjectId,
   type FactoryProjectState,
   type FactoryTask,
   type FactoryTaskAction,
+  type FactoryTaskId,
   type FrictionReport,
 } from "@t3tools/contracts";
 import { parseUrl } from "@t3tools/shared/url";
@@ -47,12 +49,53 @@ export function factoryProjectActions(
 /** Reopening needs an approved split: before it, the lead's next split replaces the task. */
 export function factoryTaskActions(
   task: FactoryTask,
-  project: FactoryProject,
+  splitApproved: boolean,
 ): ReadonlyArray<FactoryTaskAction> {
   if (task.state === "failed" || task.state === "cancelled") {
-    return project.splitApprovedAt === null ? [] : ["reopen"];
+    return splitApproved ? ["reopen"] : [];
   }
   return task.state === "done" ? [] : ["cancel"];
+}
+
+/**
+ * The merge card the user held for a task still waiting for its merge. Holding answers the ask,
+ * so CTO mode drops it; `factory.reopenAsk` brings it back.
+ */
+export function heldMergeAsk(task: FactoryTask, asks: Iterable<FactoryAsk>): FactoryAsk | null {
+  if (task.state !== "awaiting_merge") return null;
+  let latest: FactoryAsk | null = null;
+  for (const ask of asks) {
+    if (ask.taskId !== task.id || ask.kind !== "merge") continue;
+    if (latest === null || ask.createdAt > latest.createdAt) latest = ask;
+  }
+  return latest?.status === "answered" && latest.answer?.optionKey === "hold" ? latest : null;
+}
+
+/**
+ * Each project's tasks in split order. A project whose tasks are all the same objects as before
+ * keeps its previous array, so its section skips the render when another project's task changes.
+ */
+export function groupTasksByProject(
+  tasks: ReadonlyMap<FactoryTaskId, FactoryTask>,
+  previous: ReadonlyMap<FactoryProjectId, ReadonlyArray<FactoryTask>>,
+): ReadonlyMap<FactoryProjectId, ReadonlyArray<FactoryTask>> {
+  const grouped = new Map<FactoryProjectId, FactoryTask[]>();
+  for (const task of tasks.values()) {
+    const list = grouped.get(task.projectId);
+    if (list === undefined) grouped.set(task.projectId, [task]);
+    else list.push(task);
+  }
+  const result = new Map<FactoryProjectId, ReadonlyArray<FactoryTask>>();
+  for (const [projectId, list] of grouped) {
+    list.sort((a, b) => a.ordinal - b.ordinal);
+    const before = previous.get(projectId);
+    const unchanged =
+      before !== undefined &&
+      before.length === list.length &&
+      before.every((task, index) => task === list[index]);
+    result.set(projectId, unchanged ? before : list);
+  }
+  return result;
 }
 
 /** Non-zero task counts per state, in the order a task moves through them. */
@@ -95,7 +138,7 @@ export function factoryTaskChecks(task: FactoryTask): "pending" | "passing" | nu
 }
 
 export type FactoryReviewSummary =
-  | { readonly kind: "reviewing" }
+  | { readonly kind: "reviewing" | "proving" }
   | { readonly kind: "approved" }
   | { readonly kind: "changes_requested" | "inconclusive"; readonly reasons: string | null };
 
@@ -111,10 +154,11 @@ export function factoryTaskReview(task: FactoryTask): FactoryReviewSummary | nul
       return { kind: "inconclusive", reasons: task.stateReason };
     case "changes_requested":
       return { kind: "changes_requested", reasons: task.stateReason };
+    case "proving":
+      return { kind: "proving" };
     case "approved":
     case "awaiting_merge":
     case "merging":
-    case "proving":
     case "done":
       return { kind: "approved" };
     default:
@@ -130,7 +174,8 @@ const FLOOR_STATION_OF: Partial<Record<FactoryTask["state"], keyof FloorState>> 
   changes_requested: "working",
   in_review: "reviewing",
   review_inconclusive: "reviewing",
-  awaiting_merge: "needsYou",
+  // Outside the manager's office only while its merge card is open; held, it waits at the dock.
+  awaiting_merge: "shipping",
   needs_you: "needsYou",
   approved: "shipping",
   merging: "shipping",
@@ -139,8 +184,8 @@ const FLOOR_STATION_OF: Partial<Record<FactoryTask["state"], keyof FloorState>> 
 
 /**
  * The factory as the floor draws it. Tasks keep their id across stations so their robots walk;
- * a paused project's tasks wait in the break room with the free worker seats; asks without a
- * task of their own (a split to approve) stand outside the manager's office.
+ * a paused project's unfinished tasks wait in the break room with the free worker seats; open
+ * asks to the user stand outside the manager's office, as their task when they have one.
  */
 export function factoryFloorState(
   view: FactoryView,
@@ -159,14 +204,22 @@ export function factoryFloorState(
     idle: [],
     shipping: [],
   };
+  const openAsks = openUserAsks(view);
+  const askedTasks = new Set(openAsks.flatMap((ask) => (ask.taskId === null ? [] : [ask.taskId])));
   const waitingOnUser = new Set<string>();
   for (const task of [...view.tasks.values()].sort((a, b) => a.ordinal - b.ordinal)) {
     const projectState = view.projects.get(task.projectId)?.state;
     if (projectState === undefined || projectState === "cancelled" || projectState === "done") {
       continue;
     }
-    const station = projectState === "paused" ? "idle" : FLOOR_STATION_OF[task.state];
-    if (station === undefined) continue;
+    const working = FLOOR_STATION_OF[task.state];
+    if (working === undefined) continue;
+    const station =
+      projectState === "paused"
+        ? "idle"
+        : task.state === "awaiting_merge" && askedTasks.has(task.id)
+          ? "needsYou"
+          : working;
     const reviewer = station === "reviewing" ? task.reviewerModel?.model : undefined;
     floor[station].push({
       id: task.id,
@@ -175,7 +228,7 @@ export function factoryFloorState(
     });
     if (station === "needsYou") waitingOnUser.add(task.id);
   }
-  for (const ask of openUserAsks(view)) {
+  for (const ask of openAsks) {
     if (ask.taskId !== null && waitingOnUser.has(ask.taskId)) continue;
     floor.needsYou.push({ id: ask.id, title: ask.title });
   }

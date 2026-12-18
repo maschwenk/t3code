@@ -3,9 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   factoryDocumentFromInput,
   factoryFloorState,
+  factoryProjectActions,
+  factoryTaskActions,
   factoryTaskChecks,
   factoryTaskReview,
   groupFriction,
+  groupTasksByProject,
+  heldMergeAsk,
   httpUrlOrNull,
 } from "./factoryBoard.logic";
 import {
@@ -46,6 +50,10 @@ describe("factoryFloorState", () => {
           kind: "decision",
           taskId: factoryTask("shop", "stuck", "needs_you").id,
         }),
+        factoryAsk("ask:merge", "shop", {
+          kind: "merge",
+          taskId: factoryTask("shop", "merge", "awaiting_merge").id,
+        }),
       ],
       friction: [
         frictionReport("friction:1", "The build box was slow", "2026-12-18T20:00:00.000Z"),
@@ -57,17 +65,23 @@ describe("factoryFloorState", () => {
     expect(floor.reviewing).toEqual([
       { id: "shop:review", title: "review", model: "claude-opus-5-5" },
     ]);
-    // The stuck task's own ask does not add a second robot; the split approval has no task.
+    // A task's own ask does not add a second robot; the split approval has no task.
     expect(ids(floor.needsYou)).toEqual(["shop:merge", "shop:stuck", "ask:split"]);
     expect(ids(floor.shipping)).toEqual(["shop:dock"]);
     expect(ids(floor.friction)).toEqual(["friction:1"]);
     expect(ids(floor.idle)).toEqual(["factory-free-seat:0"]);
   });
 
-  it("sends a paused project's tasks to the break room and leaves ended projects off the floor", () => {
+  it("sends a paused project's unfinished tasks to the break room and leaves ended ones off", () => {
     const view = factoryView({
       projects: [factoryProject("paused", "paused"), factoryProject("gone", "cancelled")],
-      tasks: [factoryTask("paused", "a", "working"), factoryTask("gone", "b", "working")],
+      tasks: [
+        factoryTask("paused", "a", "working"),
+        factoryTask("paused", "shipped", "done"),
+        factoryTask("paused", "dropped", "cancelled"),
+        factoryTask("paused", "broke", "failed"),
+        factoryTask("gone", "b", "working"),
+      ],
       asks: [factoryAsk("ask:paused", "paused", { kind: "decision" })],
     });
     const floor = factoryFloorState(view, { maxWorkers: 0, freeSeatTitle: "free" });
@@ -75,6 +89,68 @@ describe("factoryFloorState", () => {
     expect(floor.working).toEqual([]);
     // A paused project's asks wait, as they do in CTO mode.
     expect(floor.needsYou).toEqual([]);
+  });
+
+  it("keeps a held merge at the dock, out of the manager's office, until its card is reopened", () => {
+    const task = factoryTask("shop", "merge", "awaiting_merge", { result: pullRequestResult(1) });
+    const held = factoryAsk("ask:merge", "shop", {
+      kind: "merge",
+      taskId: task.id,
+      status: "answered",
+      answer: { optionKey: "hold", text: null, by: "user", at: "2026-12-18T20:05:00.000Z" },
+    });
+    const projects = [factoryProject("shop", "running")];
+    const heldFloor = factoryFloorState(factoryView({ projects, tasks: [task], asks: [held] }), {
+      maxWorkers: 0,
+      freeSeatTitle: "free",
+    });
+    expect(ids(heldFloor.shipping)).toEqual(["shop:merge"]);
+    expect(heldFloor.needsYou).toEqual([]);
+    expect(heldMergeAsk(task, [held])).toBe(held);
+
+    const reopened = { ...held, status: "open" as const, answer: null };
+    const reopenedFloor = factoryFloorState(
+      factoryView({ projects, tasks: [task], asks: [reopened] }),
+      { maxWorkers: 0, freeSeatTitle: "free" },
+    );
+    expect(ids(reopenedFloor.needsYou)).toEqual(["shop:merge"]);
+    expect(heldMergeAsk(task, [reopened])).toBeNull();
+  });
+});
+
+describe("the moves a project or task offers", () => {
+  it.each([
+    ["splitting", ["cancel"]],
+    ["awaiting_split_approval", ["cancel"]],
+    ["running", ["pause", "cancel"]],
+    ["paused", ["resume", "cancel"]],
+    ["done", ["reopen"]],
+    ["cancelled", ["reopen"]],
+  ] as const)("a %s project offers %j", (state, actions) => {
+    expect(factoryProjectActions(state)).toEqual(actions);
+  });
+
+  it("reopens a failed or cancelled task only after the split was approved", () => {
+    const failed = factoryTask("shop", "a", "failed");
+    expect(factoryTaskActions(failed, true)).toEqual(["reopen"]);
+    expect(factoryTaskActions(failed, false)).toEqual([]);
+    expect(factoryTaskActions(factoryTask("shop", "b", "proposed"), false)).toEqual(["cancel"]);
+    expect(factoryTaskActions(factoryTask("shop", "c", "done"), true)).toEqual([]);
+  });
+});
+
+describe("groupTasksByProject", () => {
+  it("hands back the same array for a project none of whose tasks changed", () => {
+    const a1 = factoryTask("a", "one", "working", { ordinal: 1 });
+    const a0 = factoryTask("a", "zero", "queued", { ordinal: 0 });
+    const b0 = factoryTask("b", "zero", "working");
+    const first = groupTasksByProject(factoryView({ tasks: [a1, a0, b0] }).tasks, new Map());
+    expect(ids(first.get(a0.projectId) ?? [])).toEqual(["a:zero", "a:one"]);
+
+    const b0Moved = { ...b0, state: "awaiting_checks" as const };
+    const second = groupTasksByProject(factoryView({ tasks: [a1, a0, b0Moved] }).tasks, first);
+    expect(second.get(a0.projectId)).toBe(first.get(a0.projectId));
+    expect(second.get(b0.projectId)).not.toBe(first.get(b0.projectId));
   });
 });
 
@@ -94,13 +170,13 @@ describe("task row summaries", () => {
       reasons: "The migration has no down step.",
     });
 
-    // Waiting on the user mid-proof still shows the approved review and the green checks.
+    // Waiting on the user mid-proof still shows the proof stage and the green checks.
     const stuck = factoryTask("shop", "c", "needs_you", {
       resumeState: "proving",
       result: pullRequestResult(3),
     });
     expect(factoryTaskChecks(stuck)).toBe("passing");
-    expect(factoryTaskReview(stuck)).toEqual({ kind: "approved" });
+    expect(factoryTaskReview(stuck)).toEqual({ kind: "proving" });
 
     // Back with the worker after red checks: the factory no longer vouches for the checks.
     const reworking = factoryTask("shop", "d", "working", {

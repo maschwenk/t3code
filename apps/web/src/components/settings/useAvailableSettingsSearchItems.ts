@@ -65,6 +65,12 @@ export function useAvailableSettingsSearchItems() {
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.ceoMode === true,
     ) === true;
+  const hasFactoryEnvironment =
+    environments.some(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        environment.serverConfig?.environment.capabilities.factory === true,
+    ) === true;
   const hasTextGeneratorsEnvironment =
     environments.some(
       (environment) =>
@@ -106,6 +112,7 @@ export function useAvailableSettingsSearchItems() {
     hasFastWorktreeCheckoutEnvironment,
     hasAgentFeedbackEnvironment,
     hasCeoModeEnvironment,
+    hasFactoryEnvironment,
     hasNextStepPillsEnvironment: environments.some(
       (entry) => entry.serverConfig?.environment.capabilities.nextStepPills === true,
     ),

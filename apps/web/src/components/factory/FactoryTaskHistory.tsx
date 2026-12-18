@@ -1,4 +1,4 @@
-import type { EnvironmentId, FactoryTask } from "@t3tools/contracts";
+import type { EnvironmentId, FactoryTask, FactoryTaskDetail } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useEffect } from "react";
@@ -15,10 +15,6 @@ export function FactoryTaskHistory(props: {
   readonly environmentId: EnvironmentId;
   readonly task: FactoryTask;
 }) {
-  const gt = useGT();
-  const resolve = useMessages();
-  const nowMinute = useNowMinute();
-  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const query = useEnvironmentQuery(
     factory.taskDetail({ environmentId: props.environmentId, input: { taskId: props.task.id } }),
   );
@@ -42,53 +38,80 @@ export function FactoryTaskHistory(props: {
       </p>
     );
   }
-  const { attempts, verdicts } = query.data;
+  return (
+    <FactoryTaskHistoryView
+      environmentId={props.environmentId}
+      brief={props.task.brief}
+      detail={query.data}
+    />
+  );
+}
+
+export function FactoryTaskHistoryView(props: {
+  readonly environmentId: EnvironmentId;
+  readonly brief: string;
+  readonly detail: FactoryTaskDetail;
+}) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const nowMinute = useNowMinute();
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const { attempts, verdicts } = props.detail;
   const when = (iso: string) => formatRelativeTimeLabel(iso, nowMs, resolve);
   return (
     <div className="flex flex-col gap-3 py-1 text-xs">
       <p className="line-clamp-6 max-w-3xl whitespace-pre-wrap text-muted-foreground">
-        {props.task.brief}
+        {props.brief}
       </p>
       {attempts.length === 0 ? null : (
         <ol className="m-0 flex list-none flex-col gap-1 p-0" aria-label={gt`Attempts`}>
           {attempts.map((attempt) => {
+            const result = attempt.result;
             const url =
-              attempt.result?.kind === "pull_request"
-                ? httpUrlOrNull(attempt.result.pullRequestUrl)
-                : null;
+              result?.kind === "pull_request" ? httpUrlOrNull(result.pullRequestUrl) : null;
             return (
-              <li key={attempt.id} className="flex flex-wrap items-center gap-x-2">
-                <span className="font-medium text-foreground">
-                  <T>
-                    Attempt <Var>{attempt.number}</Var>
-                  </T>
+              <li key={attempt.id} className="flex flex-col gap-0.5">
+                <span className="flex flex-wrap items-center gap-x-2">
+                  <span className="font-medium text-foreground">
+                    <T>
+                      Attempt <Var>{attempt.number}</Var>
+                    </T>
+                  </span>
+                  <span className="font-mono text-muted-foreground">
+                    {attempt.workerModel?.model}
+                  </span>
+                  <span className="text-muted-foreground">{when(attempt.startedAt)}</span>
+                  {attempt.workerThreadId === null ? null : (
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{
+                        environmentId: props.environmentId,
+                        threadId: attempt.workerThreadId,
+                      }}
+                      className="underline-offset-2 hover:underline"
+                    >
+                      <T>Worker thread</T>
+                    </Link>
+                  )}
+                  {url === null ? null : (
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline-offset-2 hover:underline"
+                    >
+                      <T>Pull request</T>
+                    </a>
+                  )}
+                  {result?.kind === "report" ? (
+                    <span className="font-mono break-all text-muted-foreground">
+                      {result.filePath}
+                    </span>
+                  ) : null}
                 </span>
-                <span className="font-mono text-muted-foreground">
-                  {attempt.workerModel?.model}
-                </span>
-                <span className="text-muted-foreground">{when(attempt.startedAt)}</span>
-                {attempt.workerThreadId === null ? null : (
-                  <Link
-                    to="/$environmentId/$threadId"
-                    params={{
-                      environmentId: props.environmentId,
-                      threadId: attempt.workerThreadId,
-                    }}
-                    className="underline-offset-2 hover:underline"
-                  >
-                    <T>Worker thread</T>
-                  </Link>
-                )}
-                {url === null ? null : (
-                  <a
-                    href={url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline-offset-2 hover:underline"
-                  >
-                    <T>Pull request</T>
-                  </a>
-                )}
+                {result?.kind === "report" && result.summary !== "" ? (
+                  <p className="max-w-3xl whitespace-pre-wrap text-foreground">{result.summary}</p>
+                ) : null}
               </li>
             );
           })}
@@ -131,6 +154,22 @@ export function FactoryTaskHistory(props: {
                   {verdict.reviewerModel?.model}
                 </span>
                 <span className="text-muted-foreground">{when(verdict.recordedAt)}</span>
+                {verdict.reviewerThreadId === null ? null : (
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={{
+                      environmentId: props.environmentId,
+                      threadId: verdict.reviewerThreadId,
+                    }}
+                    className="underline-offset-2 hover:underline"
+                  >
+                    {verdict.stage === "proof" ? (
+                      <T>Proof checker's thread</T>
+                    ) : (
+                      <T>Reviewer's thread</T>
+                    )}
+                  </Link>
+                )}
               </span>
               <p className="max-w-3xl whitespace-pre-wrap text-foreground">{verdict.reasons}</p>
             </li>
