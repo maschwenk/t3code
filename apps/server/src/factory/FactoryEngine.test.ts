@@ -955,34 +955,37 @@ describe("FactoryEngine lead", () => {
     }).pipe(Effect.provide(layerFor(agents)));
   });
 
-  it.effect("asks for a planner model on a card CTO mode shows, then starts the lead on Retry", () => {
-    const agents = makeFakeAgents();
-    return Effect.gen(function* () {
-      const factory = yield* Factory;
-      const created = yield* factory.createProject({
-        document: { kind: "url", location: "https://docs.example.test/design" },
-        projectId: REPO,
-      });
-      yield* pass();
-      expect(agents.startCalls).toEqual([]);
-      const snapshot = yield* factory.snapshot;
-      const project = snapshot.projects.find((each) => each.id === created.id);
-      const ask = snapshot.asks.find((each) => each.status === "open");
-      assert.isDefined(project);
-      assert.isDefined(ask);
-      expect(ask.title).toContain("No planner model");
-      const card = factoryCardOf({ ask, project, tasks: new Map(), skipped: new Map() });
-      expect(card?.options.map((option) => option.key)).toEqual(["retry", "cancel"]);
+  it.effect(
+    "asks for a planner model on a card CTO mode shows, then starts the lead on Retry",
+    () => {
+      const agents = makeFakeAgents();
+      return Effect.gen(function* () {
+        const factory = yield* Factory;
+        const created = yield* factory.createProject({
+          document: { kind: "url", location: "https://docs.example.test/design" },
+          projectId: REPO,
+        });
+        yield* pass();
+        expect(agents.startCalls).toEqual([]);
+        const snapshot = yield* factory.snapshot;
+        const project = snapshot.projects.find((each) => each.id === created.id);
+        const ask = snapshot.asks.find((each) => each.status === "open");
+        assert.isDefined(project);
+        assert.isDefined(ask);
+        expect(ask.title).toContain("No planner model");
+        const card = factoryCardOf({ ask, project, tasks: new Map(), skipped: new Map() });
+        expect(card?.options.map((option) => option.key)).toEqual(["retry", "cancel"]);
 
-      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
-        factory: { plannerModel: astra },
-      });
-      yield* factory.answerAsk({ askId: ask.id, optionKey: "retry" });
-      yield* pass();
-      expect(agents.startCalls).toEqual([project.leadThreadId]);
-      expect(agents.thread(project.leadThreadId).model).toEqual(astra);
-    }).pipe(Effect.provide(layerFor(agents, { settings: { plannerModel: null } })));
-  });
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          factory: { plannerModel: astra },
+        });
+        yield* factory.answerAsk({ askId: ask.id, optionKey: "retry" });
+        yield* pass();
+        expect(agents.startCalls).toEqual([project.leadThreadId]);
+        expect(agents.thread(project.leadThreadId).model).toEqual(astra);
+      }).pipe(Effect.provide(layerFor(agents, { settings: { plannerModel: null } })));
+    },
+  );
 
   it.effect("offers the lead a fresh proof after the user asks to investigate a failed one", () => {
     const agents = makeFakeAgents();
@@ -1013,7 +1016,9 @@ describe("FactoryEngine lead", () => {
       agents.endTurn(lead);
       const delivered = yield* (yield* FactoryEngine.FactoryEngine).wakeLead(projectId);
       const inconclusive = delivered.find((entry) => entry.key.startsWith("inconclusive:"));
-      expect(inconclusive?.text).toContain("after-merge proof (`factory_set_task_state` `proving`)");
+      expect(inconclusive?.text).toContain(
+        "after-merge proof (`factory_set_task_state` `proving`)",
+      );
 
       // Taking that offer starts a new proof checker at the same merge commit.
       yield* factory.leadSetTaskState(
