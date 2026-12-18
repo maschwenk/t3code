@@ -149,6 +149,50 @@ export function clickNeedsPointer(
   );
 }
 
+// Chrome builds a page's accessibility tree only while some of its window is on screen: a page
+// that loads in a window covered by another Chrome window keeps an empty web area until that
+// window shows. Raising the window (AXRaise) is enough, with Chrome left in the background, and
+// a tree once built survives the window being covered again.
+const CHROME_APPS = new Set([
+  "Google Chrome",
+  "Google Chrome Beta",
+  "Google Chrome Dev",
+  "Google Chrome Canary",
+  "Chromium",
+]);
+const CHROME_RAISE_SETTLE_MS = 600;
+
+export const isChrome = (appName: string | null) => appName !== null && CHROME_APPS.has(appName);
+
+/** Whether a snapshot whose walk found `emptyWebAreas` empty web areas should raise and walk again. */
+export function retriesEmptyWebArea(
+  appName: string | null,
+  emptyWebAreas: number,
+  truncated: boolean,
+): boolean {
+  return isChrome(appName) && emptyWebAreas > 0 && !truncated;
+}
+
+/** Raises a window above the app's other windows without activating the app. */
+async function raiseWindow(window: Element | undefined): Promise<boolean> {
+  if (!window?.actions.includes("raise")) return false;
+  return window.performAction("raise").then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Raises the app's top-level windows at `indexes`; whether any was raised. */
+async function raiseWindows(app: App, indexes: ReadonlySet<number>): Promise<boolean> {
+  const children = await app.children();
+  let raised = false;
+  for (const index of indexes) {
+    const window = children[index];
+    if (window?.role === "window" && (await raiseWindow(window))) raised = true;
+  }
+  return raised;
+}
+
 async function insideWebArea(element: Element): Promise<boolean> {
   let ancestor = await element.parent();
   for (let level = 0; ancestor && level < 64; level++) {
@@ -355,6 +399,8 @@ async function takeSnapshot(
   let more = false;
   let sawWebContent = false;
   let sawWebPress = false;
+  // Top-level window indexes holding a web area with no children.
+  const emptyWebWindows = new Set<number>();
   const visit = async (
     element: Element,
     path: number[],
@@ -439,6 +485,8 @@ async function takeSnapshot(
         ? [...context, name.slice(0, 60)]
         : context;
     const children = await element.children();
+    if (element.role === "web_area" && children.length === 0 && path[0] !== undefined)
+      emptyWebWindows.add(path[0]);
     for (const [index, child] of children.entries()) {
       if (more || truncated) break;
       await visit(
@@ -467,6 +515,18 @@ async function takeSnapshot(
     await NodeTimersPromises.setTimeout(400);
     elements.length = 0;
     textSize = visited = matched = offscreen = 0;
+    emptyWebWindows.clear();
+    await visit(start, startPath, 0, 0, startClip, [], false);
+  }
+  if (
+    retriesEmptyWebArea(app.name, emptyWebWindows.size, truncated) &&
+    (await raiseWindows(app, emptyWebWindows))
+  ) {
+    await NodeTimersPromises.setTimeout(CHROME_RAISE_SETTLE_MS);
+    elements.length = 0;
+    textSize = visited = matched = offscreen = 0;
+    more = false;
+    emptyWebWindows.clear();
     await visit(start, startPath, 0, 0, startClip, [], false);
   }
   const menus = options.root
@@ -1054,6 +1114,9 @@ async function act(
       (resolved.element.pid !== null && resolved.element.pid !== app.pid)
     )
       return { ok: false, code: "target_changed" };
+    // A step in a Chrome window may load a page; it must load on screen to build its tree.
+    if (isChrome(app.name) && resolved.window && !resolved.window.active)
+      await raiseWindow(resolved.window);
   }
   if (action.kind === "key") {
     const target = resolved;
