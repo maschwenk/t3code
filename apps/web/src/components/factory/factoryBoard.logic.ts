@@ -72,8 +72,9 @@ export function heldMergeAsk(task: FactoryTask, asks: Iterable<FactoryAsk>): Fac
 }
 
 /**
- * Each project's tasks in split order. A project whose tasks are all the same objects as before
- * keeps its previous array, so its section skips the render when another project's task changes.
+ * Each project's tasks in split order, without proposals a later split replaced. A project whose
+ * tasks are all the same objects as before keeps its previous array, so its section skips the
+ * render when another project's task changes.
  */
 export function groupTasksByProject(
   tasks: ReadonlyMap<FactoryTaskId, FactoryTask>,
@@ -81,6 +82,7 @@ export function groupTasksByProject(
 ): ReadonlyMap<FactoryProjectId, ReadonlyArray<FactoryTask>> {
   const grouped = new Map<FactoryProjectId, FactoryTask[]>();
   for (const task of tasks.values()) {
+    if (task.superseded === true) continue;
     const list = grouped.get(task.projectId);
     if (list === undefined) grouped.set(task.projectId, [task]);
     else list.push(task);

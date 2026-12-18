@@ -1,5 +1,6 @@
 import type { EnvironmentId, FactoryTask, FactoryTaskDetail } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
+import type { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useEffect } from "react";
 
@@ -15,9 +16,25 @@ export function FactoryTaskHistory(props: {
   readonly environmentId: EnvironmentId;
   readonly task: FactoryTask;
 }) {
-  const query = useEnvironmentQuery(
-    factory.taskDetail({ environmentId: props.environmentId, input: { taskId: props.task.id } }),
+  return (
+    <FactoryTaskHistoryFrom
+      environmentId={props.environmentId}
+      task={props.task}
+      detail={factory.taskDetail({
+        environmentId: props.environmentId,
+        input: { taskId: props.task.id },
+      })}
+    />
   );
+}
+
+/** The history read from `detail`, reloaded whenever the live task is newer than it. */
+export function FactoryTaskHistoryFrom<E>(props: {
+  readonly environmentId: EnvironmentId;
+  readonly task: FactoryTask;
+  readonly detail: Atom.Atom<AsyncResult.AsyncResult<FactoryTaskDetail, E>>;
+}) {
+  const query = useEnvironmentQuery(props.detail);
   const { refresh } = query;
   const staleAt =
     query.data !== null && query.data.task.updatedAt !== props.task.updatedAt
@@ -42,14 +59,17 @@ export function FactoryTaskHistory(props: {
     <FactoryTaskHistoryView
       environmentId={props.environmentId}
       brief={props.task.brief}
+      addedReason={props.task.addedAfterSplit === true ? (props.task.addedReason ?? null) : null}
       detail={query.data}
     />
   );
 }
 
-export function FactoryTaskHistoryView(props: {
+function FactoryTaskHistoryView(props: {
   readonly environmentId: EnvironmentId;
   readonly brief: string;
+  /** Why the lead added this task after the split was approved. */
+  readonly addedReason: string | null;
   readonly detail: FactoryTaskDetail;
 }) {
   const gt = useGT();
@@ -60,6 +80,13 @@ export function FactoryTaskHistoryView(props: {
   const when = (iso: string) => formatRelativeTimeLabel(iso, nowMs, resolve);
   return (
     <div className="flex flex-col gap-3 py-1 text-xs">
+      {props.addedReason === null ? null : (
+        <p className="max-w-3xl text-foreground">
+          <T>
+            Added after the split: <Var>{props.addedReason}</Var>
+          </T>
+        </p>
+      )}
       <p className="line-clamp-6 max-w-3xl whitespace-pre-wrap text-muted-foreground">
         {props.brief}
       </p>

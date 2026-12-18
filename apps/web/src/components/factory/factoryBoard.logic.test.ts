@@ -152,6 +152,13 @@ describe("groupTasksByProject", () => {
     expect(second.get(a0.projectId)).toBe(first.get(a0.projectId));
     expect(second.get(b0.projectId)).not.toBe(first.get(b0.projectId));
   });
+
+  it("leaves out proposals a later split replaced", () => {
+    const replaced = factoryTask("a", "old", "cancelled", { superseded: true });
+    const kept = factoryTask("a", "new", "proposed");
+    const grouped = groupTasksByProject(factoryView({ tasks: [replaced, kept] }).tasks, new Map());
+    expect(ids(grouped.get(kept.projectId) ?? [])).toEqual(["a:new"]);
+  });
 });
 
 describe("task row summaries", () => {

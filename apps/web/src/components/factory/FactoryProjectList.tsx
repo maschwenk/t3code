@@ -285,6 +285,11 @@ const FactoryProjectSection = memo(function FactoryProjectSection(props: {
           </Fragment>
         ))}
       </p>
+      {project.splitSummary ? (
+        <p className="line-clamp-3 max-w-3xl ps-5.5 text-xs whitespace-pre-wrap text-muted-foreground">
+          {project.splitSummary}
+        </p>
+      ) : null}
       {counts.length === 0 ? null : (
         <ul
           className="m-0 flex list-none flex-wrap gap-1 p-0 ps-5.5"
@@ -417,6 +422,8 @@ const FactoryTaskRows = memo(function FactoryTaskRows(props: {
   const note =
     (reasonShownInReview ? null : task.stateReason) ??
     (task.state === "working" ? (task.lastProgress?.text ?? null) : null);
+  const reasoned =
+    review?.kind === "changes_requested" || review?.kind === "inconclusive" ? review : null;
   const actions = props.canChangeTasks ? factoryTaskActions(task, props.splitApproved) : [];
   const canBringBack = heldAsk !== null && props.canReopenAsks;
   const pullRequest = task.result?.kind === "pull_request" ? task.result : null;
@@ -428,7 +435,7 @@ const FactoryTaskRows = memo(function FactoryTaskRows(props: {
   return (
     <>
       <TableRow data-factory-task={task.key} data-state={task.state}>
-        <TableCell className="max-w-72">
+        <TableCell className="max-w-64">
           <div className="flex min-w-0 flex-col items-start">
             <button
               type="button"
@@ -452,19 +459,25 @@ const FactoryTaskRows = memo(function FactoryTaskRows(props: {
                   <T context="factory task complexity">complex</T>
                 </>
               ) : null}
+              {task.addedAfterSplit === true ? (
+                <>
+                  {" · "}
+                  <T context="a factory task the lead added after the split was approved">
+                    follow-up
+                  </T>
+                </>
+              ) : null}
             </span>
           </div>
         </TableCell>
-        <TableCell className="max-w-64">
-          <div className="flex min-w-0 flex-col items-start">
-            <span className="flex items-center gap-1.5 text-foreground">
-              {m(FACTORY_TASK_STATE_LABELS[task.state])}
-              {heldAsk === null ? null : (
-                <Badge variant="outline">
-                  <T context="a merge the user put on hold">Held</T>
-                </Badge>
-              )}
-            </span>
+        <TableCell className="max-w-52">
+          <div className="flex min-w-0 flex-col items-start gap-0.5">
+            <span className="text-foreground">{m(FACTORY_TASK_STATE_LABELS[task.state])}</span>
+            {heldAsk === null ? null : (
+              <Badge variant="outline">
+                <T context="a merge the user put on hold">Held</T>
+              </Badge>
+            )}
             {note === null ? null : (
               <span className="line-clamp-2 whitespace-normal text-muted-foreground">{note}</span>
             )}
@@ -474,13 +487,14 @@ const FactoryTaskRows = memo(function FactoryTaskRows(props: {
           <span className="font-mono">{task.modelRoute?.model}</span>
         </TableCell>
         <TableCell>
-          <span className="tabular-nums">{task.attempts}</span>
-          {task.rejections === 0 ? null : (
-            <span className="text-muted-foreground">
-              {" · "}
-              {gt`${plural({ count: task.rejections }, { one: part`${{ count: task.rejections }} rejection`, other: part`${{ count: task.rejections }} rejections` })}`}
-            </span>
-          )}
+          <div className="flex flex-col">
+            <span className="tabular-nums">{task.attempts}</span>
+            {task.rejections === 0 ? null : (
+              <span className="text-muted-foreground">
+                {gt`${plural({ count: task.rejections }, { one: part`${{ count: task.rejections }} rejection`, other: part`${{ count: task.rejections }} rejections` })}`}
+              </span>
+            )}
+          </div>
         </TableCell>
         <TableCell>
           {task.workerThreadId === null ? null : (
@@ -559,18 +573,18 @@ const FactoryTaskRows = memo(function FactoryTaskRows(props: {
             <Badge variant="success">
               <T context="review verdict">Approved</T>
             </Badge>
-          ) : review.kind === "reviewing" ? null : (
+          ) : reasoned === null ? null : (
             <div className="flex min-w-0 flex-col items-start">
-              <Badge variant={review.kind === "changes_requested" ? "warning" : "info"}>
-                {review.kind === "changes_requested" ? (
+              <Badge variant={reasoned.kind === "changes_requested" ? "warning" : "info"}>
+                {reasoned.kind === "changes_requested" ? (
                   <T context="review verdict">Changes requested</T>
                 ) : (
                   <T context="review verdict">Inconclusive</T>
                 )}
               </Badge>
-              {review.reasons === null ? null : (
+              {reasoned.reasons === null ? null : (
                 <span className="line-clamp-2 whitespace-normal text-muted-foreground">
-                  {review.reasons}
+                  {reasoned.reasons}
                 </span>
               )}
             </div>

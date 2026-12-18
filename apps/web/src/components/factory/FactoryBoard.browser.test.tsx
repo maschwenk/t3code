@@ -2,10 +2,13 @@ import {
   EnvironmentId,
   FactoryAttemptId,
   type FactoryCreateProjectInput,
+  type FactoryTaskDetail,
   FactoryVerdictId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,7 +17,7 @@ import { render } from "../../../test/render";
 import { FactoryBody, FactoryFrame, type FactoryPageView } from "./FactoryPage";
 import type { FactoryPermissions } from "./FactoryProjectList";
 import { FactoryStartProjectDialog } from "./FactoryStartProjectDialog";
-import { FactoryTaskHistory, FactoryTaskHistoryView } from "./FactoryTaskHistory";
+import { FactoryTaskHistoryFrom } from "./FactoryTaskHistory";
 import {
   TARGET_PROJECT_ID,
   factoryAsk,
@@ -40,40 +43,35 @@ const READ_ONLY: FactoryPermissions = {
   reopenAsks: false,
 };
 
-// The task history's server answer, which a test changes to stand for a newer task on the server.
-const historyServer = vi.hoisted(() => ({ loads: 0, updatedAt: "2026-12-18T20:00:00.000Z" }));
-
-vi.mock(import("../../state/factory"), async (original) => {
-  const actual = await original();
-  const { Atom } = await import("effect/reactivity");
-  const Effect = await import("effect/Effect");
-  const data = await import("./factoryBoard.testData");
-  const detail = Atom.make(
-    Effect.sync(() => {
-      historyServer.loads += 1;
-      const task = data.factoryTask("p", "t", "in_review", { updatedAt: historyServer.updatedAt });
+/** A task history server whose answer a test can make newer, counting how often it is asked. */
+function historyServer() {
+  const server = { loads: 0, updatedAt: "2026-12-18T20:00:00.000Z" };
+  const atom = Atom.make(
+    Effect.sync((): FactoryTaskDetail => {
+      server.loads += 1;
+      const task = factoryTask("p", "t", "in_review", { updatedAt: server.updatedAt });
       return {
         task,
         attempts: [],
         verdicts: [
           {
-            id: FactoryVerdictId.make(`verdict:${historyServer.updatedAt}`),
+            id: FactoryVerdictId.make(`verdict:${server.updatedAt}`),
             taskId: task.id,
             attemptId: null,
-            stage: "review" as const,
-            verdict: "changes_requested" as const,
-            reasons: `as of ${historyServer.updatedAt}`,
+            stage: "review",
+            verdict: "changes_requested",
+            reasons: `as of ${server.updatedAt}`,
             reviewerThreadId: null,
             reviewerModel: null,
-            recordedAt: historyServer.updatedAt,
+            recordedAt: server.updatedAt,
           },
         ],
         asks: [],
       };
     }),
   );
-  return { ...actual, factory: { ...actual.factory, taskDetail: () => detail } };
-});
+  return { server, atom };
+}
 
 function body(
   pageView: FactoryPageView,
@@ -136,9 +134,17 @@ describe("factory board", () => {
 
   it("shows each task's state, pull request, checks and review, and offers only valid moves", async () => {
     const view = factoryView({
-      projects: [factoryProject("Checkout rewrite", "running")],
+      projects: [
+        factoryProject("Checkout rewrite", "running", {
+          splitSummary: "Covers the cart and pricing; leaves out payments.",
+        }),
+      ],
       tasks: [
-        factoryTask("Checkout rewrite", "Queue the coupons", "queued", { ordinal: 0 }),
+        factoryTask("Checkout rewrite", "Queue the coupons", "queued", {
+          ordinal: 0,
+          addedAfterSplit: true,
+          addedReason: "Coupons broke the new totals.",
+        }),
         factoryTask("Checkout rewrite", "Split the cart", "awaiting_checks", {
           ordinal: 1,
           attempts: 1,
@@ -182,6 +188,10 @@ describe("factory board", () => {
       .element(screen.getByRole("table", { name: "Tasks in Checkout rewrite" }))
       .toBeVisible();
     await expect.element(screen.getByText("Waiting for checks")).toBeVisible();
+    await expect
+      .element(screen.getByText("Covers the cart and pricing; leaves out payments."))
+      .toBeVisible();
+    expect(row("Queue the coupons")?.textContent).toContain("follow-up");
     expect(row("Split the cart")?.textContent).toContain("#12");
     expect(row("Split the cart")?.textContent).toContain("0123456");
     expect(row("Split the cart")?.textContent).toContain("Checks running");
@@ -274,45 +284,54 @@ describe("factory board", () => {
   });
 
   it("links each review to its thread and shows a report's summary and path", async () => {
-    const task = factoryTask("p", "Cart audit", "done", { kind: "other" });
+    const task = factoryTask("p", "Cart audit", "done", {
+      kind: "other",
+      brief: "Audit the cart.",
+      addedAfterSplit: true,
+      addedReason: "The split missed the old cart paths.",
+    });
+    const detail: FactoryTaskDetail = {
+      task,
+      attempts: [
+        {
+          id: FactoryAttemptId.make("attempt:1"),
+          taskId: task.id,
+          number: 1,
+          workerThreadId: ThreadId.make("thread:worker"),
+          workerModel: model("deepseek-v4-flash"),
+          startedAt: "2026-12-18T20:00:00.000Z",
+          endedAt: null,
+          result: { kind: "report", summary: "Found 3 dead paths.", filePath: "/tmp/audit.md" },
+          submittedAt: "2026-12-18T20:10:00.000Z",
+        },
+      ],
+      verdicts: [
+        {
+          id: FactoryVerdictId.make("verdict:1"),
+          taskId: task.id,
+          attemptId: null,
+          stage: "review",
+          verdict: "approve",
+          reasons: "The report covers every path.",
+          reviewerThreadId: ThreadId.make("thread:reviewer"),
+          reviewerModel: model("claude-opus-5-5"),
+          recordedAt: "2026-12-18T20:20:00.000Z",
+        },
+      ],
+      asks: [],
+    };
     await using screen = await render(
-      <FactoryTaskHistoryView
+      <FactoryTaskHistoryFrom
         environmentId={ENVIRONMENT_ID}
-        brief="Audit the cart."
-        detail={{
-          task,
-          attempts: [
-            {
-              id: FactoryAttemptId.make("attempt:1"),
-              taskId: task.id,
-              number: 1,
-              workerThreadId: ThreadId.make("thread:worker"),
-              workerModel: model("deepseek-v4-flash"),
-              startedAt: "2026-12-18T20:00:00.000Z",
-              endedAt: null,
-              result: { kind: "report", summary: "Found 3 dead paths.", filePath: "/tmp/audit.md" },
-              submittedAt: "2026-12-18T20:10:00.000Z",
-            },
-          ],
-          verdicts: [
-            {
-              id: FactoryVerdictId.make("verdict:1"),
-              taskId: task.id,
-              attemptId: null,
-              stage: "review",
-              verdict: "approve",
-              reasons: "The report covers every path.",
-              reviewerThreadId: ThreadId.make("thread:reviewer"),
-              reviewerModel: model("claude-opus-5-5"),
-              recordedAt: "2026-12-18T20:20:00.000Z",
-            },
-          ],
-          asks: [],
-        }}
+        task={task}
+        detail={Atom.make(Effect.succeed(detail))}
       />,
     );
 
     await expect.element(screen.getByText("Found 3 dead paths.")).toBeVisible();
+    await expect
+      .element(screen.getByText("Added after the split: The split missed the old cart paths."))
+      .toBeVisible();
     await expect.element(screen.getByText("/tmp/audit.md")).toBeVisible();
     await expect
       .element(screen.getByRole("link", { name: "Reviewer's thread" }))
@@ -320,22 +339,24 @@ describe("factory board", () => {
   });
 
   it("reloads an open task's history when the live stream reports the task changed", async () => {
-    const first = factoryTask("p", "t", "in_review", { updatedAt: historyServer.updatedAt });
+    const { server, atom } = historyServer();
+    const first = factoryTask("p", "t", "in_review", { updatedAt: server.updatedAt });
     await using screen = await render(
-      <FactoryTaskHistory environmentId={ENVIRONMENT_ID} task={first} />,
+      <FactoryTaskHistoryFrom environmentId={ENVIRONMENT_ID} task={first} detail={atom} />,
     );
     await expect.element(screen.getByText(`as of ${first.updatedAt}`)).toBeVisible();
-    expect(historyServer.loads).toBe(1);
+    expect(server.loads).toBe(1);
 
-    historyServer.updatedAt = "2026-12-18T20:30:00.000Z";
+    server.updatedAt = "2026-12-18T20:30:00.000Z";
     await screen.rerender(
-      <FactoryTaskHistory
+      <FactoryTaskHistoryFrom
         environmentId={ENVIRONMENT_ID}
-        task={{ ...first, updatedAt: historyServer.updatedAt }}
+        task={{ ...first, updatedAt: server.updatedAt }}
+        detail={atom}
       />,
     );
     await expect.element(screen.getByText("as of 2026-12-18T20:30:00.000Z")).toBeVisible();
-    expect(historyServer.loads).toBe(2);
+    expect(server.loads).toBe(2);
   });
 
   it("lists complaints newest first with repeats folded together", async () => {
