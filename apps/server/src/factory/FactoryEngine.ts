@@ -119,6 +119,9 @@ export class FactoryEngine extends Context.Service<
   }
 >()("t3/factory/FactoryEngine") {}
 
+/** Rounds one pass may plan while each round's actions call for more. */
+const MAX_ROUNDS = 8;
+
 const PULL_REQUEST_STATES: ReadonlySet<FactoryTask["state"]> = new Set([
   "awaiting_checks",
   "awaiting_merge",
@@ -443,48 +446,63 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** Plans every project once and acts; returns how many actions succeeded and who waits. */
+  const round = Effect.fn("FactoryEngine.round")(function* (
+    current: FactorySettings,
+    withPullRequests: boolean,
+  ) {
+    const snapshot = yield* factory.snapshot;
+    // Cancelled projects stay in for one more look, so their threads are stopped.
+    const projects = snapshot.projects.filter((project) => project.state !== "done");
+    const waiting: Array<FactoryProjectId> = [];
+    // Workers count against the caps across projects; a project's own are counted by its plan.
+    const started: Array<FactoryTask> = [];
+    let succeeded = 0;
+    for (const project of projects) {
+      const view = yield* gather(
+        project,
+        snapshot.tasks.filter((task) => task.projectId === project.id),
+        snapshot.asks.filter((ask) => ask.projectId === project.id),
+        withPullRequests,
+      );
+      const elsewhere = [
+        ...snapshot.tasks.filter(
+          (task) => task.state === "working" && task.projectId !== project.id,
+        ),
+        ...started,
+      ];
+      const plan = planProject(view, current, elsewhere);
+      for (const action of plan.actions) {
+        if (action._tag === "StartWorker") started.push(action.task);
+        const ok = yield* execute(project, action, current).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning("Factory action failed", {
+              project: project.id,
+              action: action._tag,
+              cause: error,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+        if (ok) succeeded += 1;
+      }
+      if (plan.leadItems.length > 0) waiting.push(project.id);
+    }
+    return { succeeded, waiting };
+  });
+
   const pass: FactoryEngine["Service"]["pass"] = (options) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* settings;
         if (!current.enabled) return [];
-        const snapshot = yield* factory.snapshot;
-        const live = snapshot.projects.filter(
-          (project) => project.state !== "done" && project.state !== "cancelled",
-        );
-        const ending = snapshot.projects.filter((project) => project.state === "cancelled");
-        const waiting: Array<FactoryProjectId> = [];
-        // Workers count against the caps across projects; a project's own are counted by its plan.
-        const started: Array<FactoryTask> = [];
-        for (const project of [...live, ...ending]) {
-          const view = yield* gather(
-            project,
-            snapshot.tasks.filter((task) => task.projectId === project.id),
-            snapshot.asks.filter((ask) => ask.projectId === project.id),
-            options?.pullRequests === true,
-          );
-          const elsewhere = [
-            ...snapshot.tasks.filter(
-              (task) => task.state === "working" && task.projectId !== project.id,
-            ),
-            ...started,
-          ];
-          const plan = planProject(view, current, elsewhere);
-          for (const action of plan.actions) {
-            if (action._tag === "StartWorker") started.push(action.task);
-            yield* execute(project, action, current).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("Factory action failed", {
-                  project: project.id,
-                  action: action._tag,
-                  cause: error,
-                }),
-              ),
-            );
-          }
-          if (plan.leadItems.length > 0) waiting.push(project.id);
+        // An action's change can call for another (checks pass → start a reviewer), so plan
+        // again until nothing more happens.
+        let result = yield* round(current, options?.pullRequests === true);
+        for (let again = 1; again < MAX_ROUNDS && result.succeeded > 0; again += 1) {
+          result = yield* round(current, false);
         }
-        return waiting;
+        return result.waiting;
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Factory pass failed", { cause: error }).pipe(Effect.as([])),
@@ -537,65 +555,75 @@ const make = Effect.gen(function* () {
 /** The engine itself; `layerLoop` runs it. */
 export const layer = Layer.effect(FactoryEngine, make);
 
-/** How long wake-ups for one lead gather before they go out together. */
-export const LEAD_BATCH_WINDOW = Duration.seconds(5);
-/** How often pull requests are read for their checks, conflicts and merges. */
-export const PULL_REQUEST_INTERVAL = Duration.seconds(60);
+const LEAD_BATCH_WINDOW = Duration.seconds(5);
+const PULL_REQUEST_INTERVAL = Duration.seconds(60);
 
 /**
  * Runs a pass on every factory change, and one reading pull requests at start-up and every
- * `PULL_REQUEST_INTERVAL`. A lead's wake-ups wait `LEAD_BATCH_WINDOW` and then for its turn to end,
- * so what arrives together reaches it as one message.
+ * `pullRequestInterval`. A lead's wake-ups wait `batchWindow` and then for its turn to end, so
+ * what arrives together reaches it as one message.
  */
-export const layerLoop = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const engine = yield* FactoryEngine;
-    const factory = yield* Factory;
-    const threads = yield* FactoryThreads;
-    const signal = yield* Queue.dropping<void>(1);
-    const pullRequestsDue = yield* Ref.make(true);
-    const deliveries = yield* FiberMap.make<FactoryProjectId>();
-    const poke = Queue.offer(signal, undefined).pipe(Effect.asVoid);
+export const makeLoop = (
+  options: {
+    /** How long a lead's wake-ups gather before they go out together. */
+    readonly batchWindow?: Duration.Duration;
+    /** How often pull requests are read for their checks, conflicts and merges. */
+    readonly pullRequestInterval?: Duration.Duration;
+  } = {},
+) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const batchWindow = options.batchWindow ?? LEAD_BATCH_WINDOW;
+      const pullRequestInterval = options.pullRequestInterval ?? PULL_REQUEST_INTERVAL;
+      const engine = yield* FactoryEngine;
+      const factory = yield* Factory;
+      const threads = yield* FactoryThreads;
+      const signal = yield* Queue.dropping<void>(1);
+      const pullRequestsDue = yield* Ref.make(true);
+      const deliveries = yield* FiberMap.make<FactoryProjectId>();
+      const poke = Queue.offer(signal, undefined).pipe(Effect.asVoid);
 
-    const deliver = Effect.fn("FactoryEngine.deliver")(
-      function* (projectId: FactoryProjectId) {
-        yield* Effect.sleep(LEAD_BATCH_WINDOW);
-        const project = yield* factory.getProject(projectId);
-        if (project.leadThreadId !== null) yield* threads.waitIdle(project.leadThreadId);
-        yield* engine.wakeLead(projectId);
-      },
-      (effect, projectId) =>
-        effect.pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Factory could not deliver a lead wake-up", {
-              projectId,
-              cause: error,
-            }),
+      const deliver = Effect.fn("FactoryEngine.deliver")(
+        function* (projectId: FactoryProjectId) {
+          yield* Effect.sleep(batchWindow);
+          const project = yield* factory.getProject(projectId);
+          if (project.leadThreadId !== null) yield* threads.waitIdle(project.leadThreadId);
+          yield* engine.wakeLead(projectId);
+        },
+        (effect, projectId) =>
+          effect.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Factory could not deliver a lead wake-up", {
+                projectId,
+                cause: error,
+              }),
+            ),
+            // Whatever arrived after the batch was read waits for the next pass.
+            Effect.ensuring(poke),
           ),
-          // Whatever arrived after the batch was read waits for the next pass.
-          Effect.ensuring(poke),
-        ),
-    );
+      );
 
-    yield* factory.events.pipe(
-      Stream.runForEach(() => poke),
-      Effect.forkScoped,
-    );
-    yield* Ref.set(pullRequestsDue, true).pipe(
-      Effect.andThen(poke),
-      Effect.repeat(Schedule.spaced(PULL_REQUEST_INTERVAL)),
-      Effect.delay(PULL_REQUEST_INTERVAL),
-      Effect.forkScoped,
-    );
-    yield* poke;
-    yield* Effect.gen(function* () {
-      yield* Queue.take(signal);
-      const waiting = yield* engine.pass({
-        pullRequests: yield* Ref.getAndSet(pullRequestsDue, false),
-      });
-      for (const projectId of waiting) {
-        yield* FiberMap.run(deliveries, projectId, deliver(projectId), { onlyIfMissing: true });
-      }
-    }).pipe(Effect.forever, Effect.forkScoped);
-  }),
-);
+      yield* factory.events.pipe(
+        Stream.runForEach(() => poke),
+        Effect.forkScoped,
+      );
+      yield* Ref.set(pullRequestsDue, true).pipe(
+        Effect.andThen(poke),
+        Effect.repeat(Schedule.spaced(pullRequestInterval)),
+        Effect.delay(pullRequestInterval),
+        Effect.forkScoped,
+      );
+      yield* poke;
+      yield* Effect.gen(function* () {
+        yield* Queue.take(signal);
+        const waiting = yield* engine.pass({
+          pullRequests: yield* Ref.getAndSet(pullRequestsDue, false),
+        });
+        for (const projectId of waiting) {
+          yield* FiberMap.run(deliveries, projectId, deliver(projectId), { onlyIfMissing: true });
+        }
+      }).pipe(Effect.forever, Effect.forkScoped);
+    }),
+  );
+
+export const layerLoop = makeLoop();
