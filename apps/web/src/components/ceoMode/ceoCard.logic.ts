@@ -339,6 +339,8 @@ export function ceoVoiceTallyKey(
   card: CeoCard | null,
 ): keyof CeoSessionTally | null {
   if (action.outcome !== "pending") return null;
+  // A factory answer only tells the factory: it is sent, whatever its lead thread's card offers.
+  if (action.askId !== undefined) return "sent";
   if (card !== null && card.brief.status === "ready") {
     const options = card.brief.brief.options;
     const picked = options.findIndex((option) => option.label === action.summary);

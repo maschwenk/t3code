@@ -536,6 +536,33 @@ describe("what the voice did, in the session's count", () => {
     expect(ceoVoiceTallyKey(voiceDid("Run it in production"), null)).toBeNull();
   });
 
+  it("counts a spoken factory answer as sent, never by what its lead thread's card offers", () => {
+    // The factory card's lead thread is `acted`, whose own "Call it done" option would settle.
+    const askId = FactoryAskId.make("ask-merge");
+    const factoryDid = { ...voiceDid("Call it done", "action-9"), askId };
+    expect(ceoVoiceTallyKey(factoryDid, acted)).toBe("sent");
+
+    const tally = createCeoSessionTally();
+    tally.seeLine(lineOf([acted]));
+    tally.countVoice(factoryDid);
+    tally.seeLine({
+      ...lineOf([acted]),
+      notes: [
+        {
+          id: "note-9",
+          actionId: "action-9",
+          title: "Billing revamp · Export invoices as CSV",
+          threadId: acted.threadId,
+          askId,
+          at: acted.since,
+          kind: "sent" as const,
+          text: "Call it done",
+        },
+      ],
+    });
+    expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 0, snoozed: 0 });
+  });
+
   it("counts each spoken action once, against a card the line already dropped, and takes an undone one back", () => {
     const tally = createCeoSessionTally();
     tally.seeLine(lineOf([acted]));

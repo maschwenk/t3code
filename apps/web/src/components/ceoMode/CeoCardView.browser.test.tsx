@@ -1639,7 +1639,7 @@ const mergeCard = factoryCard({
   cardKey: "ask-merge|1",
   taskTitle: "Export invoices as CSV",
   title: "Merge Export invoices as CSV?",
-  body: 'Review passed and `pnpm test` is green.\n\n<img src="x" onerror="window.__factoryBodyRan = true">',
+  body: "Review passed and checks are green.",
   pullRequestUrl: "https://example.test/pr/7",
   options: [
     { key: "merge", label: "Merge", outsideEffect: null },
@@ -1688,12 +1688,6 @@ describe("CeoCardView factory cards", () => {
     await expect
       .element(screen.getByRole("link", { name: "Open the pull request" }))
       .toHaveAttribute("href", "https://example.test/pr/7");
-    // The lead's body is Markdown; HTML a model put in it shows as text and never runs.
-    await expect.element(screen.getByText("pnpm test")).toBeVisible();
-    expect(screen.getByText("pnpm test").element().tagName).toBe("CODE");
-    await expect.element(screen.getByText(/<img src="x" onerror=/)).toBeVisible();
-    expect(document.querySelector('img[src="x"]')).toBeNull();
-    expect(Reflect.get(window, "__factoryBodyRan")).toBeUndefined();
     await userEvent.keyboard("r");
     await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
     await userEvent.keyboard("2");
@@ -1702,6 +1696,32 @@ describe("CeoCardView factory cards", () => {
       action: { kind: "option", key: "hold" },
       via: "key",
     });
+  });
+
+  it("shows a model-written body and pull request link without loading or opening anything they name", async () => {
+    const hostile = factoryCard({
+      ...mergeCard,
+      body: [
+        "Review passed and **checks** are green.",
+        "![tracking pixel](https://tracker.example/pixel.png)",
+        '<img src="https://tracker.example/raw.png" onerror="window.__factoryBodyRan = true">',
+        "See [the config](vscode://file/etc/hosts) and [the docs](https://docs.example/merge).",
+      ].join("\n\n"),
+      pullRequestUrl: "javascript:window.__factoryBodyRan = true",
+    });
+    const server = new FakeCeoServer(line([], { factory: [hostile], toGo: 1 }));
+    await using screen = await render(<Harness server={server} />);
+
+    await expect
+      .element(shownCardTitle())
+      .toHaveTextContent("Billing revamp · Export invoices as CSV");
+    await expect.element(screen.getByText(/Review passed and/)).toBeVisible();
+    await expect.element(screen.getByText(/tracking pixel/)).toBeVisible();
+    await expect.element(screen.getByText(/See the config and the docs/)).toBeVisible();
+    const shown = document.querySelector("[data-ceo-factory-card]");
+    expect(shown?.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
+    expect(shown?.querySelectorAll("a")).toHaveLength(0);
+    expect(Reflect.get(window, "__factoryBodyRan")).toBeUndefined();
   });
 
   it("sends typed notes on a split approval as a redo for the lead", async () => {
