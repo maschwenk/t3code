@@ -89,6 +89,7 @@ const SENT_BACK_FROM: ReadonlyArray<FactoryTaskState> = [
   "awaiting_merge",
   "merging",
   "awaiting_checks",
+  "review_inconclusive",
 ];
 
 const fail = (reason: FactoryError["reason"], detail: string) =>
@@ -421,8 +422,18 @@ const make = Effect.gen(function* () {
         "The split was approved; reopen the project to run it.",
       );
     }
+    const reviving = !isLiveProject(project) && to !== "done" && to !== "cancelled";
+    const taken = reviving ? yield* threadsHeldOutside(project.id) : new Set<ThreadId>();
+    const lead = patch.leadThreadId === undefined ? project.leadThreadId : patch.leadThreadId;
     const at = yield* now;
-    const next = yield* saveProject(out, { ...project, ...patch, state: to, updatedAt: at });
+    const next = yield* saveProject(out, {
+      ...project,
+      ...patch,
+      ...(lead !== null && taken.has(lead) ? { leadThreadId: null } : {}),
+      state: to,
+      updatedAt: at,
+    });
+    if (taken.size > 0) yield* releaseTakenThreads(out, project.id, taken);
     if (project.state === "awaiting_split_approval") {
       yield* withdrawOpen(out, project.id, (ask) => ask.kind === "split_approval");
     }
@@ -478,11 +489,11 @@ const make = Effect.gen(function* () {
       return yield* fail("invalid_transition", "Only a submitted report goes straight to review.");
     }
     if (from === "review_inconclusive" && (to === "in_review" || to === "proving")) {
-      const stage = (yield* store.listVerdicts(task.id)).at(-1)?.stage;
+      const stage = task.inconclusiveStage ?? null;
       if (stage !== (to === "in_review" ? "review" : "proof")) {
         return yield* fail(
           "invalid_transition",
-          `The inconclusive check was ${stage === undefined ? "not recorded" : `a ${stage}`}; retry that stage.`,
+          `The inconclusive check was ${stage === null ? "not recorded" : `a ${stage}`}; retry that stage.`,
         );
       }
     }
@@ -516,14 +527,28 @@ const make = Effect.gen(function* () {
     // The proof checker reads the merge commit from the reason, so every proof names it.
     const merged = to === "proving" ? (mergeSha ?? task.mergeSha ?? null) : null;
     const reason = options.reason ?? null;
+    const inconclusiveStage =
+      to === "review_inconclusive"
+        ? from === "in_review"
+          ? "review"
+          : from === "proving"
+            ? "proof"
+            : (task.inconclusiveStage ?? null)
+        : to === "needs_you"
+          ? (task.inconclusiveStage ?? null)
+          : null;
     const at = yield* now;
     const next = yield* saveTask(out, {
       ...task,
       ...options.patch,
+      // A reviewer checks one stage: any move ends its job, and startReview names the next one.
+      reviewerThreadId: null,
+      reviewerModel: null,
+      inconclusiveStage,
       // A queued task waits for a new worker; the old one's thread lets go of it.
-      ...(to === "queued"
-        ? { workerThreadId: null, reviewerThreadId: null, reviewerModel: null }
-        : {}),
+      ...(to === "queued" ? { workerThreadId: null } : {}),
+      // Rework produces a new pull request, so the last merge no longer describes it.
+      ...(to === "working" ? { mergeSha: null } : {}),
       state: to,
       resumeState: to === "needs_you" ? from : null,
       stateReason: merged === null ? reason : mergedReason(merged, reason),
@@ -570,6 +595,47 @@ const make = Effect.gen(function* () {
     const current = (yield* store.listAttempts(taskId)).at(-1);
     if (current !== undefined && current.endedAt === null) {
       yield* saveAttempt(out, { ...current, endedAt: at });
+    }
+  });
+
+  /** Threads that hold a role in a live project other than `projectId`. */
+  const threadsHeldOutside = (projectId: FactoryProjectId) =>
+    Ref.get(roleIndex).pipe(
+      Effect.map(
+        (index) =>
+          new Set(
+            [...index.entries()]
+              .filter(([id]) => id !== projectId)
+              .flatMap(([, entries]) => entries.map((entry) => entry.threadId)),
+          ),
+      ),
+    );
+
+  /**
+   * On reopen, lets go of the worker and reviewer threads `taken` by another live project: a
+   * working task goes back to the queue, a reviewer is cleared so the scheduler starts another.
+   * Another task keeps no worker; the scheduler requeues it if it comes back to `working`.
+   */
+  const releaseTakenThreads = Effect.fn("Factory.releaseTakenThreads")(function* (
+    out: Array<FactoryEvent>,
+    projectId: FactoryProjectId,
+    taken: ReadonlySet<ThreadId>,
+  ) {
+    const reason = "Its worker thread now works in another project.";
+    for (const task of yield* store.listTasks(projectId)) {
+      if (isFactoryTaskTerminal(task.state)) continue;
+      const worker = task.workerThreadId !== null && taken.has(task.workerThreadId);
+      const reviewer = task.reviewerThreadId !== null && taken.has(task.reviewerThreadId);
+      if (worker && (task.state === "working" || task.state === "changes_requested")) {
+        yield* moveTask(out, task, "queued", { reason });
+      } else if (worker || reviewer) {
+        yield* saveTask(out, {
+          ...task,
+          ...(worker ? { workerThreadId: null } : {}),
+          ...(reviewer ? { reviewerThreadId: null, reviewerModel: null } : {}),
+          updatedAt: yield* now,
+        });
+      }
     }
   });
 
@@ -875,6 +941,9 @@ const make = Effect.gen(function* () {
               (task.state === "needs_you" && task.resumeState === "proving");
             if (ask.kind === "failed_proof" && !proving) {
               return yield* fail("invalid_transition", "The task is no longer being proved.");
+            }
+            if (ask.kind === "failed_proof" && others.length > 0) {
+              return yield* fail("invalid_transition", "A newer failed-proof card is open.");
             }
           }
           const reopened = { ...ask, status: "open" as const, answer: null };
@@ -1539,7 +1608,7 @@ const make = Effect.gen(function* () {
       return {
         role: binding.role,
         project,
-        tasks: tasks.map(summarize),
+        tasks: tasks.filter((task) => task.superseded !== true).map(summarize),
         task: focus === undefined ? null : yield* taskDetail(focus),
         openAsks: asks.filter((ask) => ask.status === "open"),
       };

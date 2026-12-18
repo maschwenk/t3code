@@ -235,6 +235,8 @@ export const FactoryTask = Schema.Struct({
   addedReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The merge commit, recorded when the task moved to `proving` (`Factory.recordMerge`). */
   mergeSha: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** While `review_inconclusive`: the stage to retry, set from the state it came from. */
+  inconclusiveStage: Schema.optionalKey(Schema.NullOr(Schema.Literals(["review", "proof"]))),
   stateChangedAt: IsoDateTime,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,

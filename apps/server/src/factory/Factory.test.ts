@@ -518,6 +518,12 @@ describe("Factory work", () => {
       assert.strictEqual(failureReason(stale), "invalid_transition");
 
       yield* factory.answerAsk({ askId: second.askId, optionKey: "start" });
+      // The lead's status lists the split it runs, not the proposals it replaced.
+      const seen = yield* factory.status({ threadId: LEAD }, {});
+      expect(seen.tasks.map((task) => [task.key, task.state])).toEqual([
+        ["schema", "queued"],
+        ["api", "queued"],
+      ]);
       const [schemaId, apiId] = second.tasks.map((task) => task.id);
       assert.isDefined(schemaId);
       assert.isDefined(apiId);
@@ -1100,6 +1106,181 @@ describe("Factory guards", () => {
       const kinds = changes.map((change) => change.kind);
       expect(kinds.filter((kind) => kind === "attempt" || kind === "verdict")).toEqual([]);
       expect(kinds.filter((kind) => kind === "task").length).toBeGreaterThan(0);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("lets go of threads another project took while this one was closed", () =>
+    Effect.gen(function* () {
+      const factory = yield* Factory;
+      const first = yield* runningProject([{ key: "a" }, { key: "b" }]);
+      const [a, b] = first.taskIds;
+      assert.isDefined(a);
+      assert.isDefined(b);
+      yield* factory.startAttempt(a, { threadId: WORKER, model: flash });
+      yield* factory.startAttempt(b, { threadId: WORKER_2, model: flash });
+      yield* factory.submitResult(
+        { threadId: WORKER_2 },
+        { pullRequestUrl: "https://example.test/pr/2", headSha: "b1", summary: "b" },
+      );
+      yield* factory.transitionTask(b, "in_review");
+      yield* factory.startReview(b, { threadId: REVIEWER, model: opus });
+      yield* factory.setProjectState({ projectId: first.projectId, action: "cancel" });
+
+      // While it is closed, another project takes its lead, a worker and the reviewer.
+      const second = yield* runningProject([{ key: "c" }, { key: "d" }]);
+      const [c, d] = second.taskIds;
+      assert.isDefined(c);
+      assert.isDefined(d);
+      yield* factory.startAttempt(c, { threadId: WORKER, model: flash });
+      yield* factory.startAttempt(d, { threadId: STRANGER, model: flash });
+      yield* factory.submitResult(
+        { threadId: STRANGER },
+        { pullRequestUrl: "https://example.test/pr/4", headSha: "d1", summary: "d" },
+      );
+      yield* factory.transitionTask(d, "in_review");
+      yield* factory.startReview(d, { threadId: REVIEWER, model: opus });
+
+      const reopened = yield* factory.setProjectState({
+        projectId: first.projectId,
+        action: "reopen",
+      });
+      assert.isNull(reopened.leadThreadId);
+      const projectsOf = (thread: ThreadId) =>
+        factory.rolesOf(thread).pipe(Effect.map((all) => all.map((binding) => binding.projectId)));
+      expect([
+        yield* projectsOf(LEAD),
+        yield* projectsOf(WORKER),
+        yield* projectsOf(REVIEWER),
+        yield* projectsOf(WORKER_2),
+      ]).toEqual([[second.projectId], [second.projectId], [second.projectId], [first.projectId]]);
+      // The task that lost its worker waits for a new one; the one that lost its reviewer waits
+      // for another review.
+      const lostWorker = (yield* factory.getTask({ taskId: a })).task;
+      expect([lostWorker.state, lostWorker.workerThreadId, lostWorker.stateReason]).toEqual([
+        "queued",
+        null,
+        "Its worker thread now works in another project.",
+      ]);
+      const lostReviewer = (yield* factory.getTask({ taskId: b })).task;
+      expect([
+        lostReviewer.state,
+        lostReviewer.reviewerThreadId,
+        lostReviewer.workerThreadId,
+      ]).toEqual(["in_review", null, WORKER_2]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("retries an inconclusive check at the stage it came from, even without a verdict", () =>
+    Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { taskIds } = yield* runningProject([{ key: "a" }]);
+      const [taskId] = taskIds;
+      assert.isDefined(taskId);
+      yield* intoReview(taskId);
+      yield* factory.recordVerdict({ threadId: REVIEWER }, { verdict: "approve", reasons: "ok" });
+      yield* factory.transitionTask(taskId, "merging");
+      yield* factory.recordMerge(taskId, "cafebabe");
+      yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
+      yield* factory.recordVerdict(
+        { threadId: REVIEWER },
+        { verdict: "changes_requested", reasons: "Still 500s." },
+      );
+      const proofCard = (yield* factory.getTask({ taskId })).asks.find(
+        (ask) => ask.kind === "failed_proof",
+      );
+      assert.isDefined(proofCard);
+      yield* factory.answerAsk({ askId: proofCard.id, optionKey: "investigate" });
+
+      // The rework is a new pull request: the old merge no longer describes it.
+      const rework = yield* factory.transitionTask(taskId, "working", { reason: "Fix the 500." });
+      assert.isNull(rework.mergeSha ?? null);
+      yield* factory.submitResult(
+        { threadId: WORKER },
+        { pullRequestUrl: "https://example.test/pr/2", headSha: "r2", summary: "Fixed." },
+      );
+      yield* factory.transitionTask(taskId, "in_review");
+      yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
+      // The reviewer stalls, and the scheduler gives up on it without a verdict.
+      const stalled = yield* factory.transitionTask(taskId, "review_inconclusive", {
+        reason: "The reviewer stopped answering.",
+      });
+      assert.strictEqual(stalled.inconclusiveStage, "review");
+      // So it is retried as a review: the unreviewed, unmerged rework never skips to a proof.
+      const skipped = yield* Effect.exit(
+        factory.leadSetTaskState({ threadId: LEAD }, { taskId, state: "proving" }),
+      );
+      assert.strictEqual(failureReason(skipped), "invalid_transition");
+      const retried = yield* factory.leadSetTaskState(
+        { threadId: LEAD },
+        { taskId, state: "in_review", note: "A fresh reviewer." },
+      );
+      expect([retried.state, retried.inconclusiveStage]).toEqual(["in_review", null]);
+      // The lead may also send an inconclusive check back to the worker.
+      yield* factory.transitionTask(taskId, "review_inconclusive", { reason: "Stalled again." });
+      const back = yield* factory.leadSetTaskState(
+        { threadId: LEAD },
+        { taskId, state: "working", note: "Add logs so the reviewer can check it." },
+      );
+      assert.strictEqual(back.state, "working");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("frees a reviewer as soon as its task moves on without a verdict", () =>
+    Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { taskIds } = yield* runningProject([{ key: "a" }, { key: "b" }]);
+      const [a, b] = taskIds;
+      assert.isDefined(a);
+      assert.isDefined(b);
+      yield* intoReview(a);
+      yield* factory.recordVerdict({ threadId: REVIEWER }, { verdict: "approve", reasons: "ok" });
+      yield* factory.transitionTask(a, "merging");
+      yield* factory.recordMerge(a, "abc1234");
+      yield* factory.startReview(a, { threadId: REVIEWER, model: opus });
+      const moved = yield* factory.transitionTask(a, "working", { reason: "The proof hung." });
+      expect([moved.reviewerThreadId, moved.reviewerModel]).toEqual([null, null]);
+      assert.deepStrictEqual(yield* factory.rolesOf(REVIEWER), []);
+      // The thread is free to review another task.
+      yield* factory.startAttempt(b, { threadId: WORKER_2, model: flash });
+      yield* factory.submitResult(
+        { threadId: WORKER_2 },
+        { pullRequestUrl: "https://example.test/pr/2", headSha: "b1", summary: "b" },
+      );
+      yield* factory.transitionTask(b, "in_review");
+      const reviewing = yield* factory.startReview(b, { threadId: REVIEWER, model: opus });
+      assert.strictEqual(reviewing.reviewerThreadId, REVIEWER);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps one failed-proof card open per task", () =>
+    Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { taskIds } = yield* runningProject([{ key: "a" }]);
+      const [taskId] = taskIds;
+      assert.isDefined(taskId);
+      yield* intoReview(taskId);
+      yield* factory.recordVerdict({ threadId: REVIEWER }, { verdict: "approve", reasons: "ok" });
+      yield* factory.transitionTask(taskId, "merging");
+      yield* factory.recordMerge(taskId, "abc1234");
+      const failProof = Effect.gen(function* () {
+        yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
+        yield* factory.recordVerdict(
+          { threadId: REVIEWER },
+          { verdict: "changes_requested", reasons: "Still broken." },
+        );
+        const cards = (yield* factory.getTask({ taskId })).asks.filter(
+          (ask) => ask.kind === "failed_proof" && ask.status === "open",
+        );
+        assert.strictEqual(cards.length, 1);
+        return cards[0];
+      });
+      const first = yield* failProof;
+      assert.isDefined(first);
+      yield* factory.answerAsk({ askId: first.id, optionKey: "retry" });
+      yield* factory.transitionTask(taskId, "proving", { reason: "The user asked to retry." });
+      yield* failProof;
+      const reopened = yield* Effect.exit(factory.reopenAsk({ askId: first.id }));
+      assert.strictEqual(failureReason(reopened), "invalid_transition");
     }).pipe(Effect.provide(layer)),
   );
 });
