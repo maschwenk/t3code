@@ -1237,4 +1237,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(Factory, make).pipe(Layer.provide(FactoryStore.layer));
+/** Needs `FactoryStore`; `layerWithStore` brings its own. */
+export const layer = Layer.effect(Factory, make);
+
+export const layerWithStore = layer.pipe(Layer.provide(FactoryStore.layer));

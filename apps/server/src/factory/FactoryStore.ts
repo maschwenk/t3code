@@ -42,7 +42,8 @@ interface JsonRow {
 
 /**
  * Factory rows. Each table keeps the entity as JSON plus the columns its lookups use, so a new
- * optional field needs no schema change. `withTransaction` runs one write as a unit.
+ * optional field needs no schema change. Upserts keep a row's rowid, which orders rows saved in
+ * the same millisecond. `withTransaction` runs one write as a unit.
  */
 export class FactoryStore extends Context.Service<
   FactoryStore,
@@ -166,8 +167,10 @@ const make = Effect.gen(function* () {
   const putProject = Effect.fn("FactoryStore.putProject")(function* (project: FactoryProject) {
     const json = yield* projects.encode(project);
     yield* run(sql`
-      INSERT OR REPLACE INTO factory_projects (id, state, updated_at, json)
+      INSERT INTO factory_projects (id, state, updated_at, json)
       VALUES (${project.id}, ${project.state}, ${project.updatedAt}, ${json})
+      ON CONFLICT(id) DO UPDATE SET
+        state = excluded.state, updated_at = excluded.updated_at, json = excluded.json
     `);
   });
   const getProject = Effect.fn("FactoryStore.getProject")(function* (id: FactoryProjectId) {
@@ -181,7 +184,7 @@ const make = Effect.gen(function* () {
       sql<JsonRow>`
         SELECT json FROM factory_projects
         WHERE state NOT IN ('done', 'cancelled') OR updated_at >= ${endedSince}
-        ORDER BY updated_at DESC
+        ORDER BY updated_at DESC, rowid DESC
       `,
       projects.decode,
     );
@@ -189,8 +192,9 @@ const make = Effect.gen(function* () {
   const putTask = Effect.fn("FactoryStore.putTask")(function* (task: FactoryTask) {
     const json = yield* tasks.encode(task);
     yield* run(sql`
-      INSERT OR REPLACE INTO factory_tasks (id, project_id, ordinal, json)
+      INSERT INTO factory_tasks (id, project_id, ordinal, json)
       VALUES (${task.id}, ${task.projectId}, ${task.ordinal}, ${json})
+      ON CONFLICT(id) DO UPDATE SET ordinal = excluded.ordinal, json = excluded.json
     `);
   });
   const getTask = Effect.fn("FactoryStore.getTask")(function* (id: FactoryTaskId) {
@@ -202,7 +206,7 @@ const make = Effect.gen(function* () {
   const listTasks = Effect.fn("FactoryStore.listTasks")(function* (projectId: FactoryProjectId) {
     return yield* rows(
       sql<JsonRow>`
-        SELECT json FROM factory_tasks WHERE project_id = ${projectId} ORDER BY ordinal, id
+        SELECT json FROM factory_tasks WHERE project_id = ${projectId} ORDER BY ordinal, rowid
       `,
       tasks.decode,
     );
@@ -210,8 +214,9 @@ const make = Effect.gen(function* () {
   const putAttempt = Effect.fn("FactoryStore.putAttempt")(function* (attempt: FactoryAttempt) {
     const json = yield* attempts.encode(attempt);
     yield* run(sql`
-      INSERT OR REPLACE INTO factory_attempts (id, task_id, number, json)
+      INSERT INTO factory_attempts (id, task_id, number, json)
       VALUES (${attempt.id}, ${attempt.taskId}, ${attempt.number}, ${json})
+      ON CONFLICT(id) DO UPDATE SET json = excluded.json
     `);
   });
   const listAttempts = Effect.fn("FactoryStore.listAttempts")(function* (taskId: FactoryTaskId) {
@@ -223,14 +228,15 @@ const make = Effect.gen(function* () {
   const putVerdict = Effect.fn("FactoryStore.putVerdict")(function* (verdict: FactoryVerdict) {
     const json = yield* verdicts.encode(verdict);
     yield* run(sql`
-      INSERT OR REPLACE INTO factory_verdicts (id, task_id, recorded_at, json)
+      INSERT INTO factory_verdicts (id, task_id, recorded_at, json)
       VALUES (${verdict.id}, ${verdict.taskId}, ${verdict.recordedAt}, ${json})
+      ON CONFLICT(id) DO UPDATE SET json = excluded.json
     `);
   });
   const listVerdicts = Effect.fn("FactoryStore.listVerdicts")(function* (taskId: FactoryTaskId) {
     return yield* rows(
       sql<JsonRow>`
-        SELECT json FROM factory_verdicts WHERE task_id = ${taskId} ORDER BY recorded_at, id
+        SELECT json FROM factory_verdicts WHERE task_id = ${taskId} ORDER BY recorded_at, rowid
       `,
       verdicts.decode,
     );
@@ -238,8 +244,9 @@ const make = Effect.gen(function* () {
   const putAsk = Effect.fn("FactoryStore.putAsk")(function* (ask: FactoryAsk) {
     const json = yield* asks.encode(ask);
     yield* run(sql`
-      INSERT OR REPLACE INTO factory_asks (id, project_id, created_at, json)
+      INSERT INTO factory_asks (id, project_id, created_at, json)
       VALUES (${ask.id}, ${ask.projectId}, ${ask.createdAt}, ${json})
+      ON CONFLICT(id) DO UPDATE SET json = excluded.json
     `);
   });
   const getAsk = Effect.fn("FactoryStore.getAsk")(function* (id: FactoryAskId) {
@@ -248,7 +255,7 @@ const make = Effect.gen(function* () {
   const listAsks = Effect.fn("FactoryStore.listAsks")(function* (projectId: FactoryProjectId) {
     return yield* rows(
       sql<JsonRow>`
-        SELECT json FROM factory_asks WHERE project_id = ${projectId} ORDER BY created_at, id
+        SELECT json FROM factory_asks WHERE project_id = ${projectId} ORDER BY created_at, rowid
       `,
       asks.decode,
     );
@@ -256,8 +263,9 @@ const make = Effect.gen(function* () {
   const putFriction = Effect.fn("FactoryStore.putFriction")(function* (report: FrictionReport) {
     const json = yield* friction.encode(report);
     yield* run(sql`
-      INSERT OR REPLACE INTO factory_friction (id, reported_at, json)
+      INSERT INTO factory_friction (id, reported_at, json)
       VALUES (${report.id}, ${report.reportedAt}, ${json})
+      ON CONFLICT(id) DO UPDATE SET json = excluded.json
     `);
   });
   const listFriction = Effect.fn("FactoryStore.listFriction")(function* (
@@ -267,7 +275,7 @@ const make = Effect.gen(function* () {
     return yield* rows(
       sql<JsonRow>`
         SELECT json FROM factory_friction WHERE reported_at >= ${since}
-        ORDER BY reported_at DESC, id DESC LIMIT ${limit}
+        ORDER BY reported_at DESC, rowid DESC LIMIT ${limit}
       `,
       friction.decode,
     );

@@ -874,7 +874,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   layerCeoMode,
   layerCeoVoice,
-  FactoryLive.layer,
+  FactoryLive.layerWithStore,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,

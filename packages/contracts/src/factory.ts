@@ -127,7 +127,7 @@ export const canTransitionFactoryTask = (
   resumeState: FactoryTaskState | null,
 ): boolean => {
   if (from === "needs_you") {
-    if (resumeState === null || resumeState === "needs_you") return false;
+    if (resumeState === null || resumeState === "needs_you" || to === "needs_you") return false;
     return to === resumeState || FACTORY_TASK_TRANSITIONS[resumeState].includes(to);
   }
   return FACTORY_TASK_TRANSITIONS[from].includes(to);
