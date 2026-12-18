@@ -141,6 +141,15 @@ export class Factory extends Context.Service<
       options?: { readonly reason?: string | null },
     ) => Effect.Effect<FactoryTask, FactoryError>;
     /**
+     * The task's PR merged as `mergeSha`: `merging` → `proving`, with the state reason
+     * `Merged as <sha>.` that the proof checker reads. From `awaiting_merge` (merged outside the
+     * factory) it passes through `merging`. The only way from `merging` to `proving`.
+     */
+    readonly recordMerge: (
+      taskId: FactoryTaskId,
+      mergeSha: string,
+    ) => Effect.Effect<FactoryTask, FactoryError>;
+    /**
      * Records a new worker thread on a `queued` or `changes_requested` task of a running project
      * and moves it to `working`. The thread may hold no other factory role.
      */

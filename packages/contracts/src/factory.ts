@@ -233,7 +233,7 @@ export const FactoryTask = Schema.Struct({
   /** Added by the lead while the project ran, without a split approval; `addedReason` says why. */
   addedAfterSplit: Schema.optionalKey(Schema.Boolean),
   addedReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  /** The merge commit the lead recorded when it moved the task to `proving`. */
+  /** The merge commit, recorded when the task moved to `proving` (`Factory.recordMerge`). */
   mergeSha: Schema.optionalKey(Schema.NullOr(Schema.String)),
   stateChangedAt: IsoDateTime,
   createdAt: IsoDateTime,
@@ -541,15 +541,14 @@ export const FactoryEscalateInput = Schema.Struct({
 export type FactoryEscalateInput = typeof FactoryEscalateInput.Type;
 
 /**
- * Where the lead may move a task while the project runs: merge on full send and record the merge
- * (`mergeSha`), send work back (`working` with a `note`), retry an inconclusive check at its own
- * stage, reopen (`queued`), fail or cancel. Never while the user owes an answer on the task.
+ * Where the lead may move a task while the project runs: send work back (`working` with a
+ * `note`), retry an inconclusive check at its own stage (`in_review`, `proving`), reopen
+ * (`queued`), fail or cancel. Never while the user owes an answer on the task.
  */
 export const FactoryLeadTaskState = Schema.Literals([
   "queued",
   "working",
   "in_review",
-  "merging",
   "proving",
   "failed",
   "cancelled",
@@ -560,8 +559,6 @@ export const FactorySetTaskStateToolInput = Schema.Struct({
   taskId: FactoryTaskId,
   state: FactoryLeadTaskState,
   note: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2000))),
-  /** The merge commit, required to move a task from `merging` to `proving`. */
-  mergeSha: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isPattern(/^[0-9a-f]{7,64}$/i))),
 });
 export type FactorySetTaskStateToolInput = typeof FactorySetTaskStateToolInput.Type;
 

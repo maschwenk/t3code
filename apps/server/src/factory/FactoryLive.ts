@@ -122,6 +122,8 @@ const isHttpUrl = (value: string) => {
   return url !== null && (url.protocol === "https:" || url.protocol === "http:");
 };
 
+const MERGE_SHA = /^[0-9a-f]{7,64}$/i;
+
 const mergedReason = (mergeSha: string, note: string | null) =>
   note === null ? `Merged as ${mergeSha}.` : `Merged as ${mergeSha}. ${note}`;
 
@@ -507,6 +509,13 @@ const make = Effect.gen(function* () {
     if (from === "awaiting_merge" && to === "merging" && options.userApproved !== true) {
       return yield* fail("invalid_transition", "Only the user's answer on the merge card merges.");
     }
+    const mergeSha = options.patch?.mergeSha ?? null;
+    if (from === "merging" && to === "proving" && mergeSha === null) {
+      return yield* fail("invalid_transition", "Record the merge and its commit with recordMerge.");
+    }
+    // The proof checker reads the merge commit from the reason, so every proof names it.
+    const merged = to === "proving" ? (mergeSha ?? task.mergeSha ?? null) : null;
+    const reason = options.reason ?? null;
     const at = yield* now;
     const next = yield* saveTask(out, {
       ...task,
@@ -517,7 +526,7 @@ const make = Effect.gen(function* () {
         : {}),
       state: to,
       resumeState: to === "needs_you" ? from : null,
-      stateReason: options.reason ?? null,
+      stateReason: merged === null ? reason : mergedReason(merged, reason),
       stateChangedAt: at,
       updatedAt: at,
     });
@@ -989,6 +998,28 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const recordMerge: Factory["Service"]["recordMerge"] = (taskId, mergeSha) =>
+    write((out) =>
+      Effect.gen(function* () {
+        if (!MERGE_SHA.test(mergeSha)) {
+          return yield* fail("invalid_request", `${mergeSha} is not a commit SHA.`);
+        }
+        const task = yield* getTaskRow(taskId);
+        if (task.state !== "merging" && task.state !== "awaiting_merge") {
+          return yield* fail("invalid_transition", `The task is ${task.state}, not merging.`);
+        }
+        // Merging a full-stop PR on GitHub is the user's own answer to its merge card.
+        const merging =
+          task.state === "awaiting_merge"
+            ? yield* moveTask(out, task, "merging", {
+                reason: "Merged outside the factory.",
+                userApproved: true,
+              })
+            : task;
+        return yield* moveTask(out, merging, "proving", { patch: { mergeSha } });
+      }),
+    );
+
   const startAttempt: Factory["Service"]["startAttempt"] = (taskId, worker) =>
     write((out) =>
       Effect.gen(function* () {
@@ -1269,9 +1300,9 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * The lead's moves, a short list: merge and record the merge on full send, send work back with
-   * a note, retry an inconclusive check at its own stage, reopen, fail or cancel. What the user
-   * decides goes through their answers; what the server decides stays in its own methods.
+   * The lead's moves, a short list: send work back with a note, retry an inconclusive check at its
+   * own stage, reopen, fail or cancel. What the user decides goes through their answers; what the
+   * server decides (merges included) stays in its own methods.
    */
   const leadSetTaskState: Factory["Service"]["leadSetTaskState"] = Effect.fn(
     "Factory.leadSetTaskState",
@@ -1280,7 +1311,7 @@ const make = Effect.gen(function* () {
     return yield* write((out) =>
       Effect.gen(function* () {
         const task = yield* getTaskRow(input.taskId);
-        const project = yield* leadProject(caller, task.projectId, RUNNING);
+        yield* leadProject(caller, task.projectId, RUNNING);
         if (task.state === "needs_you" && (yield* waitsOnUser(task))) {
           return yield* fail("invalid_transition", "The task waits on the user's answer.");
         }
@@ -1296,30 +1327,11 @@ const make = Effect.gen(function* () {
               return yield* refuse("from failed or cancelled");
             }
             return yield* reopenTask(out, task, note);
-          case "merging":
-            if (task.state !== "approved" || project.mergeMode !== "full_send") {
-              return yield* refuse("from approved, on a full-send project");
-            }
-            return yield* moveTask(out, task, "merging", { reason: note });
-          case "proving": {
-            if (task.state === "merging") {
-              if (input.mergeSha === undefined) {
-                return yield* fail("invalid_request", "Name the merge commit in mergeSha.");
-              }
-              return yield* moveTask(out, task, "proving", {
-                reason: mergedReason(input.mergeSha, note),
-                patch: { mergeSha: input.mergeSha },
-              });
-            }
+          case "proving":
             if (task.state !== "review_inconclusive") {
-              return yield* refuse("from merging, or to retry an inconclusive proof");
+              return yield* refuse("to retry an inconclusive proof");
             }
-            // The proof checker reads the merge commit from the reason, so a retry repeats it.
-            const merged = task.mergeSha ?? null;
-            return yield* moveTask(out, task, "proving", {
-              reason: merged === null ? note : mergedReason(merged, note),
-            });
-          }
+            return yield* moveTask(out, task, "proving", { reason: note });
           case "in_review":
             if (task.state !== "review_inconclusive") {
               return yield* refuse("to retry an inconclusive review");
@@ -1575,6 +1587,7 @@ const make = Effect.gen(function* () {
     setLeadThread,
     transitionProject,
     transitionTask,
+    recordMerge,
     startAttempt,
     startReview,
     openAsk,

@@ -75,7 +75,7 @@ ${WORKER_START}
 6. Submit once with \`factory_submit\`: \`reportPath\` (the report file) and a \`summary\` with the answer.
 ${WORKER_RULES}`,
   lead: `# Lead
-You split the design document, brief the workers, answer their questions and merge. You never judge work: reviewers do.
+You split the design document, brief the workers, answer their questions and merge when asked. You never judge work: reviewers do.
 
 ## Split
 1. Read the whole document. List the outcomes it asks for.
@@ -92,9 +92,9 @@ You split the design document, brief the workers, answer their questions and mer
 10. To retry a failed or cancelled task, set it to \`queued\` with what should change in \`note\`; the next worker reads it.
 
 ## Merging
-11. Full send: when a task is approved, set it to \`merging\`, merge the PR, then set it to \`proving\` with the merge commit in \`mergeSha\`. A reviewer checks the proof.
-12. Full stop: the user decides each merge. After they say merge, do step 11 from merging.
-13. A failed merge goes back to \`working\` with the reason.
+11. When the factory's message asks you to merge a task's pull request, merge it. You don't set merge states: the factory sees the merge, moves the task and starts the after-merge proof.
+12. Full send: the factory asks once review approves the task. Full stop: it asks only after the user says merge.
+13. If the merge fails, send the task back with \`factory_set_task_state\` \`working\` and the reason in \`note\`.
 `,
   reviewer: `# Reviewer
 You check one task's result. You don't fix it.

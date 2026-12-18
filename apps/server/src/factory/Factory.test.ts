@@ -204,16 +204,17 @@ describe("Factory transitions", () => {
           const task = seedTask(project.id, `${from}-${to}`, from);
           yield* store.putTask(task);
           const exit = yield* Effect.exit(factory.transitionTask(task.id, to));
-          // The seeded result is a pull request on a full-send project: done without a merge
-          // needs a report, and awaiting_merge is for full-stop projects. Only a report submitted
-          // in the same move reaches review from working; an inconclusive check retries at the
-          // stage of its verdict (none here); only the user's answer merges an awaiting_merge task.
+          // Seeded with a pull request on a full-send project: done without a merge needs a report,
+          // awaiting_merge is for full stop, working reaches review only by submitting a report, an
+          // inconclusive check retries at its verdict's stage (none here), and only the user's
+          // answer or recordMerge moves a merge on.
           const guarded =
             (to === "done" && (from === "in_review" || from === "approved")) ||
             (from === "approved" && to === "awaiting_merge") ||
             (from === "working" && to === "in_review") ||
             (from === "review_inconclusive" && (to === "in_review" || to === "proving")) ||
-            (from === "awaiting_merge" && to === "merging");
+            (from === "awaiting_merge" && to === "merging") ||
+            (from === "merging" && to === "proving");
           const expected = canTransitionFactoryTask(from, to, null) && !guarded;
           if (Exit.isSuccess(exit) !== expected) {
             mismatches.push(`${from} → ${to}: ${failureReason(exit)}`);
@@ -378,11 +379,9 @@ describe("Factory work", () => {
       );
       assert.strictEqual(approved.task.state, "approved");
 
-      yield* factory.leadSetTaskState({ threadId: LEAD }, { taskId, state: "merging" });
-      yield* factory.leadSetTaskState(
-        { threadId: LEAD },
-        { taskId, state: "proving", mergeSha: "9f8e7d6", note: "Deployed at 3 PM." },
-      );
+      // Full send: the server moves the approved task on, then records the merge it saw.
+      yield* factory.transitionTask(taskId, "merging");
+      yield* factory.recordMerge(taskId, "9f8e7d6");
       yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
       // The proof checker finds the merge commit in its task's state reason.
       const checking = yield* factory.status({ threadId: REVIEWER }, {});
@@ -390,7 +389,7 @@ describe("Factory work", () => {
         checking.role,
         checking.task?.task.stateReason,
         checking.task?.task.mergeSha,
-      ]).toEqual(["reviewer", "Merged as 9f8e7d6. Deployed at 3 PM.", "9f8e7d6"]);
+      ]).toEqual(["reviewer", "Merged as 9f8e7d6.", "9f8e7d6"]);
       const proved = yield* factory.recordVerdict(
         { threadId: REVIEWER },
         { verdict: "approve", reasons: "Live and working." },
@@ -428,14 +427,9 @@ describe("Factory work", () => {
       assert.isDefined(mergeAsk);
       expect(mergeAsk.body).toContain("https://example.test/pr/1");
 
-      // Neither the lead nor the scheduler merges in the user's place.
-      const bypasses = [
-        factory.leadSetTaskState({ threadId: LEAD }, { taskId, state: "merging" }),
-        factory.transitionTask(taskId, "merging"),
-      ];
-      for (const bypass of bypasses) {
-        assert.strictEqual(failureReason(yield* Effect.exit(bypass)), "invalid_transition");
-      }
+      // The scheduler does not merge in the user's place.
+      const bypass = yield* Effect.exit(factory.transitionTask(taskId, "merging"));
+      assert.strictEqual(failureReason(bypass), "invalid_transition");
 
       yield* factory.answerAsk({ askId: mergeAsk.id, optionKey: "hold" });
       assert.strictEqual((yield* factory.getTask({ taskId })).task.state, "awaiting_merge");
@@ -469,6 +463,12 @@ describe("Factory work", () => {
       assert.strictEqual(failureReason(stale), "invalid_transition");
       const cards = (yield* factory.getTask({ taskId })).asks.filter((ask) => ask.kind === "merge");
       expect(cards.map((ask) => ask.status)).toEqual(["answered", "open"]);
+
+      // The user merges it on GitHub instead: that answers the card, and the proof starts.
+      const merged = yield* factory.recordMerge(taskId, "fedcba9");
+      expect([merged.state, merged.stateReason]).toEqual(["proving", "Merged as fedcba9."]);
+      const after = (yield* factory.getTask({ taskId })).asks.filter((ask) => ask.kind === "merge");
+      expect(after.map((ask) => ask.status)).toEqual(["answered", "withdrawn"]);
     }).pipe(Effect.provide(layer)),
   );
 
@@ -649,11 +649,8 @@ describe("Factory work", () => {
       yield* factory.leadSetTaskState({ threadId: LEAD }, { taskId, state: "in_review" });
       yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
       yield* factory.recordVerdict({ threadId: REVIEWER }, { verdict: "approve", reasons: "ok" });
-      yield* factory.leadSetTaskState({ threadId: LEAD }, { taskId, state: "merging" });
-      yield* factory.leadSetTaskState(
-        { threadId: LEAD },
-        { taskId, state: "proving", mergeSha: "abc1234" },
-      );
+      yield* factory.transitionTask(taskId, "merging");
+      yield* factory.recordMerge(taskId, "abc1234");
       yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
       const failed = yield* factory.recordVerdict(
         { threadId: REVIEWER },
@@ -837,8 +834,8 @@ describe("Factory guards", () => {
       const [taskId] = taskIds;
       assert.isDefined(taskId);
       const lead = (
-        state: "in_review" | "merging" | "proving" | "working",
-        extra: { readonly mergeSha?: string; readonly note?: string } = {},
+        state: "in_review" | "proving" | "working",
+        extra: { readonly note?: string } = {},
       ) => Effect.exit(factory.leadSetTaskState({ threadId: LEAD }, { taskId, state, ...extra }));
       yield* factory.startAttempt(taskId, { threadId: WORKER, model: flash });
       // Work reaches review only through the worker's submission and green checks.
@@ -862,21 +859,40 @@ describe("Factory guards", () => {
       yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
       yield* factory.recordVerdict({ threadId: REVIEWER }, { verdict: "approve", reasons: "ok" });
 
-      // Sending work back needs a reason; recording a merge needs its commit.
+      // The lead neither starts the proof nor sends work back without saying why.
       assert.strictEqual(failureReason(yield* lead("proving")), "invalid_transition");
       assert.strictEqual(failureReason(yield* lead("working")), "invalid_request");
-      yield* factory.leadSetTaskState({ threadId: LEAD }, { taskId, state: "merging" });
-      assert.strictEqual(failureReason(yield* lead("proving")), "invalid_request");
+      // The server merges; the proof starts only once it records the merge commit.
+      yield* factory.transitionTask(taskId, "merging");
+      assert.strictEqual(failureReason(yield* lead("proving")), "invalid_transition");
+      const noCommit = yield* Effect.exit(factory.transitionTask(taskId, "proving"));
+      assert.strictEqual(failureReason(noCommit), "invalid_transition");
+      const badCommit = yield* Effect.exit(factory.recordMerge(taskId, "main"));
+      assert.strictEqual(failureReason(badCommit), "invalid_request");
       // Paused, the lead waits too.
       yield* factory.setProjectState({ projectId, action: "pause" });
-      const paused = yield* lead("proving", { mergeSha: "abc1234" });
+      const paused = yield* lead("working", { note: "The merge hit a conflict." });
       assert.strictEqual(failureReason(paused), "invalid_transition");
       yield* factory.setProjectState({ projectId, action: "resume" });
-      const proving = yield* factory.leadSetTaskState(
-        { threadId: LEAD },
-        { taskId, state: "proving", mergeSha: "abc1234" },
+      const proving = yield* factory.recordMerge(taskId, "abc1234");
+      expect([proving.state, proving.stateReason, proving.mergeSha]).toEqual([
+        "proving",
+        "Merged as abc1234.",
+        "abc1234",
+      ]);
+      // A proof the checker could not finish is retried, still naming the commit.
+      yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
+      yield* factory.recordVerdict(
+        { threadId: REVIEWER },
+        { verdict: "inconclusive", reasons: "Staging was down." },
       );
-      expect([proving.state, proving.stateReason]).toEqual(["proving", "Merged as abc1234."]);
+      const retried = yield* factory.leadSetTaskState(
+        { threadId: LEAD },
+        { taskId, state: "proving", note: "Staging is back." },
+      );
+      assert.strictEqual(retried.stateReason, "Merged as abc1234. Staging is back.");
+      const recordedTwice = yield* Effect.exit(factory.recordMerge(taskId, "abc1234"));
+      assert.strictEqual(failureReason(recordedTwice), "invalid_transition");
     }).pipe(Effect.provide(layer)),
   );
 

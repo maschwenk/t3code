@@ -40,7 +40,7 @@ describe("loadPlaybook", () => {
         perf: ["factory_submit", "factory_ask"],
         refactor: ["factory_submit", "factory_ask"],
         other: ["factory_submit", "reportPath"],
-        lead: ["factory_propose_tasks", "factory_escalate", "factory_set_task_state", "mergeSha"],
+        lead: ["factory_propose_tasks", "factory_escalate", "factory_set_task_state", "merge it"],
         reviewer: ["factory_verdict", "inconclusive", "Merged as"],
       };
       for (const name of NAMES) {

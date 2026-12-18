@@ -64,7 +64,7 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("factory_set_task_state", {
     ...shared,
     description:
-      "Lead: move a task. `working` sends approved or merging work back to its worker with `note`; `in_review`/`proving` retry an inconclusive review or proof; on full send, `merging` from approved, then `proving` with `mergeSha` once merged; `failed` gives up; `queued` reopens with `note`.",
+      "Lead: move a task. `working` sends approved or merging work back to its worker with `note` (red checks, conflict, failed merge); `in_review`/`proving` retry an inconclusive review or proof; `failed` gives up; `queued` reopens with `note`. The factory moves merges itself.",
     parameters: FactorySetTaskStateToolInput,
     success: FactoryTaskToolResult,
   })
