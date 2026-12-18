@@ -73,20 +73,33 @@ export type ReviewerRoute =
     };
 
 /**
+ * Why `reviewerModel` may not judge work by `authorModel`, or null when it may: no GPT model
+ * reviews, nor one of the author's family. Unknown families only refuse the same model.
+ */
+export const reviewerRefusal = (
+  authorModel: string | null,
+  reviewerModel: string,
+): "gpt_reviewer" | "same_family" | null => {
+  const reviewerFamily = modelFamily(reviewerModel);
+  if (reviewerFamily === "gpt") return "gpt_reviewer";
+  if (authorModel === null) return null;
+  const authorFamily = modelFamily(authorModel);
+  if (authorFamily !== "other") return reviewerFamily === authorFamily ? "same_family" : null;
+  return reviewerModel.toLowerCase() === authorModel.toLowerCase() ? "same_family" : null;
+};
+
+/**
  * Who reviews work by `authorModel`: the reviewer set for its family, else the one for `other`.
- * A reviewer of the author's own family, or any GPT model, is refused rather than used.
+ * A pick `reviewerRefusal` refuses is reported rather than used.
  */
 export const reviewerRoute = (
   authorModel: string,
   reviewers: FactorySettings["reviewers"],
 ): ReviewerRoute => {
-  const family = modelFamily(authorModel);
-  const pick = reviewers[family] ?? reviewers.other;
+  const pick = reviewers[modelFamily(authorModel)] ?? reviewers.other;
   if (pick === null) return { _tag: "none", reason: "not_configured" };
-  const pickFamily = modelFamily(pick.model);
-  if (pickFamily === "gpt") return { _tag: "none", reason: "gpt_reviewer" };
-  if (family !== "other" && pickFamily === family) return { _tag: "none", reason: "same_family" };
-  return { _tag: "route", model: pick };
+  const refusal = reviewerRefusal(authorModel, pick.model);
+  return refusal === null ? { _tag: "route", model: pick } : { _tag: "none", reason: refusal };
 };
 
 /** The planner, or its fallback while the planner's provider reports a usage limit. */
@@ -112,9 +125,14 @@ export const mayStartWorker = (
   return running.filter((task) => task.kind === "perf").length < caps.maxPerfWorkers;
 };
 
-/** A task is ready to start when every task it depends on is done. */
+/**
+ * A task is ready to start when every task it depends on is done. A key can name a cancelled
+ * proposal a later split replaced too, so any done task with the key counts.
+ */
 export const dependenciesDone = (
   task: Pick<FactoryTask, "dependsOn">,
   siblings: ReadonlyArray<Pick<FactoryTask, "key" | "state">>,
 ): boolean =>
-  task.dependsOn.every((key) => siblings.find((sibling) => sibling.key === key)?.state === "done");
+  task.dependsOn.every((key) =>
+    siblings.some((sibling) => sibling.key === key && sibling.state === "done"),
+  );

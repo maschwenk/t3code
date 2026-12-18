@@ -82,22 +82,25 @@ export class Factory extends Context.Service<
     readonly createProject: (
       input: FactoryCreateProjectInput,
     ) => Effect.Effect<FactoryProject, FactoryError>;
-    /** pause ⇄ resume, cancel, and reopen to `splitting` or `running` by whether the split was approved. */
+    /**
+     * Pause a running project, resume a paused one, cancel, or reopen a cancelled or done one: to
+     * `running` once its split was approved, else to `splitting`.
+     */
     readonly setProjectState: (
       input: FactorySetProjectStateInput,
     ) => Effect.Effect<FactoryProject, FactoryError>;
-    /** cancel, or reopen a failed or cancelled task to `queued`. */
+    /** Cancel, or reopen a failed or cancelled task to `queued` with its rejections reset. */
     readonly setTaskState: (
       input: FactorySetTaskStateInput,
     ) => Effect.Effect<FactoryTask, FactoryError>;
     /**
-     * The user answers an open ask addressed to them. `split_approval` applies itself: start
-     * (either mode) runs the project and queues its proposed tasks, redo returns it to splitting
-     * and cancels them, cancel cancels it. `merge` with `merge` moves the task to `merging`; `hold`
-     * leaves it awaiting merge. Other answers only record; the scheduler acts on the event.
+     * The user answers an open ask addressed to them, not while the project is paused or over.
+     * `split_approval`: start runs the project and queues its tasks, redo returns it to splitting
+     * and supersedes them, cancel cancels it. `merge` moves the task to `merging`; `hold` leaves
+     * it. Other answers only record; the scheduler acts on the event.
      */
     readonly answerAsk: (input: FactoryAnswerAskInput) => Effect.Effect<FactoryAsk, FactoryError>;
-    /** Opens an answered or withdrawn ask again while its task or project is still live. */
+    /** Opens an answered or withdrawn ask again while it still applies and no newer one is open. */
     readonly reopenAsk: (input: FactoryReopenAskInput) => Effect.Effect<FactoryAsk, FactoryError>;
     readonly getTask: (
       input: FactoryGetTaskInput,
@@ -118,6 +121,7 @@ export class Factory extends Context.Service<
     readonly listTasks: (
       projectId: FactoryProjectId,
     ) => Effect.Effect<ReadonlyArray<FactoryTask>, FactoryError>;
+    /** The lead thread may hold no other factory role. */
     readonly setLeadThread: (
       projectId: FactoryProjectId,
       threadId: ThreadId | null,
@@ -127,13 +131,28 @@ export class Factory extends Context.Service<
       to: FactoryProjectState,
       options?: { readonly mergeMode?: FactoryMergeMode },
     ) => Effect.Effect<FactoryProject, FactoryError>;
-    /** Any move the task table allows; `reason` becomes the task's `stateReason`. */
+    /**
+     * A move the task table allows, short of the user's own (merging a full-stop task, leaving
+     * `needs_you` while they owe an answer); `reason` becomes the task's `stateReason`.
+     */
     readonly transitionTask: (
       taskId: FactoryTaskId,
       to: FactoryTaskState,
       options?: { readonly reason?: string | null },
     ) => Effect.Effect<FactoryTask, FactoryError>;
-    /** Records a new worker thread on a `queued` or `changes_requested` task and moves it to `working`. */
+    /**
+     * The task's PR merged as `mergeSha`: `merging` → `proving`, with the state reason
+     * `Merged as <sha>.` that the proof checker reads. From `awaiting_merge` (merged outside the
+     * factory) it passes through `merging`. The only way from `merging` to `proving`.
+     */
+    readonly recordMerge: (
+      taskId: FactoryTaskId,
+      mergeSha: string,
+    ) => Effect.Effect<FactoryTask, FactoryError>;
+    /**
+     * Records a new worker thread on a `queued` or `changes_requested` task of a running project
+     * and moves it to `working`. The thread may hold no other factory role.
+     */
     readonly startAttempt: (
       taskId: FactoryTaskId,
       worker: { readonly threadId: ThreadId; readonly model: ModelSelection },
@@ -141,19 +160,25 @@ export class Factory extends Context.Service<
       { readonly task: FactoryTask; readonly attempt: FactoryAttempt },
       FactoryError
     >;
-    /** Records the reviewer of an `in_review` task, or the proof checker of a `proving` one. */
+    /**
+     * Records the reviewer of an `in_review` task, or the proof checker of a `proving` one: never
+     * its worker or lead, a GPT model, or one of the worker model's family.
+     */
     readonly startReview: (
       taskId: FactoryTaskId,
       reviewer: { readonly threadId: ThreadId; readonly model: ModelSelection },
     ) => Effect.Effect<FactoryTask, FactoryError>;
-    /** Opens an ask to the user; on a task it moves the task to `needs_you`. */
+    /** Opens an ask to the user; on a task of the same project it moves the task to `needs_you`. */
     readonly openAsk: (input: FactoryOpenAskInput) => Effect.Effect<FactoryAsk, FactoryError>;
     readonly withdrawAsk: (askId: FactoryAsk["id"]) => Effect.Effect<FactoryAsk, FactoryError>;
     /** Roles the thread holds now; empty for threads outside the factory. */
     readonly rolesOf: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<FactoryRoleBinding>>;
 
     // Agent tools, each refused to a caller without the role.
-    /** Lead, while splitting: saves the proposed tasks and opens the split approval. */
+    /**
+     * Lead. While splitting: saves the proposed tasks, superseding earlier ones, and opens the split
+     * approval. While running: adds each task, with its reason, straight to the queue.
+     */
     readonly proposeTasks: (
       caller: FactoryCaller,
       input: FactoryProposeTasksInput,

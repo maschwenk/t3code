@@ -66,6 +66,10 @@ export class FactoryStore extends Context.Service<
     readonly listTasks: (
       projectId: FactoryProjectId,
     ) => Effect.Effect<ReadonlyArray<FactoryTask>, FactoryError>;
+    /** The tasks of every project in `projectIds`, in one query. */
+    readonly listTasksOf: (
+      projectIds: ReadonlyArray<FactoryProjectId>,
+    ) => Effect.Effect<ReadonlyArray<FactoryTask>, FactoryError>;
     readonly putAttempt: (attempt: FactoryAttempt) => Effect.Effect<void, FactoryError>;
     readonly listAttempts: (
       taskId: FactoryTaskId,
@@ -78,6 +82,9 @@ export class FactoryStore extends Context.Service<
     readonly getAsk: (id: FactoryAskId) => Effect.Effect<Option.Option<FactoryAsk>, FactoryError>;
     readonly listAsks: (
       projectId: FactoryProjectId,
+    ) => Effect.Effect<ReadonlyArray<FactoryAsk>, FactoryError>;
+    readonly listAsksOf: (
+      projectIds: ReadonlyArray<FactoryProjectId>,
     ) => Effect.Effect<ReadonlyArray<FactoryAsk>, FactoryError>;
     readonly putFriction: (report: FrictionReport) => Effect.Effect<void, FactoryError>;
     /** Newest first. */
@@ -211,6 +218,18 @@ const make = Effect.gen(function* () {
       tasks.decode,
     );
   });
+  const listTasksOf = Effect.fn("FactoryStore.listTasksOf")(function* (
+    projectIds: ReadonlyArray<FactoryProjectId>,
+  ) {
+    if (projectIds.length === 0) return [];
+    return yield* rows(
+      sql<JsonRow>`
+        SELECT json FROM factory_tasks WHERE ${sql.in("project_id", projectIds)}
+        ORDER BY project_id, ordinal, rowid
+      `,
+      tasks.decode,
+    );
+  });
   const putAttempt = Effect.fn("FactoryStore.putAttempt")(function* (attempt: FactoryAttempt) {
     const json = yield* attempts.encode(attempt);
     yield* run(sql`
@@ -260,6 +279,18 @@ const make = Effect.gen(function* () {
       asks.decode,
     );
   });
+  const listAsksOf = Effect.fn("FactoryStore.listAsksOf")(function* (
+    projectIds: ReadonlyArray<FactoryProjectId>,
+  ) {
+    if (projectIds.length === 0) return [];
+    return yield* rows(
+      sql<JsonRow>`
+        SELECT json FROM factory_asks WHERE ${sql.in("project_id", projectIds)}
+        ORDER BY created_at, rowid
+      `,
+      asks.decode,
+    );
+  });
   const putFriction = Effect.fn("FactoryStore.putFriction")(function* (report: FrictionReport) {
     const json = yield* friction.encode(report);
     yield* run(sql`
@@ -296,6 +327,7 @@ const make = Effect.gen(function* () {
     putTask,
     getTask,
     listTasks,
+    listTasksOf,
     putAttempt,
     listAttempts,
     putVerdict,
@@ -303,6 +335,7 @@ const make = Effect.gen(function* () {
     putAsk,
     getAsk,
     listAsks,
+    listAsksOf,
     putFriction,
     listFriction,
   });

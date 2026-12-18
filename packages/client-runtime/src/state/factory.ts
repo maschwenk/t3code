@@ -63,9 +63,13 @@ export const applyFactoryStreamItem = (view: FactoryView, item: FactoryStreamIte
     case "ask":
       return { ...view, asks: withEntry(view.asks, item.ask.id, item.ask) };
     case "friction":
+      // A report filed while the snapshot was read can arrive in both.
       return {
         ...view,
-        friction: [item.report, ...view.friction].slice(0, FACTORY_VIEW_FRICTION_LIMIT),
+        friction: [
+          item.report,
+          ...view.friction.filter((report) => report.id !== item.report.id),
+        ].slice(0, FACTORY_VIEW_FRICTION_LIMIT),
       };
     case "attempt":
     case "verdict":

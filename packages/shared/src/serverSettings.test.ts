@@ -261,6 +261,29 @@ describe("serverSettings helpers", () => {
     });
   });
 
+  it("replaces factory model routes whole, keeping the routes a patch leaves out", () => {
+    const opus = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-opus-5-5", [
+      { id: "effort", value: "xhigh" },
+    ]);
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      factory: {
+        ...DEFAULT_SERVER_SETTINGS.factory,
+        plannerModel: opus,
+        workerModel: opus,
+        reviewers: { ...DEFAULT_SERVER_SETTINGS.factory.reviewers, deepseek: opus, gemini: opus },
+      },
+    };
+    const neon = { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" };
+
+    const next = applyServerSettingsPatch(current, {
+      factory: { plannerModel: neon, reviewers: { deepseek: neon } },
+    }).factory;
+
+    expect([next.plannerModel, next.reviewers.deepseek]).toEqual([neon, neon]);
+    expect([next.workerModel, next.reviewers.gemini]).toEqual([opus, opus]);
+  });
+
   it("falls back from a disabled source control writer provider without clearing its selection", () => {
     const instanceId = ProviderInstanceId.make("codex_writer");
     const sourceControlWriterModelSelection = createModelSelection(instanceId, "gpt-5.4-mini");

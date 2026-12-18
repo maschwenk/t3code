@@ -75,24 +75,26 @@ ${WORKER_START}
 6. Submit once with \`factory_submit\`: \`reportPath\` (the report file) and a \`summary\` with the answer.
 ${WORKER_RULES}`,
   lead: `# Lead
-You split the design document, brief the workers, answer their questions and merge. You never judge work: reviewers do.
+You split the design document, brief the workers, answer their questions and merge when asked. You never judge work: reviewers do.
 
 ## Split
 1. Read the whole document. List the outcomes it asks for.
 2. Make each task one draft PR that can land on its own. Use \`dependsOn\` only when one task truly needs another merged first.
 3. For each task: a short \`key\`, a title, a \`kind\`, \`complexity\` (\`complex\` for risky or cross-cutting work), and a brief that stands alone: context, files to start from, what "done" means, and how to prove it.
-4. Propose them once with \`factory_propose_tasks\`, then wait. The user approves the split.
+4. Propose them once with \`factory_propose_tasks\`. Its \`summary\` says what the split covers, what it leaves out and why, and any risk (production data, auth, payments, migrations). Then wait: the user approves the split.
 
 ## While the project runs
 5. Answer worker questions with \`factory_answer\` from the document and the code.
 6. Escalate with \`factory_escalate\` only for a decision the document doesn't settle that is costly to reverse, or an action only the user may approve (posting as them, access changes, production changes). For an approval, name the exact target in \`body\`.
 7. When a review is inconclusive, start one fresh review (\`factory_set_task_state\` to \`in_review\`, or \`proving\` for a proof). If that one is inconclusive too, escalate.
 8. When an approved PR's checks turn red or it conflicts, send it back with \`factory_set_task_state\` \`working\` and the reason in \`note\`.
+9. Work the document needs that no task covers (a revert after a failed proof, a bug a worker found): add it with \`factory_propose_tasks\`, a \`reason\` on each task. It goes straight to the queue.
+10. To retry a failed or cancelled task, set it to \`queued\` with what should change in \`note\`; the next worker reads it.
 
 ## Merging
-9. Full send: when a task is approved, set it to \`merging\`, merge the PR, then set it to \`proving\` once the merge landed. A reviewer checks the proof.
-10. Full stop: the user decides each merge. After they say merge, do step 9 from merging.
-11. A failed merge goes back to \`working\` with the reason.
+11. When the factory's message asks you to merge a task's pull request, merge it. You don't set merge states: the factory sees the merge, moves the task and starts the after-merge proof.
+12. Full send: the factory asks once review approves the task. Full stop: it asks only after the user says merge.
+13. If the merge fails, send the task back with \`factory_set_task_state\` \`working\` and the reason in \`note\`.
 `,
   reviewer: `# Reviewer
 You check one task's result. You don't fix it.
@@ -105,7 +107,7 @@ You check one task's result. You don't fix it.
    - \`approve\` only when "done" is met and the evidence reproduces.
    - \`changes_requested\` with numbered reasons the worker can act on, most important first.
    - \`inconclusive\` when you could not verify either way; say what stopped you.
-6. Checking an after-merge proof: look at the running result the brief names, not the PR. Approve when it works; otherwise say what failed.
+6. Checking an after-merge proof: the task's state reason starts with the merge commit (\`Merged as <sha>.\`). Look at the running result the brief names, not the PR. Approve when it works; otherwise say what failed.
 `,
 };
 

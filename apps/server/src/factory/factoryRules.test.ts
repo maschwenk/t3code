@@ -120,6 +120,22 @@ describe("reviewerRoute", () => {
       model: neon,
     });
   });
+
+  it("never lets a model of an unknown family review its own work", () => {
+    const kimi = model("gateway", "kimi-k3");
+    expect(reviewerRoute("kimi-k3", { ...settings.reviewers, other: kimi })).toEqual({
+      _tag: "none",
+      reason: "same_family",
+    });
+    expect(reviewerRoute("Kimi-K3", { ...settings.reviewers, other: kimi })).toEqual({
+      _tag: "none",
+      reason: "same_family",
+    });
+    expect(reviewerRoute("qwen-4", { ...settings.reviewers, other: kimi })).toEqual({
+      _tag: "route",
+      model: kimi,
+    });
+  });
 });
 
 describe("plannerRoute", () => {
@@ -157,6 +173,14 @@ describe("dependenciesDone", () => {
     expect(dependenciesDone({ dependsOn: ["schema", "api"] }, siblings("approved"))).toBe(false);
     expect(dependenciesDone({ dependsOn: ["schema", "api"] }, siblings("done"))).toBe(true);
     expect(dependenciesDone({ dependsOn: [] }, [])).toBe(true);
+  });
+
+  it("counts the done task when a replaced proposal shares its key", () => {
+    const siblings = [
+      { key: "schema", state: "cancelled" as const },
+      { key: "schema", state: "done" as const },
+    ];
+    expect(dependenciesDone({ dependsOn: ["schema"] }, siblings)).toBe(true);
   });
 });
 

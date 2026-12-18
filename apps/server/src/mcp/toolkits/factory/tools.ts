@@ -38,7 +38,7 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("factory_propose_tasks", {
     ...shared,
     description:
-      "Lead: save your split of the design document as tasks and ask the user to approve it. Each task: short unique `key`, `kind`, `complexity` (`complex` routes to the stronger worker), a self-contained `brief`, optional `dependsOn` keys.",
+      "Lead: save your split of the design document as tasks and ask the user to approve it, with a `summary` (scope, what is left out, risks). Each task: short unique `key`, `kind`, `complexity` (`complex` routes to the stronger worker), a self-contained `brief`, optional `dependsOn` keys. While the project runs, adds tasks straight to the queue; each needs a `reason`.",
     parameters: FactoryProposeTasksInput,
     success: FactoryProposeTasksResult,
   })
@@ -64,7 +64,7 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("factory_set_task_state", {
     ...shared,
     description:
-      "Lead: move a task. `working` sends it back to its worker with `note`; `in_review`/`proving` start a fresh review or proof check; `merging` then `proving` once you merged; `failed` gives up; `queued` reopens.",
+      "Lead: move a task. `working` sends approved or merging work back to its worker with `note` (red checks, conflict, failed merge); `in_review`/`proving` retry an inconclusive review or proof; `failed` gives up; `queued` reopens with `note`. The factory moves merges itself.",
     parameters: FactorySetTaskStateToolInput,
     success: FactoryTaskToolResult,
   })

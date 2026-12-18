@@ -133,9 +133,9 @@ const workerOnTask = Effect.gen(function* () {
       tasks: [{ key: "a", title: "Do A", kind: "feature", complexity: "normal", brief: "A" }],
     },
   );
-  yield* factory.answerAsk({ askId: proposed.askId, optionKey: "start" });
   const taskId = proposed.tasks[0]?.id;
-  if (taskId === undefined) return yield* Effect.die("no task");
+  if (proposed.askId === null || taskId === undefined) return yield* Effect.die("no split");
+  yield* factory.answerAsk({ askId: proposed.askId, optionKey: "start" });
   yield* factory.startAttempt(taskId, { threadId: WORKER, model: flash });
   return taskId;
 });
