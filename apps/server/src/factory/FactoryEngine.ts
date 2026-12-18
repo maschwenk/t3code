@@ -3,7 +3,7 @@ import {
   type FactoryError,
   type FactoryProject,
   type FactoryProjectId,
-  type FactorySettings,
+  FactorySettings,
   type FactoryTask,
   type FactoryVerdict,
   isFactoryTaskTerminal,
@@ -119,6 +119,8 @@ export class FactoryEngine extends Context.Service<
   }
 >()("t3/factory/FactoryEngine") {}
 
+const DISABLED = { ...Schema.decodeSync(FactorySettings)({}), enabled: false };
+
 /** Rounds one pass may plan while each round's actions call for more. */
 const MAX_ROUNDS = 8;
 
@@ -168,9 +170,10 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // Unreadable settings count as the factory being off until they read again.
   const settings = serverSettings.getSettings.pipe(
     Effect.map((value) => value.factory),
-    Effect.orDie,
+    Effect.orElseSucceed(() => DISABLED),
   );
   const playbook = (name: Parameters<typeof loadPlaybook>[0], current: FactorySettings) =>
     loadPlaybook(name, current.playbooksPath).pipe(
@@ -622,7 +625,12 @@ export const makeLoop = (
         for (const projectId of waiting) {
           yield* FiberMap.run(deliveries, projectId, deliver(projectId), { onlyIfMissing: true });
         }
-      }).pipe(Effect.forever, Effect.forkScoped);
+      }).pipe(
+        // One bad pass must not stop the factory; the next change or tick runs another.
+        Effect.catchCause((cause) => Effect.logError("Factory pass died", { cause })),
+        Effect.forever,
+        Effect.forkScoped,
+      );
     }),
   );
 

@@ -379,7 +379,14 @@ export const planProject = (
         const waitingOnLead = asks.some(
           (ask) => ask.status === "open" && ask.taskId === task.id && ask.askedBy.role === "worker",
         );
-        if (!quiet(worker) || waitingOnLead || worker.usageLimited) return;
+        if (!quiet(worker) || waitingOnLead) return;
+        if (worker.usageLimited) {
+          item(
+            `limited:${task.id}:${worker.latestRunId}`,
+            `The worker on ${quote(task.title)} (task \`${task.id}\`) stopped on its provider's usage limit. Requeue it for a fresh worker once the limit resets (\`factory_set_task_state\` \`queued\`), or ask the user.`,
+          );
+          return;
+        }
         const prefix = `nudge:${task.id}:${attempt.number}:`;
         if (sentWithPrefix(prefix).length < WORKER_NUDGES) {
           message(
