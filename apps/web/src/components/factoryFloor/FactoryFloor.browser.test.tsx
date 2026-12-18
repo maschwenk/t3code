@@ -75,6 +75,11 @@ describe("FactoryFloor", () => {
     expect(walker(screen.container, "t1")).not.toBeNull();
     expect(walker(screen.container, "floor:manager")).not.toBeNull();
     expect(seatedRobot(screen.container, "t1")).toBeNull();
+    const start = walker(screen.container, "t1")!.getAttribute("transform");
+    expect(start).toMatch(/^translate\(/);
+
+    await act(() => vi.advanceTimersByTime(500));
+    expect(walker(screen.container, "t1")!.getAttribute("transform")).not.toBe(start);
 
     await act(() => vi.advanceTimersByTime(10_000));
     expect(screen.container.querySelector("[data-floor-traveller]")).toBeNull();

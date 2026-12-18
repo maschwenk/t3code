@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
@@ -34,6 +34,7 @@ import {
   PALLETS,
   STATION_CAPACITY,
   TRASH_CAN,
+  NO_MOTION,
   VIEW_BOX,
   WALL_HEIGHT,
   assignSeats,
@@ -41,10 +42,17 @@ import {
   points,
   project,
   seatsAt,
+  settleTravel,
   slotPoint,
-  type Traveller,
+  type Motion,
 } from "./floorLayout";
-import { FLOOR_STATIONS, type FloorItem, type FloorState, type FloorStation } from "./floorState";
+import {
+  FLOOR_STATIONS,
+  sameFloorState,
+  type FloorItem,
+  type FloorState,
+  type FloorStation,
+} from "./floorState";
 
 export interface FactoryFloorProps {
   readonly state: FloorState;
@@ -84,6 +92,17 @@ function useOnScreen(element: Element | null): boolean {
   return onScreen;
 }
 
+/** False while the page's tab or window is hidden or minimized. */
+function usePageVisible(view: Document | undefined): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      view?.addEventListener("visibilitychange", onChange);
+      return () => view?.removeEventListener("visibilitychange", onChange);
+    },
+    () => view?.visibilityState !== "hidden",
+  );
+}
+
 export default function FactoryFloor({
   state,
   onOpenNeedsYou,
@@ -94,27 +113,27 @@ export default function FactoryFloor({
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const onScreen = useOnScreen(container);
-  const animate = onScreen && !reducedMotion;
+  const pageVisible = usePageVisible(container?.ownerDocument);
+  const animate = onScreen && pageVisible && !reducedMotion;
 
   const [shown, setShown] = useState(state);
   const [seats, setSeats] = useState(() => assignSeats(new Map(), state));
-  const [travellers, setTravellers] = useState<readonly Traveller[]>([]);
-  if (shown !== state) {
+  const [motion, setMotion] = useState<Motion>(NO_MOTION);
+  if (shown !== state && !sameFloorState(shown, state)) {
     const nextSeats = assignSeats(seats, state);
+    const nextMotion = animate
+      ? planTravel(seats, nextSeats, shown.friction, state.friction, motion)
+      : NO_MOTION;
     setShown(state);
-    setSeats(nextSeats);
-    setTravellers(
-      animate ? planTravel(seats, nextSeats, shown.friction, state.friction, travellers) : [],
-    );
-  } else if (!animate && travellers.length > 0) {
-    setTravellers([]);
+    if (nextSeats !== seats) setSeats(nextSeats);
+    if (nextMotion !== motion) setMotion(nextMotion);
+  } else if (!animate && motion !== NO_MOTION) {
+    setMotion(NO_MOTION);
   }
+  const { travellers, tossQueue } = motion;
 
   const [animator] = useState(
-    () =>
-      new FloorAnimator((settled) =>
-        setTravellers((current) => current.filter((traveller) => !settled.includes(traveller.id))),
-      ),
+    () => new FloorAnimator((settled) => setMotion((current) => settleTravel(current, settled))),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the frame loop on the sprites this commit drew, before paint
   useLayoutEffect(() => animator.sync(travellers), [animator, travellers]);
@@ -123,6 +142,13 @@ export default function FactoryFloor({
 
   const walking = new Set(travellers.flatMap((traveller) => (traveller.to ? [traveller.id] : [])));
   const managerAway = travellers.some((traveller) => traveller.kind === "manager");
+  // Reports still in the air, or waiting for the manager's next trip, are not in the can yet.
+  const untossed = new Set([
+    ...tossQueue.map((report) => report.id),
+    ...travellers.flatMap((traveller) =>
+      traveller.kind === "ball" && traveller.item ? [traveller.item.id] : [],
+    ),
+  ]);
 
   const labels: Record<FloorStation, string> = {
     queued: gt({ context: "factory floor station: tasks waiting for a worker" })`Queued`,
@@ -145,13 +171,13 @@ export default function FactoryFloor({
     >
       <svg viewBox={VIEW_BOX_ATTRIBUTE} aria-hidden className="absolute inset-0 size-full">
         <Backdrop />
-        <ManagerOffice needsYou={state.needsYou.length} managerHome={!managerAway} />
+        <ManagerOffice needsYou={shown.needsYou.length} managerHome={!managerAway} />
         <ShippingDock seats={seatsAt(seats, "shipping")} walking={walking} />
         <ConferenceRoom seats={seatsAt(seats, "reviewing")} walking={walking} />
         <SeatedRobots station="needsYou" seats={seatsAt(seats, "needsYou")} walking={walking} />
-        <TrashCan reports={state.friction} />
+        <TrashCan reports={shown.friction} untossed={untossed} />
         <Desks seats={seatsAt(seats, "working")} walking={walking} />
-        <MailCart items={state.queued} />
+        <MailCart items={shown.queued} walking={walking} />
         <Copier />
         <BreakRoom seats={seatsAt(seats, "idle")} walking={walking} />
       </svg>
@@ -179,7 +205,7 @@ export default function FactoryFloor({
       </svg>
       <div className="pointer-events-none absolute inset-0">
         {FLOOR_STATIONS.map((station) => {
-          const items = state[station];
+          const items = shown[station];
           const titles = items
             .slice(0, 8)
             .map((item) => item.title)
@@ -432,16 +458,28 @@ function ConferenceRoom({ seats, walking }: StationProps) {
   );
 }
 
-function TrashCan({ reports }: { reports: readonly FloorItem[] }) {
+function TrashCan({
+  reports,
+  untossed,
+}: {
+  reports: readonly FloorItem[];
+  untossed: ReadonlySet<string>;
+}) {
   const { x, y, size } = TRASH_CAN;
-  const inside = Math.min(reports.length, 3);
-  const spilled = Math.min(reports.length, STATION_CAPACITY.friction) - inside;
+  const landed = reports.filter((report) => !untossed.has(report.id));
+  const inside = Math.min(landed.length, 3);
+  const spilled = Math.min(landed.length, STATION_CAPACITY.friction) - inside;
   const [topX, topY] = project(x + size / 2, y + size / 2, 0.72);
   const [floorX, floorY] = project(x + size + 0.25, y + size / 2);
   return (
     <g>
-      {reports.length > 0 ? (
-        <title>{reports.map((report) => report.title).join("\n")}</title>
+      {landed.length > 0 ? (
+        <title>
+          {landed
+            .slice(0, 8)
+            .map((report) => report.title)
+            .join("\n")}
+        </title>
       ) : null}
       <Box x={x} y={y} w={size} d={size} h={0.7} fill={shade(MATERIAL.metal, 1)} />
       <polygon
@@ -506,7 +544,13 @@ function Desks({ seats, walking }: StationProps) {
   );
 }
 
-function MailCart({ items }: { items: readonly FloorItem[] }) {
+function MailCart({
+  items,
+  walking,
+}: {
+  items: readonly FloorItem[];
+  walking: ReadonlySet<string>;
+}) {
   const cart = MAIL_CART;
   const wheels = [
     [cart.x + 0.1, cart.y + cart.d],
@@ -529,20 +573,23 @@ function MailCart({ items }: { items: readonly FloorItem[] }) {
         h={0.55}
         fill={MATERIAL.metal}
       />
-      {items.slice(0, STATION_CAPACITY.queued).map((item, index) => (
-        <g key={item.id} data-floor-envelope={item.id}>
-          <title>{item.title}</title>
-          <Box
-            x={cart.x + 0.15 + (index % 2) * 0.06}
-            y={cart.y + 0.12}
-            z={0.65 + index * 0.09}
-            w={1.1}
-            d={0.66}
-            h={0.07}
-            fill={MATERIAL.paper}
-          />
-        </g>
-      ))}
+      {items
+        .filter((item) => !walking.has(item.id))
+        .slice(0, STATION_CAPACITY.queued)
+        .map((item, index) => (
+          <g key={item.id} data-floor-envelope={item.id}>
+            <title>{item.title}</title>
+            <Box
+              x={cart.x + 0.15 + (index % 2) * 0.06}
+              y={cart.y + 0.12}
+              z={0.65 + index * 0.09}
+              w={1.1}
+              d={0.66}
+              h={0.07}
+              fill={MATERIAL.paper}
+            />
+          </g>
+        ))}
     </g>
   );
 }

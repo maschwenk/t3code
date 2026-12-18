@@ -1,12 +1,17 @@
-import { project, type Keyframe, type Traveller } from "./floorLayout";
+import { project, redirectWalk, type Keyframe, type Traveller } from "./floorLayout";
 
 const FRAME_MS = 1000 / 30;
+
+/** The part of a sprite's element the animator writes to. */
+export type FloorSprite = Pick<Element, "setAttribute">;
 
 interface Track {
   readonly traveller: Traveller;
   readonly keyframes: readonly Keyframe[];
   readonly start: number;
   pose: Keyframe;
+  /** Which way the sprite faces on screen: 1 right, -1 left. Kept while it stands still. */
+  facing: number;
 }
 
 function sample(keyframes: readonly Keyframe[], t: number): { pose: Keyframe; heading: number } {
@@ -27,13 +32,6 @@ function sample(keyframes: readonly Keyframe[], t: number): { pose: Keyframe; he
   return { pose, heading: Math.sign(to.x - from.x - (to.y - from.y)) };
 }
 
-function transform(traveller: Traveller, pose: Keyframe, heading: number, t: number): string {
-  const walking = traveller.kind !== "ball" && heading !== 0;
-  const hop = walking ? Math.abs(Math.sin(t / 95)) * 0.07 : 0;
-  const [sx, sy] = project(pose.x, pose.y, pose.z + hop);
-  return `translate(${sx.toFixed(2)} ${sy.toFixed(2)})${heading < 0 ? " scale(-1 1)" : ""}`;
-}
-
 /**
  * Moves the floor's walking sprites. It runs frames only while a walk is under way, about 30 a
  * second, and writes each sprite's transform directly so React renders once per walk, not per
@@ -42,7 +40,7 @@ function transform(traveller: Traveller, pose: Keyframe, heading: number, t: num
  */
 export class FloorAnimator {
   readonly #tracks = new Map<string, Track>();
-  readonly #elements = new Map<string, SVGGElement>();
+  readonly #sprites = new Map<string, FloorSprite>();
   readonly #onSettled: (ids: readonly string[]) => void;
   #frame = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -51,9 +49,9 @@ export class FloorAnimator {
     this.#onSettled = onSettled;
   }
 
-  register(id: string, element: SVGGElement | null): void {
-    if (element) this.#elements.set(id, element);
-    else this.#elements.delete(id);
+  register(id: string, sprite: FloorSprite | null): void {
+    if (sprite) this.#sprites.set(id, sprite);
+    else this.#sprites.delete(id);
   }
 
   /** Starts the walks in `travellers` that are new, and drops the ones no longer listed. */
@@ -64,26 +62,42 @@ export class FloorAnimator {
       listed.add(traveller.id);
       const running = this.#tracks.get(traveller.id);
       if (running?.traveller === traveller) continue;
-      // A robot sent somewhere else mid-walk turns around where it stands instead of jumping back.
-      const keyframes = running
-        ? [{ ...running.pose, t: traveller.keyframes[0]!.t }, ...traveller.keyframes.slice(1)]
-        : traveller.keyframes;
-      const track = { traveller, keyframes, start: now, pose: keyframes[0]! };
+      const keyframes =
+        running && traveller.destination
+          ? redirectWalk(
+              running.keyframes,
+              now - running.start,
+              running.pose,
+              traveller.destination,
+            )
+          : traveller.keyframes;
+      const track = {
+        traveller,
+        keyframes,
+        start: now,
+        pose: keyframes[0]!,
+        facing: running?.facing ?? 1,
+      };
       this.#tracks.set(traveller.id, track);
       this.#draw(track, now);
     }
     for (const id of this.#tracks.keys()) {
       if (!listed.has(id)) this.#tracks.delete(id);
     }
-    if (this.#tracks.size > 0) this.#schedule(0);
+    if (this.#tracks.size === 0) this.#stop();
+    else this.#schedule(0);
   }
 
   dispose(): void {
+    this.#stop();
+    this.#tracks.clear();
+  }
+
+  #stop(): void {
     if (this.#frame !== 0) cancelAnimationFrame(this.#frame);
     clearTimeout(this.#timer);
     this.#frame = 0;
     this.#timer = undefined;
-    this.#tracks.clear();
   }
 
   #schedule(delay: number): void {
@@ -99,13 +113,24 @@ export class FloorAnimator {
   }
 
   #draw(track: Track, now: number): boolean {
-    const t = now - track.start;
+    // A frame timestamp can be a little older than the moment the walk was planned.
+    const t = Math.max(0, now - track.start);
     const { pose, heading } = sample(track.keyframes, t);
     track.pose = pose;
-    const element = this.#elements.get(track.traveller.id);
-    if (element) {
-      element.setAttribute("transform", transform(track.traveller, pose, heading, t));
-      element.setAttribute("visibility", t < track.keyframes[0]!.t ? "hidden" : "visible");
+    if (heading !== 0) track.facing = heading;
+    const sprite = this.#sprites.get(track.traveller.id);
+    if (sprite) {
+      const hop = track.traveller.kind !== "ball" && heading !== 0;
+      const [sx, sy] = project(
+        pose.x,
+        pose.y,
+        pose.z + (hop ? Math.abs(Math.sin(t / 95)) * 0.07 : 0),
+      );
+      sprite.setAttribute(
+        "transform",
+        `translate(${sx.toFixed(2)} ${sy.toFixed(2)})${track.facing < 0 ? " scale(-1 1)" : ""}`,
+      );
+      sprite.setAttribute("visibility", t < track.keyframes[0]!.t ? "hidden" : "visible");
     }
     return t >= track.keyframes.at(-1)!.t;
   }
