@@ -186,6 +186,8 @@ export const FactoryProject = Schema.Struct({
   mergeMode: FactoryMergeMode,
   leadThreadId: Schema.NullOr(ThreadId),
   splitApprovedAt: Schema.NullOr(IsoDateTime),
+  /** The lead's summary of its latest split, shown above the tasks on the split approval. */
+  splitSummary: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -223,6 +225,16 @@ export const FactoryTask = Schema.Struct({
   lastProgress: Schema.NullOr(Schema.Struct({ text: Schema.String, at: IsoDateTime })),
   /** Why it last changed state, when someone said: a failing check, a conflict, a lead's note. */
   stateReason: Schema.NullOr(Schema.String),
+  /**
+   * A proposal a later split replaced. It stays cancelled as history: it never reopens, and its
+   * key is free for reuse. Boards hide it.
+   */
+  superseded: Schema.optionalKey(Schema.Boolean),
+  /** Added by the lead while the project ran, without a split approval; `addedReason` says why. */
+  addedAfterSplit: Schema.optionalKey(Schema.Boolean),
+  addedReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The merge commit the lead recorded when it moved the task to `proving`. */
+  mergeSha: Schema.optionalKey(Schema.NullOr(Schema.String)),
   stateChangedAt: IsoDateTime,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -474,12 +486,19 @@ export const FactoryProposedTask = Schema.Struct({
   kind: FactoryTaskKind,
   complexity: FactoryTaskComplexity,
   brief: TrimmedNonEmptyString.check(Schema.isMaxLength(20_000)),
-  dependsOn: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  dependsOn: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(100))),
+  /** Required for a task added while the project runs: why it is needed now. Ignored in a split. */
+  reason: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
 });
 export type FactoryProposedTask = typeof FactoryProposedTask.Type;
 
 export const FactoryProposeTasksInput = Schema.Struct({
   tasks: Schema.Array(FactoryProposedTask).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  /**
+   * For a split: what it covers, what it leaves out and why, and any risk (production data, auth,
+   * payments, migrations). Shown above the tasks on the split approval.
+   */
+  summary: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(4000))),
 });
 export type FactoryProposeTasksInput = typeof FactoryProposeTasksInput.Type;
 
@@ -496,7 +515,8 @@ export const FactoryTaskSummary = Schema.Struct({
 export type FactoryTaskSummary = typeof FactoryTaskSummary.Type;
 
 export const FactoryProposeTasksResult = Schema.Struct({
-  askId: FactoryAskId,
+  /** The split approval; null for tasks added while the project runs, which start queued. */
+  askId: Schema.NullOr(FactoryAskId),
   tasks: Schema.Array(FactoryTaskSummary),
 });
 export type FactoryProposeTasksResult = typeof FactoryProposeTasksResult.Type;
@@ -521,8 +541,9 @@ export const FactoryEscalateInput = Schema.Struct({
 export type FactoryEscalateInput = typeof FactoryEscalateInput.Type;
 
 /**
- * Where the lead may move a task: back to its worker (`working`) or the queue, a fresh review
- * (`in_review`) or proof check (`proving`), through a merge, or out.
+ * Where the lead may move a task while the project runs: merge on full send and record the merge
+ * (`mergeSha`), send work back (`working` with a `note`), retry an inconclusive check at its own
+ * stage, reopen (`queued`), fail or cancel. Never while the user owes an answer on the task.
  */
 export const FactoryLeadTaskState = Schema.Literals([
   "queued",
@@ -539,6 +560,8 @@ export const FactorySetTaskStateToolInput = Schema.Struct({
   taskId: FactoryTaskId,
   state: FactoryLeadTaskState,
   note: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2000))),
+  /** The merge commit, required to move a task from `merging` to `proving`. */
+  mergeSha: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isPattern(/^[0-9a-f]{7,64}$/i))),
 });
 export type FactorySetTaskStateToolInput = typeof FactorySetTaskStateToolInput.Type;
 

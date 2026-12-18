@@ -89,6 +89,21 @@ describe("applyFactoryStreamItem", () => {
     expect(view.friction).toHaveLength(FACTORY_VIEW_FRICTION_LIMIT);
     expect(view.friction[0]?.description).toBe(`report ${FACTORY_VIEW_FRICTION_LIMIT + 4}`);
   });
+
+  it("shows a report once when it arrives in the snapshot and again as a change", () => {
+    const loaded = applyFactoryStreamItem(EMPTY_FACTORY_VIEW, {
+      kind: "snapshot",
+      snapshot: {
+        asOf: "2026-12-18T20:00:00.000Z",
+        projects: [],
+        tasks: [],
+        asks: [],
+        friction: [friction(1)],
+      },
+    });
+    const view = applyFactoryStreamItem(loaded, { kind: "friction", report: friction(1) });
+    expect(view.friction.map((report) => report.id)).toEqual([friction(1).id]);
+  });
 });
 
 describe("openUserAsks", () => {

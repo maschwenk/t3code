@@ -480,6 +480,8 @@ export function applyServerSettingsPatch(
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
+    // Its model routes are replaced whole below.
+    factory: factoryPatch,
     ...patchForMerge
   } = patch;
   const currentBackgroundActivity = normalizeServerBackgroundActivitySettings(current);
@@ -743,6 +745,16 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.reviewGuideModelSelection !== undefined
       ? { reviewGuideModelSelection: patch.reviewGuideModelSelection }
+      : {}),
+    // Field by field, so a new model never keeps the options of the one it replaced.
+    ...(factoryPatch !== undefined
+      ? {
+          factory: {
+            ...current.factory,
+            ...factoryPatch,
+            reviewers: { ...current.factory.reviewers, ...factoryPatch.reviewers },
+          },
+        }
       : {}),
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),

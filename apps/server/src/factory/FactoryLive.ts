@@ -12,6 +12,7 @@ import {
   type FactoryProject,
   FactoryProjectId,
   type FactoryProjectState,
+  type FactoryProposedTask,
   type FactoryResult,
   FactorySettings,
   type FactoryTask,
@@ -38,7 +39,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { Factory, type FactoryCaller, type FactoryRoleBinding } from "./Factory.ts";
-import { workerRoute } from "./factoryRules.ts";
+import { reviewerRefusal, workerRoute } from "./factoryRules.ts";
 import * as FactoryStore from "./FactoryStore.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -69,6 +70,27 @@ const FIXED_OPTION_LABELS: Record<string, string> = {
 const fixedOptions = (keys: ReadonlyArray<string>): Array<FactoryAskOption> =>
   keys.map((key) => ({ key, label: FIXED_OPTION_LABELS[key] ?? key }));
 
+const askOptions = (
+  kind: "decision" | "approval",
+  options: ReadonlyArray<FactoryAskOption>,
+): Array<FactoryAskOption> =>
+  kind === "approval" ? fixedOptions(FACTORY_FIXED_ASK_OPTIONS.approval) : [...options];
+
+const RUNNING: ReadonlyArray<FactoryProjectState> = ["running"];
+const PROPOSING: ReadonlyArray<FactoryProjectState> = ["splitting", "running"];
+/** Where the lead or the server may still put a question to the user. */
+const ASKING: ReadonlyArray<FactoryProjectState> = [
+  "splitting",
+  "awaiting_split_approval",
+  "running",
+];
+const SENT_BACK_FROM: ReadonlyArray<FactoryTaskState> = [
+  "approved",
+  "awaiting_merge",
+  "merging",
+  "awaiting_checks",
+];
+
 const fail = (reason: FactoryError["reason"], detail: string) =>
   Effect.fail(new FactoryError({ reason, detail }));
 
@@ -92,42 +114,87 @@ const documentTitle = (location: string): string => {
 const isLiveProject = (project: FactoryProject) =>
   project.state !== "done" && project.state !== "cancelled";
 
+const duplicateOf = (keys: ReadonlyArray<string>) =>
+  keys.find((key, index) => keys.indexOf(key) !== index);
+
+const isHttpUrl = (value: string) => {
+  const url = URL.parse(value);
+  return url !== null && (url.protocol === "https:" || url.protocol === "http:");
+};
+
+const mergedReason = (mergeSha: string, note: string | null) =>
+  note === null ? `Merged as ${mergeSha}.` : `Merged as ${mergeSha}. ${note}`;
+
+/** The keys of a dependency loop among `tasks`, first key repeated at the end, or null. */
+const dependencyLoop = (
+  tasks: ReadonlyArray<Pick<FactoryProposedTask, "key" | "dependsOn">>,
+): ReadonlyArray<string> | null => {
+  const edges = new Map(tasks.map((task) => [task.key, task.dependsOn ?? []]));
+  const finished = new Set<string>();
+  const path: Array<string> = [];
+  const visit = (key: string): ReadonlyArray<string> | null => {
+    if (finished.has(key)) return null;
+    const open = path.indexOf(key);
+    if (open !== -1) return [...path.slice(open), key];
+    path.push(key);
+    for (const next of edges.get(key) ?? []) {
+      const loop = visit(next);
+      if (loop !== null) return loop;
+    }
+    path.pop();
+    finished.add(key);
+    return null;
+  };
+  for (const task of tasks) {
+    const loop = visit(task.key);
+    if (loop !== null) return loop;
+  }
+  return null;
+};
+
 interface IndexEntry {
   readonly threadId: ThreadId;
   readonly binding: FactoryRoleBinding;
 }
 
-const indexChanges = (
-  event: FactoryEvent,
-): ReadonlyArray<readonly [key: string, entry: IndexEntry | null]> => {
-  if (event.kind === "project") {
-    const project = event.project;
-    return [
-      [
-        `lead:${project.id}`,
-        isLiveProject(project) && project.leadThreadId !== null
-          ? {
-              threadId: project.leadThreadId,
-              binding: { role: "lead", projectId: project.id, taskId: null },
-            }
-          : null,
-      ],
-    ];
+/** The roles a project hands out: none once it ends, and none on a task that ended. */
+const projectBindings = (
+  project: FactoryProject,
+  tasks: ReadonlyArray<FactoryTask>,
+): ReadonlyArray<IndexEntry> => {
+  if (!isLiveProject(project)) return [];
+  const entries: Array<IndexEntry> = [];
+  if (project.leadThreadId !== null) {
+    entries.push({
+      threadId: project.leadThreadId,
+      binding: { role: "lead", projectId: project.id, taskId: null },
+    });
   }
-  if (event.kind === "task") {
-    const task = event.task;
-    const live = !isFactoryTaskTerminal(task.state);
-    const entry = (role: "worker" | "reviewer", threadId: ThreadId | null) =>
-      live && threadId !== null
-        ? { threadId, binding: { role, projectId: task.projectId, taskId: task.id } }
-        : null;
-    return [
-      [`worker:${task.id}`, entry("worker", task.workerThreadId)],
-      [`reviewer:${task.id}`, entry("reviewer", task.reviewerThreadId)],
-    ];
+  for (const task of tasks) {
+    if (isFactoryTaskTerminal(task.state)) continue;
+    for (const [role, threadId] of [
+      ["worker", task.workerThreadId],
+      ["reviewer", task.reviewerThreadId],
+    ] as const) {
+      if (threadId !== null) {
+        entries.push({ threadId, binding: { role, projectId: project.id, taskId: task.id } });
+      }
+    }
   }
-  return [];
+  return entries;
 };
+
+const touchedProjects = (changes: ReadonlyArray<FactoryEvent>) => {
+  const ids = new Set<FactoryProjectId>();
+  for (const event of changes) {
+    if (event.kind === "project") ids.add(event.project.id);
+    if (event.kind === "task") ids.add(event.task.projectId);
+  }
+  return [...ids];
+};
+
+/** Attempts and verdicts reach clients through `getTask`; the task event says what changed. */
+const isClientEvent = (event: FactoryEvent) => event.kind !== "attempt" && event.kind !== "verdict";
 
 const make = Effect.gen(function* () {
   const store = yield* FactoryStore.FactoryStore;
@@ -136,7 +203,7 @@ const make = Effect.gen(function* () {
   const events = yield* PubSub.unbounded<FactoryEvent>();
   // One write at a time: every write reads the rows it checks inside its own transaction.
   const lock = yield* Semaphore.make(1);
-  const roleIndex = yield* Ref.make(new Map<string, IndexEntry>());
+  const roleIndex = yield* Ref.make(new Map<FactoryProjectId, ReadonlyArray<IndexEntry>>());
 
   const settings = serverSettings.getSettings.pipe(
     Effect.map((value) => value.factory),
@@ -149,36 +216,51 @@ const make = Effect.gen(function* () {
   const now = Effect.map(DateTime.now, DateTime.formatIso);
   const uuid = random.uuidV4().pipe(Effect.orDie);
 
-  const applyToIndex = (changes: ReadonlyArray<FactoryEvent>) =>
+  /** The roles of each project in `projectIds`, read from its saved rows. */
+  const bindingsOf = Effect.fn("Factory.bindingsOf")(function* (
+    projectIds: ReadonlyArray<FactoryProjectId>,
+  ) {
+    const tasks = yield* store.listTasksOf(projectIds);
+    const bindings = new Map<FactoryProjectId, ReadonlyArray<IndexEntry>>();
+    for (const id of projectIds) {
+      const project = yield* store.getProject(id);
+      const own = tasks.filter((task) => task.projectId === id);
+      bindings.set(id, Option.isSome(project) ? projectBindings(project.value, own) : []);
+    }
+    return bindings;
+  });
+
+  const applyBindings = (bindings: ReadonlyMap<FactoryProjectId, ReadonlyArray<IndexEntry>>) =>
     Ref.update(roleIndex, (index) => {
       const next = new Map(index);
-      for (const event of changes) {
-        for (const [key, entry] of indexChanges(event)) {
-          if (entry === null) next.delete(key);
-          else next.set(key, entry);
-        }
+      for (const [id, entries] of bindings) {
+        if (entries.length === 0) next.delete(id);
+        else next.set(id, entries);
       }
       return next;
     });
 
   // Roles of live projects and their tasks, as they stood when the server stopped.
   yield* Effect.gen(function* () {
-    const at = yield* now;
-    const live = (yield* store.listProjects(at)).filter(isLiveProject);
-    const changes: Array<FactoryEvent> = live.map((project) => ({ kind: "project", project }));
-    for (const project of live) {
-      for (const task of yield* store.listTasks(project.id)) changes.push({ kind: "task", task });
-    }
-    yield* applyToIndex(changes);
+    const live = (yield* store.listProjects(yield* now)).filter(isLiveProject);
+    yield* applyBindings(yield* bindingsOf(live.map((project) => project.id)));
   }).pipe(Effect.orDie);
 
-  /** Runs `body` as one transaction; what it recorded is published only after it commits. */
+  /**
+   * Runs `body` as one transaction. The roles of every project it touched are re-read before the
+   * commit and swapped in after it, then what it recorded is published.
+   */
   const write = <A>(body: (out: Array<FactoryEvent>) => Effect.Effect<A, FactoryError>) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
         const out: Array<FactoryEvent> = [];
-        const result = yield* store.withTransaction(body(out));
-        yield* applyToIndex(out);
+        const { result, bindings } = yield* store.withTransaction(
+          Effect.gen(function* () {
+            const result = yield* body(out);
+            return { result, bindings: yield* bindingsOf(touchedProjects(out)) };
+          }),
+        );
+        yield* applyBindings(bindings);
         yield* PubSub.publishAll(events, out);
         return result;
       }),
@@ -196,6 +278,11 @@ const make = Effect.gen(function* () {
     Effect.flatMap(store.getAsk(id), (found) =>
       Option.isSome(found) ? Effect.succeed(found.value) : fail("not_found", `Ask ${id}.`),
     );
+
+  const requireProjectIn = (project: FactoryProject, allowed: ReadonlyArray<FactoryProjectState>) =>
+    allowed.includes(project.state)
+      ? Effect.void
+      : fail("invalid_transition", `The project is ${project.state}.`);
 
   const saveProject = (out: Array<FactoryEvent>, project: FactoryProject) =>
     store.putProject(project).pipe(
@@ -252,6 +339,39 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const openAsksOf = Effect.fn("Factory.openAsksOf")(function* (
+    projectId: FactoryProjectId,
+    which: (ask: FactoryAsk) => boolean,
+  ) {
+    return (yield* store.listAsks(projectId)).filter((ask) => ask.status === "open" && which(ask));
+  });
+
+  /** Whether the user owes an answer on `task`; until they give it, only they move it on. */
+  const waitsOnUser = Effect.fn("Factory.waitsOnUser")(function* (task: FactoryTask) {
+    const open = yield* openAsksOf(
+      task.projectId,
+      (ask) => ask.taskId === task.id && ask.addressedTo === "user",
+    );
+    return open.length > 0;
+  });
+
+  const checkOptions = Effect.fn("Factory.checkOptions")(function* (
+    kind: "decision" | "approval",
+    options: ReadonlyArray<FactoryAskOption>,
+    recommended: string | null,
+  ) {
+    if (kind === "decision" && (options.length < 2 || options.length > 4)) {
+      return yield* fail("invalid_request", "A decision offers two to four options.");
+    }
+    const duplicate = duplicateOf(options.map((option) => option.key));
+    if (duplicate !== undefined) {
+      return yield* fail("invalid_request", `Two options have the key ${duplicate}.`);
+    }
+    if (recommended !== null && !options.some((option) => option.key === recommended)) {
+      return yield* fail("invalid_request", `No option ${recommended} to recommend.`);
+    }
+  });
+
   const routeFor = Effect.fn("Factory.routeFor")(function* (task: FactoryTask) {
     const current = yield* settings;
     return workerRoute(task, current, {
@@ -260,24 +380,43 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const splitApprovalBody = (tasks: ReadonlyArray<FactoryTask>) =>
-    tasks
-      .map(
-        (task) =>
-          `- **${task.title}** (${task.kind}${task.complexity === "complex" ? ", complex" : ""}) → ${task.modelRoute?.model ?? "no model set"}`,
-      )
-      .join("\n");
+  const splitApprovalBody = (summary: string | null, tasks: ReadonlyArray<FactoryTask>) =>
+    [
+      summary,
+      tasks
+        .map(
+          (task) =>
+            `- **${task.title}** (${task.kind}${task.complexity === "complex" ? ", complex" : ""}) → ${task.modelRoute?.model ?? "no model set"}`,
+        )
+        .join("\n"),
+    ]
+      .filter((part) => part !== null && part !== "")
+      .join("\n\n");
 
   const moveProject = Effect.fn("Factory.moveProject")(function* (
     out: Array<FactoryEvent>,
     project: FactoryProject,
     to: FactoryProjectState,
-    patch: Partial<Pick<FactoryProject, "mergeMode" | "splitApprovedAt" | "leadThreadId">> = {},
+    patch: Partial<
+      Pick<FactoryProject, "mergeMode" | "splitApprovedAt" | "leadThreadId" | "splitSummary">
+    > = {},
   ) {
     if (!canTransitionFactoryProject(project.state, to)) {
       return yield* fail(
         "invalid_transition",
         `The project is ${project.state} and cannot become ${to}.`,
+      );
+    }
+    if (to === "running" && (patch.splitApprovedAt ?? project.splitApprovedAt) === null) {
+      return yield* fail(
+        "invalid_transition",
+        "A project runs only once the user approves its split.",
+      );
+    }
+    if (to === "splitting" && project.splitApprovedAt !== null) {
+      return yield* fail(
+        "invalid_transition",
+        "The split was approved; reopen the project to run it.",
       );
     }
     const at = yield* now;
@@ -295,7 +434,7 @@ const make = Effect.gen(function* () {
         addressedTo: "user",
         kind: "split_approval",
         title: `Start ${project.title}? ${proposed.length} tasks`,
-        body: splitApprovalBody(proposed),
+        body: splitApprovalBody(next.splitSummary ?? null, proposed),
         options: fixedOptions(FACTORY_FIXED_ASK_OPTIONS.split_approval),
         recommended: "start",
         askedBy: { role: "server", threadId: null },
@@ -312,6 +451,8 @@ const make = Effect.gen(function* () {
     options: {
       readonly reason?: string | null;
       readonly patch?: Partial<FactoryTask>;
+      /** Set only by the user's answer on a merge card. */
+      readonly userApproved?: boolean;
     } = {},
   ) {
     if (!canTransitionFactoryTask(task.state, to, task.resumeState)) {
@@ -320,8 +461,29 @@ const make = Effect.gen(function* () {
         `The task is ${task.state} and cannot become ${to}.`,
       );
     }
-    const result = options.patch?.result ?? task.result;
+    const result = { ...task, ...options.patch }.result;
     const from = task.state === "needs_you" ? task.resumeState : task.state;
+    if (task.state === "needs_you" && !isFactoryTaskTerminal(to) && (yield* waitsOnUser(task))) {
+      return yield* fail("invalid_transition", "The task waits on the user's answer.");
+    }
+    if (task.state === "proposed" && to === "queued") {
+      const project = yield* getProjectRow(task.projectId);
+      if (project.splitApprovedAt === null) {
+        return yield* fail("invalid_transition", "The project's split is not approved yet.");
+      }
+    }
+    if (from === "working" && to === "in_review" && options.patch?.result?.kind !== "report") {
+      return yield* fail("invalid_transition", "Only a submitted report goes straight to review.");
+    }
+    if (from === "review_inconclusive" && (to === "in_review" || to === "proving")) {
+      const stage = (yield* store.listVerdicts(task.id)).at(-1)?.stage;
+      if (stage !== (to === "in_review" ? "review" : "proof")) {
+        return yield* fail(
+          "invalid_transition",
+          `The inconclusive check was ${stage === undefined ? "not recorded" : `a ${stage}`}; retry that stage.`,
+        );
+      }
+    }
     if (to === "done" && (from === "in_review" || from === "approved")) {
       if (result?.kind !== "report") {
         return yield* fail("invalid_transition", "Only a report is done without a merge.");
@@ -342,10 +504,17 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    if (from === "awaiting_merge" && to === "merging" && options.userApproved !== true) {
+      return yield* fail("invalid_transition", "Only the user's answer on the merge card merges.");
+    }
     const at = yield* now;
     const next = yield* saveTask(out, {
       ...task,
       ...options.patch,
+      // A queued task waits for a new worker; the old one's thread lets go of it.
+      ...(to === "queued"
+        ? { workerThreadId: null, reviewerThreadId: null, reviewerModel: null }
+        : {}),
       state: to,
       resumeState: to === "needs_you" ? from : null,
       stateReason: options.reason ?? null,
@@ -377,6 +546,8 @@ const make = Effect.gen(function* () {
     }
     if (isFactoryTaskTerminal(to)) {
       yield* withdrawOpen(out, task.projectId, (ask) => ask.taskId === task.id);
+    }
+    if (task.attempts > 0 && (isFactoryTaskTerminal(to) || to === "queued")) {
       yield* endCurrentAttempt(out, task.id, at);
     }
     return next;
@@ -390,6 +561,22 @@ const make = Effect.gen(function* () {
     const current = (yield* store.listAttempts(taskId)).at(-1);
     if (current !== undefined && current.endedAt === null) {
       yield* saveAttempt(out, { ...current, endedAt: at });
+    }
+  });
+
+  /** Retires every proposal of a split the user has not approved, so a new split replaces it. */
+  const supersede = Effect.fn("Factory.supersede")(function* (
+    out: Array<FactoryEvent>,
+    tasks: ReadonlyArray<FactoryTask>,
+    reason: string,
+  ) {
+    for (const task of tasks) {
+      if (task.superseded === true) continue;
+      if (task.state === "proposed") {
+        yield* moveTask(out, task, "cancelled", { reason, patch: { superseded: true } });
+      } else {
+        yield* saveTask(out, { ...task, superseded: true, updatedAt: yield* now });
+      }
     }
   });
 
@@ -412,6 +599,30 @@ const make = Effect.gen(function* () {
     return saved;
   });
 
+  const rolesOf: Factory["Service"]["rolesOf"] = (threadId) =>
+    Ref.get(roleIndex).pipe(
+      Effect.map((index) =>
+        [...index.values()]
+          .flat()
+          .filter((entry) => entry.threadId === threadId)
+          .map((entry) => entry.binding),
+      ),
+    );
+
+  /** Refuses a thread that holds a role other than the ones `keep` accepts. */
+  const requireNoOtherRole = Effect.fn("Factory.requireNoOtherRole")(function* (
+    threadId: ThreadId,
+    keep: (binding: FactoryRoleBinding) => boolean,
+  ) {
+    const other = (yield* rolesOf(threadId)).find((binding) => !keep(binding));
+    if (other !== undefined) {
+      return yield* fail(
+        "invalid_request",
+        `Thread ${threadId} is already a factory ${other.role} in ${other.projectId}.`,
+      );
+    }
+  });
+
   const roleOf = Effect.fn("Factory.roleOf")(function* (
     caller: FactoryCaller,
     role: FactoryRoleBinding["role"],
@@ -424,10 +635,11 @@ const make = Effect.gen(function* () {
     return binding;
   });
 
-  /** The caller's project when it leads it, checked against the saved project. */
+  /** The caller's project when it leads it and the project is in one of the `allowed` states. */
   const leadProject = Effect.fn("Factory.leadProject")(function* (
     caller: FactoryCaller,
-    projectId?: FactoryProjectId,
+    projectId: FactoryProjectId | undefined,
+    allowed: ReadonlyArray<FactoryProjectState>,
   ) {
     const bindings = (yield* rolesOf(caller.threadId)).filter((entry) => entry.role === "lead");
     const binding =
@@ -441,18 +653,11 @@ const make = Effect.gen(function* () {
     if (project.leadThreadId !== caller.threadId) {
       return yield* fail("not_your_role", "Only the project's lead thread may do this.");
     }
+    yield* requireProjectIn(project, allowed);
     return project;
   });
 
-  const ledTask = Effect.fn("Factory.ledTask")(function* (
-    caller: FactoryCaller,
-    taskId: FactoryTaskId,
-  ) {
-    const task = yield* getTaskRow(taskId);
-    yield* leadProject(caller, task.projectId);
-    return task;
-  });
-
+  /** The caller's own task while its project runs. */
   const ownTask = Effect.fn("Factory.ownTask")(function* (
     caller: FactoryCaller,
     role: "worker" | "reviewer",
@@ -464,17 +669,9 @@ const make = Effect.gen(function* () {
     if (holder !== caller.threadId) {
       return yield* fail("not_your_role", `This thread is no longer the task's ${role}.`);
     }
+    yield* requireProjectIn(yield* getProjectRow(task.projectId), RUNNING);
     return task;
   });
-
-  const rolesOf: Factory["Service"]["rolesOf"] = (threadId) =>
-    Ref.get(roleIndex).pipe(
-      Effect.map((index) =>
-        [...index.values()]
-          .filter((entry) => entry.threadId === threadId)
-          .map((entry) => entry.binding),
-      ),
-    );
 
   const createProject: Factory["Service"]["createProject"] = Effect.fn("Factory.createProject")(
     function* (input) {
@@ -511,16 +708,16 @@ const make = Effect.gen(function* () {
           case "pause":
             return yield* moveProject(out, project, "paused");
           case "resume":
+            yield* requireProjectIn(project, ["paused"]);
             return yield* moveProject(out, project, "running");
           case "cancel":
             return yield* moveProject(out, project, "cancelled");
           case "reopen":
+            yield* requireProjectIn(project, ["cancelled", "done"]);
             return yield* moveProject(
               out,
               project,
-              project.state === "cancelled" && project.splitApprovedAt === null
-                ? "splitting"
-                : "running",
+              project.splitApprovedAt === null ? "splitting" : "running",
             );
         }
       }),
@@ -536,22 +733,32 @@ const make = Effect.gen(function* () {
           if (input.action === "cancel") {
             return yield* moveTask(out, task, "cancelled", { reason: "Cancelled by the user." });
           }
-          return yield* reopenTask(out, task);
+          return yield* reopenTask(out, task, null);
         }),
       );
     },
   );
 
+  /**
+   * Back to the queue for a fresh worker. The rejection count starts over, while the attempt and
+   * verdict history stays, so a task that moved to the stronger model keeps it.
+   */
   const reopenTask = Effect.fn("Factory.reopenTask")(function* (
     out: Array<FactoryEvent>,
     task: FactoryTask,
+    reason: string | null,
   ) {
+    if (task.superseded === true) {
+      return yield* fail("invalid_transition", "A later split replaced this proposal.");
+    }
     const project = yield* getProjectRow(task.projectId);
     if (project.splitApprovedAt === null) {
       return yield* fail("invalid_transition", "The project's split is not approved yet.");
     }
+    yield* requireProjectIn(project, ["running", "paused"]);
     return yield* moveTask(out, task, "queued", {
-      patch: { modelRoute: yield* routeFor(task), reviewerThreadId: null, reviewerModel: null },
+      reason,
+      patch: { modelRoute: yield* routeFor(task), rejections: 0, result: null, mergeSha: null },
     });
   });
 
@@ -567,6 +774,7 @@ const make = Effect.gen(function* () {
           if (ask.status !== "open") {
             return yield* fail("invalid_transition", `This ask is ${ask.status}.`);
           }
+          yield* requireProjectIn(yield* getProjectRow(ask.projectId), ASKING);
           const optionKey = input.optionKey ?? null;
           if (optionKey === null && input.text === undefined) {
             return yield* fail("invalid_request", "Pick an option or write an answer.");
@@ -586,7 +794,10 @@ const make = Effect.gen(function* () {
           if (ask.kind === "split_approval") yield* applySplitAnswer(out, ask, optionKey);
           if (ask.kind === "merge" && optionKey === "merge" && ask.taskId !== null) {
             const task = yield* getTaskRow(ask.taskId);
-            yield* moveTask(out, task, "merging", { reason: "The user approved the merge." });
+            yield* moveTask(out, task, "merging", {
+              reason: "The user approved the merge.",
+              userApproved: true,
+            });
           }
           return answered;
         }),
@@ -600,20 +811,18 @@ const make = Effect.gen(function* () {
     optionKey: string | null,
   ) {
     const project = yield* getProjectRow(ask.projectId);
-    const proposed = (yield* store.listTasks(project.id)).filter(
-      (task) => task.state === "proposed",
-    );
+    const tasks = yield* store.listTasks(project.id);
     if (optionKey === "start" || optionKey === "start_full_stop") {
       yield* moveProject(out, project, "running", {
         mergeMode: optionKey === "start" ? "full_send" : "full_stop",
         splitApprovedAt: yield* now,
       });
-      for (const task of proposed) yield* moveTask(out, task, "queued");
+      for (const task of tasks) {
+        if (task.state === "proposed") yield* moveTask(out, task, "queued");
+      }
     } else if (optionKey === "redo") {
       yield* moveProject(out, project, "splitting");
-      for (const task of proposed) {
-        yield* moveTask(out, task, "cancelled", { reason: "The user asked for a new split." });
-      }
+      yield* supersede(out, tasks, "The user asked for a new split.");
     } else if (optionKey === "cancel") {
       yield* moveProject(out, project, "cancelled");
     }
@@ -627,19 +836,36 @@ const make = Effect.gen(function* () {
           const ask = yield* getAskRow(input.askId);
           if (ask.status === "open") return ask;
           const project = yield* getProjectRow(ask.projectId);
-          if (!isLiveProject(project)) {
-            return yield* fail("invalid_transition", `The project is ${project.state}.`);
-          }
-          if (ask.kind === "split_approval" && project.state !== "awaiting_split_approval") {
-            return yield* fail("invalid_transition", "The split is no longer waiting on you.");
+          const others = yield* openAsksOf(
+            project.id,
+            (open) => open.kind === ask.kind && open.taskId === ask.taskId,
+          );
+          if (ask.kind === "split_approval") {
+            yield* requireProjectIn(project, ["awaiting_split_approval"]);
+            if (others.length > 0) {
+              return yield* fail("invalid_transition", "A newer split is waiting on you.");
+            }
+          } else {
+            yield* requireProjectIn(project, RUNNING);
           }
           if (ask.taskId !== null) {
             const task = yield* getTaskRow(ask.taskId);
             if (isFactoryTaskTerminal(task.state)) {
               return yield* fail("invalid_transition", `The task is ${task.state}.`);
             }
-            if (ask.kind === "merge" && task.state !== "awaiting_merge") {
-              return yield* fail("invalid_transition", "The task no longer awaits a merge.");
+            if (ask.kind === "merge") {
+              if (task.state !== "awaiting_merge") {
+                return yield* fail("invalid_transition", "The task no longer awaits a merge.");
+              }
+              if (others.length > 0) {
+                return yield* fail("invalid_transition", "Its merge card is already open.");
+              }
+            }
+            const proving =
+              task.state === "proving" ||
+              (task.state === "needs_you" && task.resumeState === "proving");
+            if (ask.kind === "failed_proof" && !proving) {
+              return yield* fail("invalid_transition", "The task is no longer being proved.");
             }
           }
           const reopened = { ...ask, status: "open" as const, answer: null };
@@ -666,35 +892,38 @@ const make = Effect.gen(function* () {
     return yield* taskDetail(yield* getTaskRow(input.taskId));
   });
 
-  const snapshot: Factory["Service"]["snapshot"] = Effect.gen(function* () {
+  /** Reads without the lock; callers hold it so no write lands halfway through. */
+  const readSnapshot = Effect.gen(function* () {
     const at = yield* DateTime.now;
     const projects = yield* store.listProjects(
       DateTime.formatIso(DateTime.subtract(at, { milliseconds: SNAPSHOT_ENDED_WITHIN_MS })),
     );
-    const tasks: Array<FactoryTask> = [];
-    const asks: Array<FactoryAsk> = [];
-    for (const project of projects) {
-      tasks.push(...(yield* store.listTasks(project.id)));
-      asks.push(...(yield* store.listAsks(project.id)));
-    }
+    const ids = projects.map((project) => project.id);
     return {
       asOf: DateTime.formatIso(at),
       projects,
-      tasks,
-      asks,
+      tasks: yield* store.listTasksOf(ids),
+      asks: yield* store.listAsksOf(ids),
       friction: yield* store.listFriction(EPOCH, SNAPSHOT_FRICTION_LIMIT),
     };
   }).pipe(Effect.withSpan("Factory.snapshot"));
 
+  const snapshot: Factory["Service"]["snapshot"] = lock.withPermits(1)(readSnapshot);
+
   const subscribe: Factory["Service"]["subscribe"] = Stream.unwrap(
     Effect.gen(function* () {
       yield* requireEnabled;
-      // Subscribe before reading so a change between the two is not lost.
-      const subscription = yield* PubSub.subscribe(events);
-      const first = yield* snapshot;
+      // As subscribeBeforeSnapshot does: under the write lock, so every change after the
+      // snapshot arrives once and none before it repeats.
+      const { latest, subscription } = yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const latest = yield* readSnapshot;
+          return { latest, subscription: yield* PubSub.subscribe(events) };
+        }),
+      );
       return Stream.concat(
-        Stream.make({ kind: "snapshot" as const, snapshot: first }),
-        Stream.fromSubscription(subscription),
+        Stream.make({ kind: "snapshot" as const, snapshot: latest }),
+        Stream.fromSubscription(subscription).pipe(Stream.filter(isClientEvent)),
       );
     }),
   );
@@ -702,8 +931,15 @@ const make = Effect.gen(function* () {
   const listFriction: Factory["Service"]["listFriction"] = Effect.fn("Factory.listFriction")(
     function* (input) {
       yield* requireEnabled;
+      const since = DateTime.make(input.since);
+      if (Option.isNone(since)) {
+        return yield* fail("invalid_request", `${input.since} is not a date and time.`);
+      }
       return {
-        reports: yield* store.listFriction(input.since, input.limit ?? DEFAULT_FRICTION_LIST_LIMIT),
+        reports: yield* store.listFriction(
+          DateTime.formatIso(since.value),
+          input.limit ?? DEFAULT_FRICTION_LIST_LIMIT,
+        ),
       };
     },
   );
@@ -715,6 +951,12 @@ const make = Effect.gen(function* () {
     write((out) =>
       Effect.gen(function* () {
         const project = yield* getProjectRow(projectId);
+        if (threadId !== null) {
+          yield* requireNoOtherRole(
+            threadId,
+            (binding) => binding.role === "lead" && binding.projectId === projectId,
+          );
+        }
         return yield* saveProject(out, {
           ...project,
           leadThreadId: threadId,
@@ -741,7 +983,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const task = yield* getTaskRow(taskId);
         if (to === "queued" && (task.state === "failed" || task.state === "cancelled")) {
-          return yield* reopenTask(out, task);
+          return yield* reopenTask(out, task, options?.reason ?? null);
         }
         return yield* moveTask(out, task, to, { reason: options?.reason ?? null });
       }),
@@ -754,6 +996,11 @@ const make = Effect.gen(function* () {
         if (task.state !== "queued" && task.state !== "changes_requested") {
           return yield* fail("invalid_transition", `The task is ${task.state}, not queued.`);
         }
+        yield* requireProjectIn(yield* getProjectRow(task.projectId), RUNNING);
+        yield* requireNoOtherRole(
+          worker.threadId,
+          (binding) => binding.role === "worker" && binding.taskId === task.id,
+        );
         const at = yield* now;
         yield* endCurrentAttempt(out, task.id, at);
         const attempt = yield* saveAttempt(out, {
@@ -787,6 +1034,28 @@ const make = Effect.gen(function* () {
         if (task.state !== "in_review" && task.state !== "proving") {
           return yield* fail("invalid_transition", `The task is ${task.state}, not in review.`);
         }
+        const project = yield* getProjectRow(task.projectId);
+        yield* requireProjectIn(project, RUNNING);
+        if (
+          reviewer.threadId === task.workerThreadId ||
+          reviewer.threadId === project.leadThreadId
+        ) {
+          return yield* fail("invalid_request", "A task's worker or lead never reviews it.");
+        }
+        yield* requireNoOtherRole(
+          reviewer.threadId,
+          (binding) => binding.role === "reviewer" && binding.taskId === task.id,
+        );
+        const author = (yield* store.listAttempts(task.id)).at(-1)?.workerModel?.model ?? null;
+        const refusal = reviewerRefusal(author, reviewer.model.model);
+        if (refusal !== null) {
+          return yield* fail(
+            "invalid_request",
+            refusal === "gpt_reviewer"
+              ? "A GPT model never reviews."
+              : `${reviewer.model.model} may not review work by ${author ?? "its own family"}.`,
+          );
+        }
         return yield* saveTask(out, {
           ...task,
           reviewerThreadId: reviewer.threadId,
@@ -796,23 +1065,30 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const openAsk: Factory["Service"]["openAsk"] = (input) =>
-    write((out) =>
-      askUser(out, {
-        projectId: input.projectId,
-        taskId: input.taskId,
-        addressedTo: "user",
-        kind: input.kind,
-        title: input.title,
-        body: input.body,
-        options:
-          input.kind === "approval"
-            ? fixedOptions(FACTORY_FIXED_ASK_OPTIONS.approval)
-            : [...input.options],
-        recommended: input.recommended,
-        askedBy: { role: "server", threadId: null },
+  const openAsk: Factory["Service"]["openAsk"] = Effect.fn("Factory.openAsk")(function* (input) {
+    const options = askOptions(input.kind, input.options);
+    yield* checkOptions(input.kind, options, input.recommended);
+    return yield* write((out) =>
+      Effect.gen(function* () {
+        const project = yield* getProjectRow(input.projectId);
+        yield* requireProjectIn(project, ASKING);
+        if (input.taskId !== null && (yield* getTaskRow(input.taskId)).projectId !== project.id) {
+          return yield* fail("invalid_request", "That task belongs to another project.");
+        }
+        return yield* askUser(out, {
+          projectId: project.id,
+          taskId: input.taskId,
+          addressedTo: "user",
+          kind: input.kind,
+          title: input.title,
+          body: input.body,
+          options,
+          recommended: input.recommended,
+          askedBy: { role: "server", threadId: null },
+        });
       }),
     );
+  });
 
   const withdrawAsk: Factory["Service"]["withdrawAsk"] = (askId) =>
     write((out) =>
@@ -827,59 +1103,79 @@ const make = Effect.gen(function* () {
     function* (caller, input) {
       yield* requireEnabled;
       const keys = input.tasks.map((task) => task.key);
-      const duplicate = keys.find((key, index) => keys.indexOf(key) !== index);
+      const duplicate = duplicateOf(keys);
       if (duplicate !== undefined) {
         return yield* fail("invalid_request", `Two tasks have the key ${duplicate}.`);
       }
       for (const task of input.tasks) {
-        const unknown = (task.dependsOn ?? []).find(
-          (key) => key === task.key || !keys.includes(key),
-        );
-        if (unknown !== undefined) {
-          return yield* fail(
-            "invalid_request",
-            `Task ${task.key} depends on ${unknown}, which is not another proposed task.`,
-          );
+        const dependsOn = task.dependsOn ?? [];
+        const repeated = duplicateOf(dependsOn);
+        if (repeated !== undefined) {
+          return yield* fail("invalid_request", `Task ${task.key} lists ${repeated} twice.`);
         }
+        if (dependsOn.includes(task.key)) {
+          return yield* fail("invalid_request", `Task ${task.key} depends on itself.`);
+        }
+      }
+      const loop = dependencyLoop(input.tasks);
+      if (loop !== null) {
+        return yield* fail(
+          "invalid_request",
+          `These tasks wait on each other: ${loop.join(" → ")}.`,
+        );
       }
       const current = yield* settings;
       return yield* write((out) =>
         Effect.gen(function* () {
-          const project = yield* leadProject(caller);
-          if (project.state !== "splitting") {
-            return yield* fail(
-              "invalid_transition",
-              `Tasks are proposed while splitting; the project is ${project.state}.`,
-            );
-          }
+          const project = yield* leadProject(caller, undefined, PROPOSING);
+          const running = project.state === "running";
           const existing = yield* store.listTasks(project.id);
-          for (const task of existing) {
-            if (task.state === "proposed") {
-              yield* moveTask(out, task, "cancelled", { reason: "Replaced by a new split." });
+          // While splitting, every earlier task is an unapproved proposal this split replaces.
+          const kept = new Set(
+            running
+              ? existing.filter((task) => task.superseded !== true).map((task) => task.key)
+              : [],
+          );
+          const taken = keys.find((key) => kept.has(key));
+          if (taken !== undefined) {
+            return yield* fail("invalid_request", `The project already has a task ${taken}.`);
+          }
+          for (const task of input.tasks) {
+            const unknown = (task.dependsOn ?? []).find(
+              (key) => !keys.includes(key) && !kept.has(key),
+            );
+            if (unknown !== undefined) {
+              return yield* fail(
+                "invalid_request",
+                `Task ${task.key} depends on ${unknown}, which is not a task of this project.`,
+              );
+            }
+            if (running && task.reason === undefined) {
+              return yield* fail(
+                "invalid_request",
+                `Task ${task.key} needs a reason: say why it is added while the project runs.`,
+              );
             }
           }
-          const ordinalBase = existing.length;
+          if (!running) yield* supersede(out, existing, "Replaced by a new split.");
           const at = yield* now;
           const created: Array<FactoryTask> = [];
           for (const [index, proposal] of input.tasks.entries()) {
-            const base = {
-              kind: proposal.kind,
-              complexity: proposal.complexity,
-            };
+            const route = workerRoute(proposal, current, { attempts: [], verdicts: [] });
             created.push(
               yield* saveTask(out, {
                 id: FactoryTaskId.make(`factory-task:${yield* uuid}`),
                 projectId: project.id,
                 key: proposal.key,
-                ordinal: ordinalBase + index,
+                ordinal: existing.length + index,
                 title: proposal.title,
                 kind: proposal.kind,
                 complexity: proposal.complexity,
                 brief: proposal.brief,
                 dependsOn: proposal.dependsOn ?? [],
-                state: "proposed",
+                state: running ? "queued" : "proposed",
                 resumeState: null,
-                modelRoute: workerRoute(base, current, { attempts: [], verdicts: [] }),
+                modelRoute: route,
                 workerThreadId: null,
                 reviewerThreadId: null,
                 reviewerModel: null,
@@ -888,13 +1184,17 @@ const make = Effect.gen(function* () {
                 rejections: 0,
                 lastProgress: null,
                 stateReason: null,
+                ...(running ? { addedAfterSplit: true, addedReason: proposal.reason ?? null } : {}),
                 stateChangedAt: at,
                 createdAt: at,
                 updatedAt: at,
               }),
             );
           }
-          yield* moveProject(out, project, "awaiting_split_approval");
+          if (running) return { askId: null, tasks: created.map(summarize) };
+          yield* moveProject(out, project, "awaiting_split_approval", {
+            splitSummary: input.summary ?? null,
+          });
           const ask = out.findLast(
             (event): event is Extract<FactoryEvent, { kind: "ask" }> =>
               event.kind === "ask" &&
@@ -914,7 +1214,7 @@ const make = Effect.gen(function* () {
       return yield* write((out) =>
         Effect.gen(function* () {
           const ask = yield* getAskRow(input.askId);
-          yield* leadProject(caller, ask.projectId);
+          yield* leadProject(caller, ask.projectId, RUNNING);
           if (ask.addressedTo !== "lead" || ask.status !== "open") {
             return yield* fail("invalid_transition", "That question is not open for the lead.");
           }
@@ -932,16 +1232,8 @@ const make = Effect.gen(function* () {
   const escalate: Factory["Service"]["escalate"] = Effect.fn("Factory.escalate")(
     function* (caller, input) {
       yield* requireEnabled;
-      const options =
-        input.kind === "approval"
-          ? fixedOptions(FACTORY_FIXED_ASK_OPTIONS.approval)
-          : [...(input.options ?? [])];
-      if (input.kind === "decision" && (options.length < 2 || options.length > 4)) {
-        return yield* fail("invalid_request", "A decision offers two to four options.");
-      }
-      if (input.recommended !== undefined && !options.some((o) => o.key === input.recommended)) {
-        return yield* fail("invalid_request", `No option ${input.recommended} to recommend.`);
-      }
+      const options = askOptions(input.kind, input.options ?? []);
+      yield* checkOptions(input.kind, options, input.recommended ?? null);
       return yield* write((out) =>
         Effect.gen(function* () {
           const fields = {
@@ -954,14 +1246,17 @@ const make = Effect.gen(function* () {
           };
           if (input.askId !== undefined) {
             const question = yield* getAskRow(input.askId);
-            yield* leadProject(caller, question.projectId);
+            yield* leadProject(caller, question.projectId, ASKING);
             if (question.addressedTo !== "lead" || question.status !== "open") {
               return yield* fail("invalid_transition", "That question is not open for the lead.");
+            }
+            if (input.taskId !== undefined && input.taskId !== question.taskId) {
+              return yield* fail("invalid_request", "That question is about another task.");
             }
             return yield* askUser(out, { ...question, ...fields });
           }
           const task = input.taskId === undefined ? null : yield* getTaskRow(input.taskId);
-          const project = yield* leadProject(caller, task?.projectId);
+          const project = yield* leadProject(caller, task?.projectId, ASKING);
           return yield* askUser(out, {
             ...fields,
             projectId: project.id,
@@ -973,17 +1268,75 @@ const make = Effect.gen(function* () {
     },
   );
 
+  /**
+   * The lead's moves, a short list: merge and record the merge on full send, send work back with
+   * a note, retry an inconclusive check at its own stage, reopen, fail or cancel. What the user
+   * decides goes through their answers; what the server decides stays in its own methods.
+   */
   const leadSetTaskState: Factory["Service"]["leadSetTaskState"] = Effect.fn(
     "Factory.leadSetTaskState",
   )(function* (caller, input) {
     yield* requireEnabled;
     return yield* write((out) =>
       Effect.gen(function* () {
-        const task = yield* ledTask(caller, input.taskId);
-        if (input.state === "queued" && (task.state === "failed" || task.state === "cancelled")) {
-          return yield* reopenTask(out, task);
+        const task = yield* getTaskRow(input.taskId);
+        const project = yield* leadProject(caller, task.projectId, RUNNING);
+        if (task.state === "needs_you" && (yield* waitsOnUser(task))) {
+          return yield* fail("invalid_transition", "The task waits on the user's answer.");
         }
-        return yield* moveTask(out, task, input.state, { reason: input.note ?? null });
+        const note = input.note ?? null;
+        const refuse = (when: string) =>
+          fail(
+            "invalid_transition",
+            `The lead moves a task to ${input.state} only ${when}; this one is ${task.state}.`,
+          );
+        switch (input.state) {
+          case "queued":
+            if (task.state !== "failed" && task.state !== "cancelled") {
+              return yield* refuse("from failed or cancelled");
+            }
+            return yield* reopenTask(out, task, note);
+          case "merging":
+            if (task.state !== "approved" || project.mergeMode !== "full_send") {
+              return yield* refuse("from approved, on a full-send project");
+            }
+            return yield* moveTask(out, task, "merging", { reason: note });
+          case "proving": {
+            if (task.state === "merging") {
+              if (input.mergeSha === undefined) {
+                return yield* fail("invalid_request", "Name the merge commit in mergeSha.");
+              }
+              return yield* moveTask(out, task, "proving", {
+                reason: mergedReason(input.mergeSha, note),
+                patch: { mergeSha: input.mergeSha },
+              });
+            }
+            if (task.state !== "review_inconclusive") {
+              return yield* refuse("from merging, or to retry an inconclusive proof");
+            }
+            // The proof checker reads the merge commit from the reason, so a retry repeats it.
+            const merged = task.mergeSha ?? null;
+            return yield* moveTask(out, task, "proving", {
+              reason: merged === null ? note : mergedReason(merged, note),
+            });
+          }
+          case "in_review":
+            if (task.state !== "review_inconclusive") {
+              return yield* refuse("to retry an inconclusive review");
+            }
+            return yield* moveTask(out, task, "in_review", { reason: note });
+          case "working":
+            if (!SENT_BACK_FROM.includes(task.state)) {
+              return yield* refuse(`from ${SENT_BACK_FROM.join(", ")}`);
+            }
+            if (note === null) {
+              return yield* fail("invalid_request", "Say in note why the work goes back.");
+            }
+            return yield* moveTask(out, task, "working", { reason: note });
+          case "failed":
+          case "cancelled":
+            return yield* moveTask(out, task, input.state, { reason: note });
+        }
       }),
     );
   });
@@ -1039,6 +1392,9 @@ const make = Effect.gen(function* () {
       }
       if (!pullRequest && input.reportPath === undefined) {
         return yield* fail("invalid_request", "Submit a pull request or a report path.");
+      }
+      if (input.pullRequestUrl !== undefined && !isHttpUrl(input.pullRequestUrl)) {
+        return yield* fail("invalid_request", "pullRequestUrl must be an http or https URL.");
       }
       const result: FactoryResult =
         input.pullRequestUrl !== undefined && input.headSha !== undefined
