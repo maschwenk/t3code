@@ -1698,7 +1698,7 @@ const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandle
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-export const layerFactoryToolkit = toolkitRegistration(FactoryToolkit, FactoryHandlers.layer);
+const layerFactoryToolkit = toolkitRegistration(FactoryToolkit, FactoryHandlers.layer);
 
 const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeToolkit,
