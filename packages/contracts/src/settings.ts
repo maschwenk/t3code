@@ -1479,6 +1479,71 @@ export const CeoVoiceSettings = Schema.Struct({
   ),
 });
 export type CeoVoiceSettings = typeof CeoVoiceSettings.Type;
+
+export const DEFAULT_FACTORY_MAX_WORKERS = 8;
+export const DEFAULT_FACTORY_MAX_PERF_WORKERS = 2;
+export const DEFAULT_FACTORY_MAX_REJECTIONS = 4;
+export const FactoryMaxWorkers = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }));
+export const FactoryMaxPerfWorkers = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 64 }),
+);
+export const FactoryMaxRejections = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }));
+
+const FactoryModelRoute = Schema.NullOr(ModelSelection).pipe(
+  Schema.withDecodingDefault(Effect.succeed(null)),
+);
+
+/** Who reviews work by the author's model family. A reviewer of the author's family, or GPT, is refused. */
+export const FactoryReviewers = Schema.Struct({
+  claude: FactoryModelRoute,
+  gemini: FactoryModelRoute,
+  gpt: FactoryModelRoute,
+  deepseek: FactoryModelRoute,
+  /** Work by a model of no known family. */
+  other: FactoryModelRoute,
+});
+export type FactoryReviewers = typeof FactoryReviewers.Type;
+
+const EMPTY_FACTORY_REVIEWERS: FactoryReviewers = {
+  claude: null,
+  gemini: null,
+  gpt: null,
+  deepseek: null,
+  other: null,
+};
+
+/** Labs: the agent factory. Every model route is empty until the user picks one. */
+export const FactorySettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Splits the document, briefs workers, answers their questions and merges. Never reviews. */
+  plannerModel: FactoryModelRoute,
+  /** The planner when the planner's provider reports a usage limit. */
+  plannerFallbackModel: FactoryModelRoute,
+  workerModel: FactoryModelRoute,
+  /** Tasks the lead marks complex, and tasks rejected twice on `workerModel`. */
+  complexWorkerModel: FactoryModelRoute,
+  perfWorkerModel: FactoryModelRoute,
+  reviewers: FactoryReviewers.pipe(
+    Schema.withDecodingDefault(Effect.succeed(EMPTY_FACTORY_REVIEWERS)),
+  ),
+  maxWorkers: FactoryMaxWorkers.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_FACTORY_MAX_WORKERS)),
+  ),
+  maxPerfWorkers: FactoryMaxPerfWorkers.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_FACTORY_MAX_PERF_WORKERS)),
+  ),
+  /** A task fails once reviews have asked for changes this many times. */
+  maxRejections: FactoryMaxRejections.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_FACTORY_MAX_REJECTIONS)),
+  ),
+  /**
+   * A folder on this machine with Markdown playbooks (`bug_fix.md`, `feature.md`, `perf.md`,
+   * `refactor.md`, `other.md`, `lead.md`, `reviewer.md`). Missing files use the built-in ones.
+   */
+  playbooksPath: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+});
+export type FactorySettings = typeof FactorySettings.Type;
+
 export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
@@ -1687,6 +1752,9 @@ export const ServerSettings = Schema.Struct({
         dailyCapUsd: DEFAULT_CEO_VOICE_DAILY_CAP_USD,
       }),
     ),
+  ),
+  factory: FactorySettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(FactorySettings)({}))),
   ),
   /**
    * The model that checks every 30 minutes that each armed command or pull request watch is
@@ -2441,6 +2509,29 @@ export const ServerSettingsPatch = Schema.Struct({
       apiKey: Schema.optionalKey(SettingsSecretValue),
       voice: Schema.optionalKey(TrimmedNonEmptyString),
       dailyCapUsd: Schema.optionalKey(CeoVoiceDailyCapUsd),
+    }),
+  ),
+  factory: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      plannerModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+      plannerFallbackModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+      workerModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+      complexWorkerModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+      perfWorkerModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+      reviewers: Schema.optionalKey(
+        Schema.Struct({
+          claude: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+          gemini: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+          gpt: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+          deepseek: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+          other: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+        }),
+      ),
+      maxWorkers: Schema.optionalKey(FactoryMaxWorkers),
+      maxPerfWorkers: Schema.optionalKey(FactoryMaxPerfWorkers),
+      maxRejections: Schema.optionalKey(FactoryMaxRejections),
+      playbooksPath: Schema.optionalKey(TrimmedString),
     }),
   ),
   watchReviewModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),

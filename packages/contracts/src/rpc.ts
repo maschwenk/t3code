@@ -510,6 +510,23 @@ import {
   CeoVoiceSendInput,
   CeoVoiceServerEvent,
 } from "./ceoVoice.ts";
+import {
+  FactoryAnswerAskInput,
+  FactoryAsk,
+  FactoryCreateProjectInput,
+  FactoryError,
+  FactoryGetTaskInput,
+  FactoryProject,
+  FactoryReopenAskInput,
+  FactorySetProjectStateInput,
+  FactorySetTaskStateInput,
+  FactoryStreamItem,
+  FactorySubscribeInput,
+  FactoryTask,
+  FactoryTaskDetail,
+  FrictionListInput,
+  FrictionListResult,
+} from "./factory.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -724,6 +741,14 @@ export const WS_METHODS = {
   ceoUndo: "ceo.undo",
   ceoVoiceConnect: "ceo.voice.connect",
   ceoVoiceSend: "ceo.voice.send",
+  factorySubscribe: "factory.subscribe",
+  factoryCreateProject: "factory.createProject",
+  factorySetProjectState: "factory.setProjectState",
+  factorySetTaskState: "factory.setTaskState",
+  factoryAnswerAsk: "factory.answerAsk",
+  factoryReopenAsk: "factory.reopenAsk",
+  factoryGetTask: "factory.getTask",
+  factoryListFriction: "factory.listFriction",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2698,6 +2723,56 @@ const WsCeoVoiceSendRpc = Rpc.make(WS_METHODS.ceoVoiceSend, {
   error: Schema.Union([CeoVoiceError, EnvironmentAuthorizationError]),
 });
 
+/** Factory projects, tasks, asks and friction reports: a snapshot, then each change. */
+const WsFactorySubscribeRpc = Rpc.make(WS_METHODS.factorySubscribe, {
+  payload: FactorySubscribeInput,
+  success: FactoryStreamItem,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsFactoryCreateProjectRpc = Rpc.make(WS_METHODS.factoryCreateProject, {
+  payload: FactoryCreateProjectInput,
+  success: FactoryProject,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
+const WsFactorySetProjectStateRpc = Rpc.make(WS_METHODS.factorySetProjectState, {
+  payload: FactorySetProjectStateInput,
+  success: FactoryProject,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
+const WsFactorySetTaskStateRpc = Rpc.make(WS_METHODS.factorySetTaskState, {
+  payload: FactorySetTaskStateInput,
+  success: FactoryTask,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
+const WsFactoryAnswerAskRpc = Rpc.make(WS_METHODS.factoryAnswerAsk, {
+  payload: FactoryAnswerAskInput,
+  success: FactoryAsk,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
+const WsFactoryReopenAskRpc = Rpc.make(WS_METHODS.factoryReopenAsk, {
+  payload: FactoryReopenAskInput,
+  success: FactoryAsk,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
+const WsFactoryGetTaskRpc = Rpc.make(WS_METHODS.factoryGetTask, {
+  payload: FactoryGetTaskInput,
+  success: FactoryTaskDetail,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
+const WsFactoryListFrictionRpc = Rpc.make(WS_METHODS.factoryListFriction, {
+  payload: FrictionListInput,
+  success: FrictionListResult,
+  error: Schema.Union([FactoryError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksUpsertRpc = Rpc.make(WS_METHODS.scheduledTasksUpsert, {
   payload: ScheduledTaskUpsertInput,
   success: ScheduledTaskMutationResult,
@@ -2890,6 +2965,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsCeoUndoRpc,
   WsCeoVoiceConnectRpc,
   WsCeoVoiceSendRpc,
+  WsFactorySubscribeRpc,
+  WsFactoryCreateProjectRpc,
+  WsFactorySetProjectStateRpc,
+  WsFactorySetTaskStateRpc,
+  WsFactoryAnswerAskRpc,
+  WsFactoryReopenAskRpc,
+  WsFactoryGetTaskRpc,
+  WsFactoryListFrictionRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

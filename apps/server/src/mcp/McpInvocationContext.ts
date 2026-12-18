@@ -2,6 +2,7 @@ import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
   type EnvironmentId,
+  type FactoryRole,
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
@@ -173,6 +174,10 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
+  /** True while Labs → Agent factory is on here; `/mcp` reads it per request. Unset is off. */
+  readonly factory?: boolean;
+  /** The factory roles the calling thread holds now; `/mcp` reads them per request. */
+  readonly factoryRoles?: ReadonlySet<FactoryRole>;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -269,6 +274,28 @@ export const hiddenWhileThreadGroupsOff = (): boolean => {
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.threadGroups === true;
 };
+
+const factoryThreadScope = () => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread !== undefined && scope.factory === true ? scope : undefined;
+};
+
+/** `McpSchema.EnabledWhen` for friction reports: every thread, while the factory is on. */
+export const threadsWhileFactoryOn = (): boolean => factoryThreadScope() !== undefined;
+
+/** `McpSchema.EnabledWhen` for tools of any factory role. Discovery only: the service checks the role. */
+export const factoryThreadsOnly = (): boolean =>
+  (factoryThreadScope()?.factoryRoles?.size ?? 0) > 0;
+
+export const factoryLeadsOnly = (): boolean =>
+  factoryThreadScope()?.factoryRoles?.has("lead") === true;
+
+export const factoryWorkersOnly = (): boolean =>
+  factoryThreadScope()?.factoryRoles?.has("worker") === true;
+
+export const factoryReviewersOnly = (): boolean =>
+  factoryThreadScope()?.factoryRoles?.has("reviewer") === true;
 
 /** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */
 export const hiddenWhileFeedbackOff = (): boolean => {
