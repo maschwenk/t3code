@@ -149,6 +149,14 @@ export type FactoryRole = typeof FactoryRole.Type;
 export const ModelFamily = Schema.Literals(["claude", "gemini", "gpt", "deepseek", "other"]);
 export type ModelFamily = typeof ModelFamily.Type;
 
+const MODEL_FAMILY_PATTERN = /(?:^|[./])(claude|gemini|gpt|deepseek)-/;
+
+/** The family a model id belongs to, read from its prefix; a provider prefix such as `openai/` is skipped. */
+export const modelFamily = (model: string): ModelFamily => {
+  const match = MODEL_FAMILY_PATTERN.exec(model.toLowerCase());
+  return (match?.[1] as ModelFamily | undefined) ?? "other";
+};
+
 /** A design document: a URL, or a file path on the server's machine. */
 export const FactoryDocument = Schema.Struct({
   kind: Schema.Literals(["url", "file"]),

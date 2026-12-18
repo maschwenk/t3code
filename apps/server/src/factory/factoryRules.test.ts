@@ -4,6 +4,7 @@ import {
   FactorySettings,
   type FactoryTaskState,
   type ModelSelection,
+  modelFamily,
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -11,7 +12,6 @@ import * as Schema from "effect/Schema";
 import {
   dependenciesDone,
   mayStartWorker,
-  modelFamily,
   plannerRoute,
   reviewerRoute,
   sameModel,

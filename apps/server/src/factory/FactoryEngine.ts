@@ -379,6 +379,13 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     current: FactorySettings,
   ) {
+    // Recorded first: a lead id once handed out is never handed out again.
+    yield* record(project.id, [leadLaunchKey(threadId)]);
+    // Bound before the model check: CTO mode shows a project's cards only once it has a lead thread.
+    const bound =
+      project.leadThreadId === threadId
+        ? project
+        : yield* factory.setLeadThread(project.id, threadId);
     const model = yield* plannerModel(current, false);
     if (model === null) {
       yield* askUser(
@@ -389,12 +396,6 @@ const make = Effect.gen(function* () {
       );
       return;
     }
-    // Recorded first: a lead id once handed out is never handed out again.
-    yield* record(project.id, [leadLaunchKey(threadId)]);
-    const bound =
-      project.leadThreadId === threadId
-        ? project
-        : yield* factory.setLeadThread(project.id, threadId);
     yield* threads.start({
       threadId,
       projectId: project.projectId,

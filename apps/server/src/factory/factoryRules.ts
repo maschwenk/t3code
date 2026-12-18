@@ -1,19 +1,11 @@
-import type {
-  FactoryAttempt,
-  FactorySettings,
-  FactoryTask,
-  FactoryVerdict,
-  ModelFamily,
-  ModelSelection,
+import {
+  type FactoryAttempt,
+  type FactorySettings,
+  type FactoryTask,
+  type FactoryVerdict,
+  type ModelSelection,
+  modelFamily,
 } from "@t3tools/contracts";
-
-const FAMILY_PATTERN = /(?:^|[./])(claude|gemini|gpt|deepseek)-/;
-
-/** The family a model id belongs to, read from its prefix; a provider prefix such as `openai/` is skipped. */
-export const modelFamily = (model: string): ModelFamily => {
-  const match = FAMILY_PATTERN.exec(model.toLowerCase());
-  return (match?.[1] as ModelFamily | undefined) ?? "other";
-};
 
 export const sameModel = (a: ModelSelection | null, b: ModelSelection | null): boolean =>
   a !== null && b !== null && a.instanceId === b.instanceId && a.model === b.model;

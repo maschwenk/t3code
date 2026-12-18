@@ -1,5 +1,6 @@
 import { points, project } from "./floorLayout";
-import { modelFamily, type FloorItem, type ModelFamily } from "./floorState";
+import { modelFamily, type ModelFamily } from "@t3tools/contracts";
+import type { FloorItem } from "./floorState";
 
 const mix = (base: string, other: string, percent: number) =>
   `color-mix(in oklab, ${base}, ${other} ${percent}%)`;
@@ -212,7 +213,7 @@ interface RobotSpriteProps {
 
 /** A small robot drawn around its feet at the origin, facing right. */
 export function RobotSprite({ model, facing = "front", manager = false }: RobotSpriteProps) {
-  const accent = manager ? MATERIAL.alarm : FAMILY_ACCENT[modelFamily(model)];
+  const accent = manager ? MATERIAL.alarm : FAMILY_ACCENT[modelFamily(model ?? "")];
   return (
     <g stroke={MATERIAL.robotLine} strokeWidth={0.6} strokeLinejoin="round">
       <ellipse cx={0} cy={0} rx={6.5} ry={3} fill={MATERIAL.shadow} stroke="none" />

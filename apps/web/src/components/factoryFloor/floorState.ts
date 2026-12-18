@@ -45,17 +45,6 @@ export const EMPTY_FLOOR_STATE: FloorState = {
   shipping: [],
 };
 
-export type ModelFamily = "claude" | "gemini" | "gpt" | "deepseek" | "other";
-
-export function modelFamily(model: string | undefined): ModelFamily {
-  const id = model?.toLowerCase() ?? "";
-  if (id.startsWith("claude")) return "claude";
-  if (id.startsWith("gemini")) return "gemini";
-  if (id.startsWith("gpt")) return "gpt";
-  if (id.startsWith("deepseek")) return "deepseek";
-  return "other";
-}
-
 export function sameItem(a: FloorItem, b: FloorItem): boolean {
   return a === b || (a.id === b.id && a.title === b.title && a.model === b.model);
 }
