@@ -783,6 +783,8 @@ const layerCeoMode = CeoMode.layer.pipe(
   Layer.provide(CeoThreadSource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   Layer.provide(CeoStore.layer),
   Layer.provide(NextStepOffers.layer),
+  // The same factory value as the one merged below, so the cards follow the scheduler's writes.
+  Layer.provide(FactoryLive.layerWithStore),
 );
 
 // The same CEO mode value as the WebSocket's, so voice acts on the line every client sees.

@@ -498,6 +498,7 @@ import {
 import {
   CeoActInput,
   CeoActResult,
+  CeoFactoryActInput,
   CeoModeError,
   CeoStreamItem,
   CeoSubscribeInput,
@@ -739,6 +740,7 @@ export const WS_METHODS = {
   ceoSubscribe: "ceo.subscribe",
   ceoAct: "ceo.act",
   ceoUndo: "ceo.undo",
+  ceoFactoryAct: "ceo.factoryAct",
   ceoVoiceConnect: "ceo.voice.connect",
   ceoVoiceSend: "ceo.voice.send",
   factorySubscribe: "factory.subscribe",
@@ -2703,6 +2705,13 @@ const WsCeoActRpc = Rpc.make(WS_METHODS.ceoAct, {
   error: Schema.Union([CeoModeError, EnvironmentAuthorizationError]),
 });
 
+/** Answers or skips a factory card; an answer waits out the undo window like `ceo.act`. */
+const WsCeoFactoryActRpc = Rpc.make(WS_METHODS.ceoFactoryAct, {
+  payload: CeoFactoryActInput,
+  success: CeoActResult,
+  error: Schema.Union([CeoModeError, EnvironmentAuthorizationError]),
+});
+
 const WsCeoUndoRpc = Rpc.make(WS_METHODS.ceoUndo, {
   payload: CeoUndoInput,
   success: CeoUndoResult,
@@ -2962,6 +2971,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsCommandWatchesSubscribeRpc,
   WsCeoSubscribeRpc,
   WsCeoActRpc,
+  WsCeoFactoryActRpc,
   WsCeoUndoRpc,
   WsCeoVoiceConnectRpc,
   WsCeoVoiceSendRpc,
