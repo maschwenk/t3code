@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  FactoryProjectId,
   type FactoryRole,
   type ModelSelection,
   ProjectId,
@@ -142,14 +143,14 @@ const workerOnTask = Effect.gen(function* () {
 
 describe("factory tools", () => {
   it.effect(
-    "offers each role its tools, the friction tools to every thread, and none while off",
+    "offers each role its tools, starting a project and the friction tools to every thread, and none while off",
     () =>
       Effect.gen(function* () {
-        const friction = ["list_friction_reports", "report_friction"];
-        expect(yield* offered(scope(STRANGER, []))).toEqual(friction);
+        const everyThread = ["factory_start_project", "list_friction_reports", "report_friction"];
+        expect(yield* offered(scope(STRANGER, []))).toEqual(everyThread);
         expect(yield* offered(scope(WORKER, ["worker"]))).toEqual(
           [
-            ...friction,
+            ...everyThread,
             "factory_ask",
             "factory_progress",
             "factory_status",
@@ -158,7 +159,7 @@ describe("factory tools", () => {
         );
         expect(yield* offered(scope(LEAD, ["lead"]))).toEqual(
           [
-            ...friction,
+            ...everyThread,
             "factory_answer",
             "factory_escalate",
             "factory_propose_tasks",
@@ -196,6 +197,22 @@ describe("factory tools", () => {
       expect(worker.structuredContent).toMatchObject({
         task: { id: taskId, state: "awaiting_checks" },
       });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("starts a project in the calling thread's project, waiting on its split", () =>
+    Effect.gen(function* () {
+      const started = yield* call(scope(STRANGER, []), "factory_start_project", {
+        document: { kind: "file", location: "/docs/checkout-redesign.md" },
+      });
+      expect(started.isError).toBe(false);
+      const { id } = started.structuredContent as { id: string };
+      const project = yield* (yield* Factory).getProject(FactoryProjectId.make(id));
+      expect([project.title, project.state, project.projectId]).toEqual([
+        "checkout-redesign",
+        "splitting",
+        McpToolAccessTestkit.liveThreadShell(STRANGER).projectId,
+      ]);
     }).pipe(Effect.provide(layerTest)),
   );
 

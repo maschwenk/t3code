@@ -6,6 +6,8 @@ import {
   FactoryProposeTasksInput,
   FactoryProposeTasksResult,
   FactorySetTaskStateToolInput,
+  FactoryStartProjectToolInput,
+  FactoryStartProjectToolResult,
   FactoryStatusInput,
   FactoryStatusResult,
   FactorySubmitInput,
@@ -121,6 +123,15 @@ export const FactoryToolkit = Toolkit.make(
       "Note in one or two sentences something that slowed you down: a confusing tool or instruction, missing access, a long wait. Doesn't interrupt anyone.",
     parameters: ReportFrictionInput,
     success: ReportFrictionResult,
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.threadsWhileFactoryOn),
+  Tool.make("factory_start_project", {
+    ...shared,
+    description:
+      "Start an agent factory project from a finished design document (`url` or absolute `file` path) in this thread's project. A lead splits it; the user approves the split before any work starts.",
+    parameters: FactoryStartProjectToolInput,
+    success: FactoryStartProjectToolResult,
   })
     .annotate(Tool.Destructive, false)
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.threadsWhileFactoryOn),

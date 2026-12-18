@@ -1,6 +1,6 @@
 import {
   type FactoryAsk,
-  type FactoryError,
+  FactoryError,
   type FactoryTask,
   type FactoryTaskSummary,
   OrchestratorMcpFailure,
@@ -101,6 +101,29 @@ export const layer = McpToolAccess.toLayer(FactoryToolkit, {
         });
       }),
     ).pipe(Effect.map((report) => ({ id: report.id }))),
+  ),
+  factory_start_project: McpToolAccess.actsAsCaller((input) =>
+    asCaller((factory, caller) =>
+      Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const shell = yield* threads
+          .getThreadShell(caller.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (shell === null) {
+          return yield* new FactoryError({
+            reason: "invalid_request",
+            detail: "This thread's project could not be read.",
+          });
+        }
+        return yield* factory.createProject({
+          document: input.document,
+          projectId: shell.projectId,
+          ...(input.title === undefined ? {} : { title: input.title }),
+        });
+      }),
+    ).pipe(
+      Effect.map((project) => ({ id: project.id, title: project.title, state: project.state })),
+    ),
   ),
   list_friction_reports: McpToolAccess.readsAsCaller((input) =>
     asCaller((factory) => factory.listFriction(input)),
