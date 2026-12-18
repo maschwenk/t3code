@@ -78,7 +78,7 @@ export const FactoryTaskState = Schema.Literals([
 ]);
 export type FactoryTaskState = typeof FactoryTaskState.Type;
 
-export const FACTORY_TASK_TERMINAL_STATES: ReadonlyArray<FactoryTaskState> = [
+const FACTORY_TASK_TERMINAL_STATES: ReadonlyArray<FactoryTaskState> = [
   "done",
   "failed",
   "cancelled",
@@ -337,7 +337,7 @@ export const FrictionCategory = Schema.Literals([
 ]);
 export type FrictionCategory = typeof FrictionCategory.Type;
 
-export const FRICTION_DESCRIPTION_MAX_LENGTH = 600;
+const FRICTION_DESCRIPTION_MAX_LENGTH = 600;
 
 export const FrictionReport = Schema.Struct({
   id: FrictionReportId,

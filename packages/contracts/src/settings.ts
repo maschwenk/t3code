@@ -1480,9 +1480,9 @@ export const CeoVoiceSettings = Schema.Struct({
 });
 export type CeoVoiceSettings = typeof CeoVoiceSettings.Type;
 
-export const DEFAULT_FACTORY_MAX_WORKERS = 8;
-export const DEFAULT_FACTORY_MAX_PERF_WORKERS = 2;
-export const DEFAULT_FACTORY_MAX_REJECTIONS = 4;
+const DEFAULT_FACTORY_MAX_WORKERS = 8;
+const DEFAULT_FACTORY_MAX_PERF_WORKERS = 2;
+const DEFAULT_FACTORY_MAX_REJECTIONS = 4;
 export const FactoryMaxWorkers = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }));
 export const FactoryMaxPerfWorkers = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),

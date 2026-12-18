@@ -73,15 +73,28 @@ export const applyFactoryStreamItem = (view: FactoryView, item: FactoryStreamIte
   }
 };
 
-/** Asks waiting on the user, oldest first: what CTO mode shows as factory cards. */
+/**
+ * Asks waiting on the user, oldest first: what CTO mode shows as factory cards. A paused or
+ * cancelled project's asks stay open but wait until it resumes or reopens.
+ */
 export const openUserAsks = (view: FactoryView): ReadonlyArray<FactoryAsk> =>
   [...view.asks.values()]
-    .filter((ask) => ask.addressedTo === "user" && ask.status === "open")
+    .filter((ask) => {
+      const state = view.projects.get(ask.projectId)?.state;
+      return (
+        ask.addressedTo === "user" &&
+        ask.status === "open" &&
+        state !== undefined &&
+        state !== "paused" &&
+        state !== "cancelled"
+      );
+    })
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
 /**
  * The factory's stream and calls. Readers of `live` share one `factory.subscribe`, which ends
  * with `FactoryError` (`disabled`) while Labs → Agent factory is off.
+ * @public
  */
 export function createFactoryAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,

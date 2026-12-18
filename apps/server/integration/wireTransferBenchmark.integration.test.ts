@@ -82,6 +82,7 @@ import * as CompletionNotificationTriage from "../src/orchestration-v2/Completio
 import * as NextStepPills from "../src/orchestration-v2/NextStepPills.ts";
 import * as CeoMode from "../src/ceoMode/CeoMode.ts";
 import * as CeoVoice from "../src/ceoMode/voice/CeoVoice.ts";
+import * as Factory from "../src/factory/Factory.ts";
 import * as CommandWatchService from "../src/commandWatches/CommandWatchService.ts";
 import * as ThreadLoad from "../src/resourceTelemetry/ThreadLoad.ts";
 import * as Effect from "effect/Effect";
@@ -1318,6 +1319,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(CommandWatchService.CommandWatchService)({}),
         Layer.mock(CeoVoice.CeoVoice)({}),
         Layer.mock(CeoMode.CeoMode)({}),
+        Layer.mock(Factory.Factory)({}),
         Layer.mock(NextStepPills.NextStepPills)({}),
         Layer.mock(CompletionNotificationTriage.CompletionNotificationTriage)({}),
         Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),

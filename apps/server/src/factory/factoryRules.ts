@@ -19,7 +19,7 @@ export const sameModel = (a: ModelSelection | null, b: ModelSelection | null): b
   a !== null && b !== null && a.instanceId === b.instanceId && a.model === b.model;
 
 /** Reviews on the default worker model that asked for changes before a task moves to the complex model. */
-export const DEFAULT_WORKER_REJECTIONS_BEFORE_ESCALATION = 2;
+const DEFAULT_WORKER_REJECTIONS_BEFORE_ESCALATION = 2;
 
 type WorkerRouteSettings = Pick<
   FactorySettings,
