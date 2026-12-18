@@ -527,6 +527,7 @@ const make = Effect.gen(function* () {
     // The proof checker reads the merge commit from the reason, so every proof names it.
     const merged = to === "proving" ? (mergeSha ?? task.mergeSha ?? null) : null;
     const reason = options.reason ?? null;
+    // `from` is the state before needs_you, so a failed proof the user hands back stays a proof.
     const inconclusiveStage =
       to === "review_inconclusive"
         ? from === "in_review"

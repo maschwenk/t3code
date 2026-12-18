@@ -1225,6 +1225,42 @@ describe("Factory guards", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("lets the lead retry a failed proof the user asked it to investigate", () =>
+    Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { taskIds } = yield* runningProject([{ key: "a" }]);
+      const [taskId] = taskIds;
+      assert.isDefined(taskId);
+      yield* intoReview(taskId);
+      yield* factory.recordVerdict({ threadId: REVIEWER }, { verdict: "approve", reasons: "ok" });
+      yield* factory.transitionTask(taskId, "merging");
+      yield* factory.recordMerge(taskId, "cafebabe");
+      yield* factory.startReview(taskId, { threadId: REVIEWER, model: opus });
+      yield* factory.recordVerdict(
+        { threadId: REVIEWER },
+        { verdict: "changes_requested", reasons: "The page still 500s." },
+      );
+      const card = (yield* factory.getTask({ taskId })).asks.find(
+        (ask) => ask.kind === "failed_proof",
+      );
+      assert.isDefined(card);
+      yield* factory.answerAsk({ askId: card.id, optionKey: "investigate" });
+      // The scheduler hands the failed proof to the lead as an inconclusive proof.
+      const handed = yield* factory.transitionTask(taskId, "review_inconclusive", {
+        reason: "After the failed proof the user chose: investigate",
+      });
+      assert.strictEqual(handed.inconclusiveStage, "proof");
+      const retried = yield* factory.leadSetTaskState(
+        { threadId: LEAD },
+        { taskId, state: "proving", note: "The cache was stale; check again." },
+      );
+      expect([retried.state, retried.stateReason]).toEqual([
+        "proving",
+        "Merged as cafebabe. The cache was stale; check again.",
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("frees a reviewer as soon as its task moves on without a verdict", () =>
     Effect.gen(function* () {
       const factory = yield* Factory;
