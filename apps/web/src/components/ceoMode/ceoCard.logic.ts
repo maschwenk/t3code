@@ -6,7 +6,6 @@ import {
   type CeoCard,
   type CeoCardAction,
   ceoCardId,
-  type CeoFactoryAction,
   type CeoFactoryCard,
   type CeoLine,
   ceoLineCards,
@@ -275,25 +274,6 @@ export function ceoFactoryPicks(
       outsideEffect: shown === null ? option.outsideEffect : shown.outsideEffect,
     };
   });
-}
-
-/** A card action on a factory card as the factory call it is; null for what the card doesn't take. */
-export function ceoFactoryAction(
-  card: CeoFactoryCard,
-  action: CeoCardAction,
-): CeoFactoryAction | null {
-  switch (action.kind) {
-    case "option": {
-      const option = card.options[action.index];
-      return option === undefined ? null : { kind: "option", key: option.key };
-    }
-    case "reply":
-      return card.acceptsText ? { kind: "reply", text: action.text } : null;
-    case "skip":
-      return { kind: "skip" };
-    default:
-      return null;
-  }
 }
 
 /** Whether an answer gives the thread work: a choice, a reply, or an option that sends a message. */

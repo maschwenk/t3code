@@ -6,6 +6,7 @@ import {
   type CeoCardAction,
   ceoCardId,
   type CeoFactoryAction,
+  ceoFactoryActionOf,
   type CeoFactoryCard,
   type CeoLine,
   ceoLineCards,
@@ -53,7 +54,6 @@ import {
   ceoCardKey,
   ceoCardPicks,
   ceoCardTitle,
-  ceoFactoryAction,
   ceoFactoryPicks,
   ceoPendingCardId,
   ceoKeyIntent,
@@ -231,7 +231,7 @@ export function CeoCardView(props: CeoCardViewProps) {
   /** The machine's call for an action on the card; null when a factory card doesn't take it. */
   const call = (target: CeoAnyCard, action: CeoCardAction, via: CeoActVia) => {
     if (!isCeoFactoryCard(target)) return props.act(target, action, via);
-    const factoryAction = ceoFactoryAction(target, action);
+    const factoryAction = ceoFactoryActionOf(target, action);
     return factoryAction === null ? null : props.actFactory(target, factoryAction, via);
   };
 

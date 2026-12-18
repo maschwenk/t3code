@@ -2,6 +2,7 @@ import {
   type CeoBriefOption,
   type CeoBriefState,
   type CeoCard,
+  ceoFactoryActionOf,
   type CeoFactoryCard,
   type CeoLine,
   type CeoLooseEnd,
@@ -19,7 +20,6 @@ import {
   ceoAnswerStartsWork,
   ceoCardAllows,
   ceoCardKey,
-  ceoFactoryAction,
   ceoPendingCardId,
   ceoCardPicks,
   ceoLooseEndsFirst,
@@ -614,19 +614,19 @@ describe("ceoShownCard with factory cards", () => {
   });
 
   it("maps the card's numbered answers, typed notes and skip onto the factory's calls", () => {
-    expect(ceoFactoryAction(split, { kind: "option", index: 0 })).toEqual({
+    expect(ceoFactoryActionOf(split, { kind: "option", index: 0 })).toEqual({
       kind: "option",
       key: "start",
     });
-    expect(ceoFactoryAction(split, { kind: "option", index: 3 })).toBeNull();
-    expect(ceoFactoryAction(split, { kind: "reply", text: "Fewer tasks" })).toEqual({
+    expect(ceoFactoryActionOf(split, { kind: "option", index: 3 })).toBeNull();
+    expect(ceoFactoryActionOf(split, { kind: "reply", text: "Fewer tasks" })).toEqual({
       kind: "reply",
       text: "Fewer tasks",
     });
     expect(
-      ceoFactoryAction({ ...split, acceptsText: false }, { kind: "reply", text: "x" }),
+      ceoFactoryActionOf({ ...split, acceptsText: false }, { kind: "reply", text: "x" }),
     ).toBeNull();
-    expect(ceoFactoryAction(split, { kind: "settle" })).toBeNull();
-    expect(ceoFactoryAction(split, { kind: "skip" })).toEqual({ kind: "skip" });
+    expect(ceoFactoryActionOf(split, { kind: "settle" })).toBeNull();
+    expect(ceoFactoryActionOf(split, { kind: "skip" })).toEqual({ kind: "skip" });
   });
 });

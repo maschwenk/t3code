@@ -534,6 +534,28 @@ export const CeoFactoryAction = Schema.Union([
 ]);
 export type CeoFactoryAction = typeof CeoFactoryAction.Type;
 
+/**
+ * A card action on a factory card as the factory call it is: an option by its key, a typed answer
+ * where the card takes one, or a skip. Null for what a factory card doesn't take.
+ */
+export function ceoFactoryActionOf(
+  card: CeoFactoryCard,
+  action: CeoCardAction,
+): CeoFactoryAction | null {
+  switch (action.kind) {
+    case "option": {
+      const option = card.options[action.index];
+      return option === undefined ? null : { kind: "option", key: option.key };
+    }
+    case "reply":
+      return card.acceptsText ? { kind: "reply", text: action.text } : null;
+    case "skip":
+      return { kind: "skip" };
+    default:
+      return null;
+  }
+}
+
 export const CeoFactoryActInput = Schema.Struct({
   askId: FactoryAskId,
   /** The `cardKey` of the card the user acted on. */
