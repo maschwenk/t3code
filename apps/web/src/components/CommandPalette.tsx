@@ -70,6 +70,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
+  FactoryIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
@@ -139,6 +140,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
+import { FACTORY_PATH, useFactoryEnvironmentId } from "../state/factory";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "../lib/triageTarget";
 import { useNewProject } from "../hooks/useNewProject";
@@ -593,6 +595,7 @@ function OpenCommandPaletteDialog(props: {
       )
     : undefined;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const factoryReachable = useFactoryEnvironmentId() !== null;
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
@@ -2064,6 +2067,19 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/scheduled" });
     },
   });
+
+  if (factoryReachable) {
+    actionItems.push({
+      kind: "action",
+      value: "action:factory",
+      searchTerms: ["factory", "agent factory", "projects", "workers", "design document", "floor"],
+      title: gt`Open the agent factory`,
+      icon: <FactoryIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: FACTORY_PATH });
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

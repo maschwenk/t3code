@@ -208,7 +208,7 @@ function registerWorkspaceFocusCommands(router: AnyRouter): () => void {
   };
 }
 
-const ESCAPABLE_UTILITY_PATHS = new Set(["/pull-requests", "/scheduled"]);
+const ESCAPABLE_UTILITY_PATHS = new Set(["/pull-requests", "/scheduled", "/factory"]);
 
 // Escape leaves the pull requests and scheduled pages when no scope (a selection,
 // a dialog, a drag) claimed it, so it observes after every other scope.
