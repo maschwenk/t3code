@@ -794,7 +794,8 @@ const make = Effect.gen(function* () {
 
   /** Cancels each waiting answer whose ask closed or changed before it was sent. Under the line lock. */
   const dropStaleAnswers = Effect.fn("CeoMode.dropStaleAnswers")(function* (nowMs: number) {
-    for (const action of [...factoryPending.values()]) {
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const action of factoryPending.values()) {
       if (action.committing || answerStillFits(action)) continue;
       yield* FiberMap.remove(commits, action.actionId);
       factoryPending.delete(action.actionId);

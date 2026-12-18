@@ -683,7 +683,7 @@ describe("what a card shows", () => {
     const swipe = ceoSwipeAction("right");
     expect(swipe).toEqual({ kind: "settle" });
     expect(ceoTallyKind(swipe, announce)).toBe("settled");
-    expect(ceoSwipeBlocked("right", ceoCardAllows(announce))).toBe(false);
+    expect(ceoSwipeBlocked("right", { ...ceoCardAllows(announce), skip: true })).toBe(false);
   });
 
   it("says once for the card what every answer does outside the thread when all of them match", () => {
