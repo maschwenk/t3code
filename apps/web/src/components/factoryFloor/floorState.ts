@@ -24,14 +24,15 @@ export interface FloorState {
 
 export type FloorStation = keyof FloorState;
 
+/** The order station chips take keyboard focus: what needs you, then the task pipeline. */
 export const FLOOR_STATIONS = [
+  "needsYou",
   "queued",
   "working",
   "reviewing",
-  "needsYou",
-  "friction",
-  "idle",
   "shipping",
+  "idle",
+  "friction",
 ] as const satisfies readonly FloorStation[];
 
 export const EMPTY_FLOOR_STATE: FloorState = {
@@ -53,4 +54,20 @@ export function modelFamily(model: string | undefined): ModelFamily {
   if (id.startsWith("gpt")) return "gpt";
   if (id.startsWith("deepseek")) return "deepseek";
   return "other";
+}
+
+export function sameItem(a: FloorItem, b: FloorItem): boolean {
+  return a === b || (a.id === b.id && a.title === b.title && a.model === b.model);
+}
+
+/** True when two states list the same items, so a parent re-render with fresh objects is a no-op. */
+export function sameFloorState(a: FloorState, b: FloorState): boolean {
+  if (a === b) return true;
+  return FLOOR_STATIONS.every((station) => {
+    const left = a[station];
+    const right = b[station];
+    return (
+      left.length === right.length && left.every((item, index) => sameItem(item, right[index]!))
+    );
+  });
 }
