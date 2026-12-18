@@ -220,7 +220,7 @@ function FactoryScreen(props: {
 }
 
 /** The page's header with its view switch and start button, around the scrolling body. */
-export function FactoryFrame(props: {
+function FactoryFrame(props: {
   readonly pageView: FactoryPageView;
   readonly onViewChange: (view: FactoryPageView) => void;
   readonly onStart: () => void;

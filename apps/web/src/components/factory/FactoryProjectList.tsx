@@ -268,7 +268,7 @@ function FactoryProjectSection(props: {
   );
 }
 
-export function FactoryTaskTable(props: {
+function FactoryTaskTable(props: {
   readonly environmentId: EnvironmentId;
   readonly project: FactoryProject;
   readonly tasks: ReadonlyArray<FactoryTask>;

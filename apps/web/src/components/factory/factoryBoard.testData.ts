@@ -76,7 +76,7 @@ export const pullRequestResult = (number: number) => ({
   kind: "pull_request" as const,
   pullRequestUrl: `https://github.com/example/shop/pull/${number}`,
   headSha: "0123456789abcdef",
-  summary: "Done.",
+  summary: "",
 });
 
 export const factoryAsk = (
@@ -89,7 +89,7 @@ export const factoryAsk = (
   taskId: null,
   addressedTo: "user",
   kind: "split_approval",
-  title: `Approve the split of ${projectId}`,
+  title: projectId,
   body: "",
   options: [],
   recommended: null,
