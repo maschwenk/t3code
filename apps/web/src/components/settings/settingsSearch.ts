@@ -337,6 +337,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "usage-limit-fallback-model",
+    title: msg("Usage limit fallback"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("fallback model provider usage limit rate limit switch continue running threads"),
+    ],
+    environmentOnly: true,
+  },
+  {
     id: "default-permissions",
     title: msg("Permissions"),
     to: "/settings/threads",

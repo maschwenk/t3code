@@ -21,6 +21,7 @@ import {
   ProviderTurnId,
   RunId,
   ScheduledTaskId,
+  type ServerProvider,
   ThreadId,
   TurnItemId,
   ProviderDriverKind,
@@ -31,6 +32,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -61,6 +63,9 @@ import {
   GROK_MODEL_SELECTION,
 } from "./fixtures/shared.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as UsageLimitFallbackReactor from "../UsageLimitFallbackReactor.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -5396,6 +5401,241 @@ describe("orchestration v2 provider switching", () => {
               },
             },
             layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect.each([
+    { outcome: "continues on the fallback model", fallback: CLAUDE_MODEL_SELECTION },
+    { outcome: "stops when the fallback is limited too", fallback: CLAUDE_MODEL_SELECTION },
+    { outcome: "wakes a thread snoozed until the reset", fallback: CLAUDE_MODEL_SELECTION },
+    { outcome: "leaves a thread settled after the limit alone", fallback: CLAUDE_MODEL_SELECTION },
+    { outcome: "keeps failing without a fallback", fallback: null },
+    {
+      outcome: "keeps failing when the fallback is the limited model",
+      fallback: CODEX_MODEL_SELECTION,
+    },
+  ] as const)("a turn stopped by a usage limit $outcome", ({ outcome, fallback }) =>
+    Effect.gen(function* () {
+      const name = `usage-limit-fallback-${outcome.replaceAll(" ", "-")}`;
+      const cwd = yield* checkpointWorkspace(name);
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const usageLimit = makeProviderFailure({
+        message: "You've hit your usage limit.",
+        class: "usage_limit",
+        code: "usage_limit",
+        resetAt: "2026-12-21T22:46:00.000Z",
+      });
+      const fallbackLimited = outcome === "stops when the fallback is limited too";
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          responseByRunOrdinal: { 1: "" },
+          capturedTurns,
+          failedRunOrdinals: new Set([1]),
+          failure: usageLimit,
+        }),
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: { 2: fallbackLimited ? "" : "Parser refactored on Claude." },
+          capturedTurns,
+          ...(fallbackLimited ? { failedRunOrdinals: new Set([2]), failure: usageLimit } : {}),
+        }),
+      ]);
+      const provider = (selection: ModelSelection, driver: ProviderDriverKind, model: string) =>
+        ({
+          instanceId: selection.instanceId,
+          driver,
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-18T12:00:00.000Z",
+          models: [{ slug: selection.model, name: model, isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        }) satisfies ServerProvider;
+      const layerFallback = UsageLimitFallbackReactor.layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            ServerSettings.layerTest({ usageLimitFallbackModelSelection: fallback }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                provider(CODEX_MODEL_SELECTION, CODEX_DRIVER, "GPT-6 Luna"),
+                provider(CLAUDE_MODEL_SELECTION, CLAUDE_DRIVER, "Claude Sonnet 4.6"),
+              ]),
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const reactor = yield* UsageLimitFallbackReactor.UsageLimitFallbackReactor;
+        const snoozedFirst = outcome === "wakes a thread snoozed until the reset";
+        const settledFirst = outcome === "leaves a thread settled after the limit alone";
+        // Started as server.ts starts it, so the switch comes from the run's own failure event.
+        if (!snoozedFirst && !settledFirst) yield* reactor.start();
+        const testThreadId = ThreadId.make(`thread:${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:${name}:create`),
+          threadId: testThreadId,
+          projectId,
+          title: "Usage limit fallback",
+          modelSelection: CODEX_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:${name}:send`),
+          threadId: testThreadId,
+          messageId: MessageId.make(`message:${name}:send`),
+          text: "Refactor the parser",
+          attachments: [],
+          modelSelection: CODEX_MODEL_SELECTION,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const limited = (yield* orchestrator.getThreadProjection(testThreadId)).runs[0]!;
+        const ended = (continuationOf?: RunId) =>
+          orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                (continuationOf === undefined
+                  ? event.runId === limited.id
+                  : event.payload.manualContinuationOfRunId === continuationOf) &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+            Effect.map((stored) => stored.pipe(Option.getOrThrow).event),
+          );
+        const limitedEnd = yield* ended();
+        if (snoozedFirst) {
+          // "Snooze until limits reset" can hide the thread before the fallback takes over.
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`command:${name}:snooze`),
+            threadId: testThreadId,
+            limitRecovery: {
+              runId: limited.id,
+              resetAt: "2026-12-21T22:46:00.000Z",
+              autoResume: true,
+              snooze: true,
+            },
+          });
+          assert.isNotNull(
+            (yield* orchestrator.getThreadProjection(testThreadId)).thread.snoozedUntil,
+          );
+          yield* reactor.handle(limitedEnd);
+        }
+        if (settledFirst) {
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(`command:${name}:settle`),
+            threadId: testThreadId,
+          });
+          // A server continuation that lost the race with the Settle is refused under the lock.
+          const refused = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`command:${name}:late-fallback`),
+              messageId: MessageId.make(`message:${name}:late-fallback`),
+              threadId: testThreadId,
+              manualContinuationOfRunId: limited.id,
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              text: "",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(Effect.flip);
+          assert.include(String(refused.cause), "can no longer be resumed");
+          yield* reactor.handle(limitedEnd);
+        }
+        const switches =
+          fallback?.instanceId === CLAUDE_MODEL_SELECTION.instanceId && !settledFirst;
+        const lastEnd = switches ? yield* ended(limited.id) : limitedEnd;
+        // The reactor's verdict on the latest failure, awaited so nothing it dispatches is missed.
+        yield* reactor.handle(lastEnd);
+        yield* worker.drain();
+        const after = yield* waitForIdle(testThreadId);
+        const turns = yield* Ref.get(capturedTurns);
+
+        if (!switches) {
+          if (settledFirst) assert.equal(after.thread.settledOverride, "settled");
+          assert.lengthOf(after.runs, 1);
+          assert.equal(after.runs[0]?.status, "failed");
+          assert.deepEqual(after.thread.modelSelection, CODEX_MODEL_SELECTION);
+          assert.lengthOf(turns, 1);
+          return;
+        }
+        assert.lengthOf(after.runs, 2, "the fallback runs the blocked message once, never again");
+        const continued = after.runs.find((run) => run.id !== limited.id)!;
+        assert.equal(continued.manualContinuationOfRunId, limited.id);
+        assert.equal(continued.status, fallbackLimited ? "failed" : "completed");
+        assert.deepEqual(continued.modelSelection, CLAUDE_MODEL_SELECTION);
+        assert.deepEqual(after.thread.modelSelection, CLAUDE_MODEL_SELECTION);
+        assert.isTrue(after.thread.snoozedUntil == null, "a thread back at work is not snoozed");
+        assert.isTrue(after.thread.limitRecovery == null, "nothing waits for the reset anymore");
+        assert.deepEqual(
+          turns.map((turn) => turn.driver),
+          [CODEX_DRIVER, CLAUDE_DRIVER],
+        );
+        // As after a manual switch and Resume: the handoff carries the blocked message.
+        assert.include(turns[1]!.text, "Refactor the parser");
+        assert.include(turns[1]!.text, "Continue where you left off.");
+        assert.isDefined(
+          after.contextHandoffs.find(
+            (handoff) =>
+              handoff.targetRunId === continued.id &&
+              handoff.toProviderThreadId === continued.providerThreadId,
+          ),
+        );
+        const note = after.turnItems.find(
+          (item) => item.type === "notification" && item.runId === continued.id,
+        );
+        assert.match(
+          note?.type === "notification" ? note.summary : "",
+          /^GPT-6 Luna hit its usage limit \(resets Dec 2[12], .+\)\. Continued on Claude Sonnet 4\.6\.$/,
+        );
+        if (!fallbackLimited) {
+          assert.isDefined(
+            after.turnItems.find(
+              (item) =>
+                item.type === "assistant_message" &&
+                item.runId === continued.id &&
+                item.text === "Parser refactored on Claude.",
+            ),
+          );
+        }
+      }).pipe(
+        Effect.provide(
+          layerFallback.pipe(
+            Layer.provideMerge(
+              ProviderReplayHarness.layerWithRegistry(
+                { name, runtimePolicyOverride: { cwd } },
+                layerRegistry,
+              ),
+            ),
           ),
         ),
       );
