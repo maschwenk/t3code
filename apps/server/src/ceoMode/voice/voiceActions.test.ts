@@ -224,6 +224,26 @@ describe("planVoiceAction on a factory card", () => {
     ]);
   });
 
+  it("answers but says so when a snooze came with the answer, since factory cards don't snooze", () => {
+    const picked = onMerge(call("option", { number: 1, snooze_until: "tomorrow 9am" }));
+    assert.deepStrictEqual(picked.act?.factory, { kind: "option", key: "merge" });
+    assert.deepStrictEqual(picked.problems, [
+      "I skipped the snooze: a factory card can't be snoozed.",
+    ]);
+    const answered = planVoiceAction(
+      [call("reply", { message: "Split the ledger work in two", snooze_until: "tomorrow" })],
+      voiceSplitCard(),
+      NOW_MS,
+    );
+    assert.deepStrictEqual(answered.act?.factory, {
+      kind: "reply",
+      text: "Split the ledger work in two",
+    });
+    assert.deepStrictEqual(answered.problems, [
+      "I skipped the snooze: a factory card can't be snoozed.",
+    ]);
+  });
+
   it("takes the user's own words only on a card that asks for them", () => {
     assert.deepStrictEqual(onMerge(call("reply", { message: "merge after lunch" })), {
       act: null,

@@ -145,11 +145,14 @@ export const factoryCardHeading = (card: CeoFactoryCard) =>
   card.taskTitle === null ? card.projectTitle : `${card.projectTitle}, ${card.taskTitle}`;
 
 /**
- * A factory card for the ear: where it is from, the ask, the start of its context (a split's task
- * titles instead), then each option with what it does. Links stay on the screen.
+ * A factory card for the ear: where it is from, the ask, the start of its context (on a split,
+ * the lead's summary of what it leaves out and risks), a split's task titles, then each option
+ * with what it does. Links stay on the screen.
  */
 function spokenFactoryCard(card: CeoFactoryCard): string {
   const parts = [sentence(factoryCardHeading(card)), sentence(card.title)];
+  const body = card.body.replace(/https?:\/\/\S+/g, "").replace(/[*_`#>]/g, "");
+  if (body.trim() !== "") parts.push(clip(sentence(body), FACTORY_BODY_SPOKEN));
   if (card.kind === "split_approval") {
     const titles = card.tasks.map((task) => task.title.replace(/[.!?]+$/, ""));
     parts.push(
@@ -157,9 +160,6 @@ function spokenFactoryCard(card: CeoFactoryCard): string {
         `${titles.length === 1 ? "One task" : `${titles.length} tasks`}: ${titles.join("; ")}`,
       ),
     );
-  } else {
-    const body = card.body.replace(/https?:\/\/\S+/g, "").replace(/[*_`#>]/g, "");
-    if (body.trim() !== "") parts.push(clip(sentence(body), FACTORY_BODY_SPOKEN));
   }
   const ending = [
     spokenOptions(card.options),

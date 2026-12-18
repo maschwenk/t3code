@@ -42,6 +42,7 @@ import {
   ceoUndoDeadlineMs,
   ceoUndoToasts,
   ceoVisibleCards,
+  ceoWatchOnly,
   EMPTY_CEO_SESSION,
   NO_CEO_CHIMES,
 } from "./ceoCardLogic";
@@ -569,7 +570,9 @@ describe("what a card shows", () => {
     expect(ceoCardChoices(unread)).toEqual([]);
     // Right would settle and up would snooze: both spring back. Left skips and down leaves.
     expect(
-      (["right", "up", "left", "down"] as const).map((way) => ceoSwipeBlocked(way, allows)),
+      (["right", "up", "left", "down"] as const).map((way) =>
+        ceoSwipeBlocked(way, { ...allows, skip: true }),
+      ),
     ).toEqual([true, true, false, false]);
 
     // The next line carries the question it read; the card takes its answers again.
@@ -580,8 +583,18 @@ describe("what a card shows", () => {
       reply: true,
       replyOff: null,
     });
-    expect(ceoSwipeBlocked("up", ceoCardAllows(read))).toBe(false);
+    expect(ceoSwipeBlocked("up", { ...ceoCardAllows(read), skip: true })).toBe(false);
     expect(ceoCardChoices(read).map((choice) => choice.label)).toEqual(["Postgres", "SQLite"]);
+  });
+
+  it("lets a device that may only watch this machine leave a card, and nothing else", () => {
+    const open = ceoWatchOnly(ceoCardAllows(card("a")));
+    expect(open).toEqual({ settle: false, snooze: false, reply: false, replyOff: null });
+    expect(
+      (["right", "up", "left", "down"] as const).map((way) =>
+        ceoSwipeBlocked(way, { ...open, skip: false }),
+      ),
+    ).toEqual([true, true, true, false]);
   });
 
   it("offers only the actions the server takes while a thread waits on an answer", () => {
@@ -670,7 +683,7 @@ describe("what a card shows", () => {
     const swipe = ceoSwipeAction("right");
     expect(swipe).toEqual({ kind: "settle" });
     expect(ceoTallyKind(swipe, announce)).toBe("settled");
-    expect(ceoSwipeBlocked("right", ceoCardAllows(announce))).toBe(false);
+    expect(ceoSwipeBlocked("right", { ...ceoCardAllows(announce), skip: true })).toBe(false);
   });
 
   it("says once for the card what every answer does outside the thread when all of them match", () => {

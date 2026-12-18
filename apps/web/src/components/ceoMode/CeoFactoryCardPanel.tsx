@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import type { Ref } from "react";
 
+import { isWebUrl } from "../../browser/webUrl";
+import type { MarkdownExtensions } from "../../markdown/wordsHast";
 import ChatMarkdown from "../ChatMarkdown";
 import { RelativeTime } from "../RelativeTime";
 import { Badge } from "../ui/badge";
@@ -25,6 +27,9 @@ import {
   ceoCardKey,
   ceoFactoryHeading,
 } from "./ceoCard.logic";
+
+/** A model writes the body: its links, images and HTML stay text, so viewing it loads nothing. */
+const ASK_BODY_MARKDOWN: MarkdownExtensions = { inert: true };
 
 /**
  * The fixed options' labels and what each does, in the user's language. A decision's options are
@@ -206,12 +211,12 @@ export function CeoFactoryCardPanel({
         {card.title}
       </p>
       {card.body.trim() === "" ? null : (
-        // A model writes the body, so raw HTML in it stays text.
         <ChatMarkdown
           text={card.body}
           cwd={undefined}
           isStreaming={false}
           parseRawHtml={false}
+          extensions={ASK_BODY_MARKDOWN}
           className="text-base text-foreground/80"
         />
       )}
@@ -237,7 +242,7 @@ export function CeoFactoryCardPanel({
           ))}
         </ol>
       ) : null}
-      {card.pullRequestUrl === null ? null : (
+      {card.pullRequestUrl === null || !isWebUrl(card.pullRequestUrl) ? null : (
         <a
           className="inline-flex w-fit items-center gap-1.5 text-sm text-primary underline-offset-2 hover:underline"
           href={card.pullRequestUrl}

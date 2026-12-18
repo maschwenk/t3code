@@ -258,8 +258,11 @@ export function CeoCardView(props: CeoCardViewProps) {
     }
     props.shown.markDone(target);
     if (action.kind === "reply") setReply(null);
-    // A factory answer reaches no thread: nothing to mark visited, launch or count.
-    if (isCeoFactoryCard(target)) return;
+    // A factory answer reaches no thread: nothing to mark visited or launch, but it was sent.
+    if (isCeoFactoryCard(target)) {
+      if (result.outcome === "pending") tallyStore.count(result.actionId, "sent");
+      return;
+    }
     if (result.outcome === "pending") props.onAnswered(target);
     if (result.outcome === "pending" && ceoAnswerStartsWork(target, action)) {
       props.onWorkStarted?.({

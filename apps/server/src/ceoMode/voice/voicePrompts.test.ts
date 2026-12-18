@@ -215,6 +215,17 @@ describe("factory cards for the ear", () => {
     );
   });
 
+  it("reads the lead's split summary, what it leaves out and its risk, before the tasks", () => {
+    const split = {
+      ...voiceSplitCard(),
+      body: "Covers invoices. Leaves out **refunds**: they need a ledger change first. Risk: a migration on the live invoices table.",
+    };
+    assert.strictEqual(
+      spokenCard(split),
+      "Billing revamp. Start Billing revamp? 2 tasks. Covers invoices. Leaves out refunds: they need a ledger change first. Risk: a migration on the live invoices table. 2 tasks: Add the invoice table; Speed up the ledger query. Option one: Start. Starts workers on these tasks. Option two: Start as full stop. Option three: Ask the lead to redo the split. Option four: Cancel. Or say what the lead should change.",
+    );
+  });
+
   it("reads a merge card without its link", () => {
     assert.strictEqual(
       spokenCard(voiceFactoryCard()),

@@ -218,6 +218,7 @@ function withOutsideEffect(act: VoiceAct, card: CeoCard): VoiceAct {
 
 const NOT_ON_FACTORY_CARDS =
   "A factory card can't be settled, snoozed or rechecked; nothing changed. Say skip to move on.";
+const FACTORY_SNOOZE_SKIPPED = "I skipped the snooze: a factory card can't be snoozed.";
 
 function buildFactoryAct(call: VoiceToolCall, card: CeoFactoryCard): Built {
   switch (call.name) {
@@ -295,10 +296,19 @@ function planFactoryVoiceAction(
   if (first === undefined) return { act: null, readMore: null, problems: [] };
   const built = buildFactoryAct(first, card);
   if ("problem" in built) return { act: null, readMore: null, problems: [built.problem] };
+  const snoozeUntil =
+    first.name === "option"
+      ? Option.getOrNull(decodeOptionInput(first.input))?.snooze_until
+      : first.name === "reply"
+        ? Option.getOrNull(decodeReplyInput(first.input))?.snooze_until
+        : undefined;
   return {
     act: built.act,
     readMore: null,
-    problems: rest.map((call) => `I skipped the extra ${call.name} request.`),
+    problems: [
+      ...(snoozeUntil === undefined ? [] : [FACTORY_SNOOZE_SKIPPED]),
+      ...rest.map((call) => `I skipped the extra ${call.name} request.`),
+    ],
   };
 }
 

@@ -40,6 +40,8 @@ export function CeoCardContent(props: {
   readonly onRefresh: () => void;
   readonly onAskThread: ((text: string) => void) | undefined;
   readonly onChoice: (choice: CeoCardChoice) => void;
+  /** On a device that may only watch this machine: the card reads, but nothing on it acts. */
+  readonly disabled: boolean;
 }) {
   const gt = useGT();
   const nowMs = useNowMinuteMs();
@@ -79,8 +81,10 @@ export function CeoCardContent(props: {
             : relativeTime(card.since, nowMs)}
         </AppText>
         <Pressable
-          className="ml-auto py-2"
+          className={cn("ml-auto py-2", props.disabled && "opacity-50")}
           accessibilityRole="button"
+          accessibilityState={{ disabled: props.disabled }}
+          disabled={props.disabled}
           hitSlop={5}
           onPress={props.onRefresh}
         >
@@ -177,6 +181,7 @@ export function CeoCardContent(props: {
                   : null
               }
               outsideSaidAbove={sharedOutside !== null}
+              disabled={props.disabled}
               onPress={() => props.onChoice(choice)}
             />
           ))}
@@ -279,6 +284,8 @@ export function Choice(props: {
   readonly choice: CeoCardChoice;
   readonly explanation: string | null | undefined;
   readonly outsideSaidAbove: boolean;
+  /** On a device that may only watch this machine. */
+  readonly disabled: boolean;
   readonly onPress: () => void;
 }) {
   const gt = useGT();
@@ -297,8 +304,13 @@ export function Choice(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityHint={choice.recommended ? gt`Recommended` : undefined}
+        accessibilityState={{ disabled: props.disabled }}
+        disabled={props.disabled}
         onPress={props.onPress}
-        className="min-h-12 justify-center gap-1 px-4 py-3 active:opacity-70"
+        className={cn(
+          "min-h-12 justify-center gap-1 px-4 py-3 active:opacity-70",
+          props.disabled && "opacity-50",
+        )}
       >
         <AppText className="font-t3-semibold">{choice.label}</AppText>
         {explanation && explanation !== choice.label && explanation !== outside ? (
