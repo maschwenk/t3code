@@ -433,24 +433,34 @@ describe("FactoryEngine", () => {
     );
   });
 
-  it.effect("starts workers only under the total and performance caps", () => {
+  it.effect("starts workers only under the total and performance caps, across projects", () => {
     const agents = makeFakeAgents();
     return Effect.gen(function* () {
       const factory = yield* Factory;
-      const { projectId } = yield* approvedProject(agents, [
+      const states = (projectId: FactoryProjectId) =>
+        factory
+          .listTasks(projectId)
+          .pipe(Effect.map((tasks) => tasks.map((task) => [task.key, task.state])));
+      const first = yield* approvedProject(agents, [
         { key: "p1", kind: "perf" },
         { key: "p2", kind: "perf" },
         { key: "f1" },
         { key: "f2" },
       ]);
-      const states = (yield* factory.listTasks(projectId)).map((task) => [task.key, task.state]);
       // maxWorkers 3 and maxPerfWorkers 1: one perf task waits, then the next feature fills up.
-      expect(states).toEqual([
+      expect(yield* states(first.projectId)).toEqual([
         ["p1", "working"],
         ["p2", "queued"],
         ["f1", "working"],
         ["f2", "working"],
       ]);
+      // The caps count every project's workers, so a second project waits for a free slot.
+      const second = yield* approvedProject(agents, [{ key: "g1" }]);
+      expect(yield* states(second.projectId)).toEqual([["g1", "queued"]]);
+      const f1 = yield* taskByKey(first.projectId, "f1");
+      yield* factory.setTaskState({ taskId: f1.id, action: "cancel" });
+      yield* pass();
+      expect(yield* states(second.projectId)).toEqual([["g1", "working"]]);
     }).pipe(Effect.provide(layerFor(agents, { settings: { maxWorkers: 3, maxPerfWorkers: 1 } })));
   });
 });
