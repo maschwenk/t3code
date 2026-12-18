@@ -2115,6 +2115,7 @@ const REVIEW_MODEL = createModelSelection(
 const proposedProject = Effect.fn("test.proposedProject")(function* (
   keys: ReadonlyArray<string>,
   lead: ThreadId = LEAD,
+  summary?: string,
 ) {
   const factory = yield* Factory;
   const project = yield* factory.createProject({
@@ -2133,8 +2134,10 @@ const proposedProject = Effect.fn("test.proposedProject")(function* (
         complexity: "normal" as const,
         brief: `Brief for ${key}`,
       })),
+      ...(summary === undefined ? {} : { summary }),
     },
   );
+  if (proposed.askId === null) return yield* Effect.die("a split always opens its approval");
   return {
     projectId: project.id,
     askId: proposed.askId,
@@ -2217,10 +2220,16 @@ describe("CeoMode factory cards", () => {
           const ceo = yield* CeoMode.CeoMode;
           const factory = yield* Factory;
           yield* open(ceo);
-          const project = yield* proposedProject(["schema", "api"]);
+          const project = yield* proposedProject(
+            ["schema", "api"],
+            LEAD,
+            "Covers invoices. Leaves out refunds. Adds a migration.",
+          );
           const card = yield* factoryCardWhere(ceo, project.askId);
           assert.strictEqual(card.kind, "split_approval");
           assert.strictEqual(card.projectTitle, "Billing revamp");
+          // The lead's summary shows above the tasks, not the ask body's own task list.
+          assert.strictEqual(card.body, "Covers invoices. Leaves out refunds. Adds a migration.");
           assert.strictEqual(card.leadThreadId, LEAD);
           assert.deepStrictEqual(
             card.tasks.map((task) => [task.title, task.kind, task.model]),
@@ -2408,7 +2417,7 @@ describe("CeoMode factory cards", () => {
             ThreadId.make("thread:reviewer-2"),
           );
           yield* factory.transitionTask(proofTask, "merging");
-          yield* factory.transitionTask(proofTask, "proving");
+          yield* factory.recordMerge(proofTask, "f00dcafe");
           yield* factory.startReview(proofTask, { threadId: REVIEWER, model: REVIEW_MODEL });
           yield* factory.recordVerdict(
             { threadId: REVIEWER },

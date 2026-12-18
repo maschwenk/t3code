@@ -69,8 +69,9 @@ export function factoryCardOf(input: {
     taskId: ask.taskId,
     taskTitle: task?.title ?? null,
     title: ask.title,
-    // The split's own body lists the tasks, which the card shows from `tasks` instead.
-    body: kind === "split_approval" ? "" : ask.body,
+    // The split's own body lists the tasks, which the card shows from `tasks`; above them goes the
+    // lead's summary of what the split covers, leaves out and risks.
+    body: kind === "split_approval" ? (project.splitSummary ?? "") : ask.body,
     pullRequestUrl: task?.result?.kind === "pull_request" ? task.result.pullRequestUrl : null,
     options: ask.options.map((option) => ({
       key: option.key,
