@@ -51,6 +51,7 @@ import {
   ceoTallyKind,
   ceoUndoToasts,
   ceoVisibleCards,
+  ceoWatchOnly,
   EMPTY_CEO_SESSION,
   NO_CEO_CHIMES,
 } from "./ceoCardLogic";
@@ -108,6 +109,8 @@ function CeoModeScreen(props: {
     view,
     environments.some((environment) => environment.environmentId === props.environmentId),
   );
+  // A device paired to only watch this machine reads the cards but can't answer, skip or undo.
+  const canAct = useAtomValue(ceoModeEnvironment.act.permissionAtom(props.environmentId));
   const act = useAtomCommand(ceoModeEnvironment.act, { reportFailure: false });
   const factoryAct = useAtomCommand(ceoModeEnvironment.factoryAct, { reportFailure: false });
   const undo = useAtomCommand(ceoModeEnvironment.undo, { reportFailure: false });
@@ -282,12 +285,13 @@ function CeoModeScreen(props: {
 
   /** Acts on a card unless an action on it is already out; says whether this one went. */
   const runAction = (card: CeoAnyCard, action: CeoCardAction, via: CeoActInput["via"]) => {
-    if (!claims.claim(ceoCardKey(card))) return false;
+    if (!canAct || !claims.claim(ceoCardKey(card))) return false;
     void send(card, action, via);
     return true;
   };
 
   const undoAction = async (actionId: string) => {
+    if (!canAct) return;
     dispatch({ type: "undoing", actionId });
     const result = await undo({ environmentId: props.environmentId, input: { actionId } });
     if (result._tag === "Success") {
@@ -311,8 +315,9 @@ function CeoModeScreen(props: {
   };
   /** Opens the card's thread; a factory card's is its project's lead thread. */
   const openThread = (card: CeoAnyCard) => {
-    // Only a thread card's open is recorded, so the next-step model learns from it.
-    if (!isCeoFactoryCard(card) && !runAction(card, { kind: "open" }, "tap")) return;
+    // Only a thread card's open is recorded, so the next-step model learns from it; a device that
+    // may only watch opens it without recording.
+    if (canAct && !isCeoFactoryCard(card) && !runAction(card, { kind: "open" }, "tap")) return;
     wrapUp();
     selectDetail({
       name: "Thread",
@@ -344,7 +349,12 @@ function CeoModeScreen(props: {
 
   const current = cards?.[0] ?? null;
   const currentKey = current === null ? null : ceoCardKey(current);
-  const allows = current === null ? null : ceoCardAllows(current);
+  const allows =
+    current === null
+      ? null
+      : canAct
+        ? ceoCardAllows(current)
+        : ceoWatchOnly(ceoCardAllows(current));
   const replying = reply !== null && reply.cardKey === currentKey && allows?.reply === true;
   const sendReply = () => {
     if (current === null || reply === null) return;
@@ -361,7 +371,7 @@ function CeoModeScreen(props: {
       ? environments[(index + 1) % environments.length]
       : undefined;
   const switchedOff = isCeoModeOff(view.failure);
-  const undoable = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
+  const undoable = line === null || !canAct ? [] : ceoUndoToasts(line.pending, session.undoing);
   // The voice panel shows the voice's latest action with its Undo; the strip keeps every other one.
   const panelActionId =
     mode === "text" || keyboardVisible ? null : (voiceView?.actions.at(-1)?.actionId ?? null);
@@ -430,17 +440,20 @@ function CeoModeScreen(props: {
               settleLabel={settleLabel}
               canSettle={allows.settle}
               canSnooze={allows.snooze}
+              canSkip={canAct}
               onRelease={(direction) => onSwipeRelease(current, direction)}
               onSwipe={(direction) => onSwipe(current, direction)}
             >
               {isCeoFactoryCard(current) ? (
                 <CeoFactoryCardContent
                   card={current}
+                  disabled={!canAct}
                   onChoice={(choice) => void runAction(current, choice.action, "tap")}
                 />
               ) : (
                 <CeoCardContent
                   card={current}
+                  disabled={!canAct}
                   onRefresh={() => void runAction(current, { kind: "refresh" }, "tap")}
                   onAskThread={
                     allows.reply && (!current.question || current.question.answeredBy === "message")
@@ -520,7 +533,7 @@ function CeoModeScreen(props: {
               onSend={sendReply}
               onCancel={() => setReply(null)}
             />
-          ) : isCeoFactoryCard(current) ? null : (
+          ) : isCeoFactoryCard(current) || !canAct ? null : (
             <CeoAssistantComposer
               key={currentKey}
               onAsk={(question) => void runAction(current, { kind: "refresh", question }, "typed")}
@@ -531,12 +544,18 @@ function CeoModeScreen(props: {
             settleLabel={settleLabel}
             replying={replying}
             allows={allows}
+            canAct={canAct}
             onSettle={() => void runAction(current, { kind: "settle" }, "tap")}
             onSnooze={() => void runAction(current, { kind: "snooze" }, "tap")}
             onSkip={() => void runAction(current, { kind: "skip" }, "tap")}
             onOpen={() => openThread(current)}
             onReply={() => setReply(replying ? null : { cardKey: ceoCardKey(current), text: "" })}
           />
+          {canAct ? null : (
+            <AppText textRole="footnote" className="px-4 pt-1 text-center text-foreground-muted">
+              {gt`Only someone who can run agents on this machine can answer cards.`}
+            </AppText>
+          )}
         </View>
       )}
       <View style={{ height: keyboardVisible ? 8 : Math.max(insets.bottom, 12) }} />

@@ -67,14 +67,18 @@ export function ceoSwipeHintProgress(along: number, across: number, extent: numb
 
 /**
  * Whether a committed drag springs back instead: right settles and up snoozes, which the card may
- * not take now. Left skips and down leaves, which always work.
+ * not take now, and left skips, which only someone who may act here can do. Down always leaves.
  */
 export function ceoSwipeBlocked(
   direction: CeoSwipeDirection,
-  allows: Pick<CeoCardAllows, "settle" | "snooze">,
+  allows: Pick<CeoCardAllows, "settle" | "snooze"> & { readonly skip: boolean },
 ): boolean {
   "worklet";
-  return (direction === "right" && !allows.settle) || (direction === "up" && !allows.snooze);
+  return (
+    (direction === "right" && !allows.settle) ||
+    (direction === "up" && !allows.snooze) ||
+    (direction === "left" && !allows.skip)
+  );
 }
 
 /**
@@ -187,6 +191,11 @@ export function ceoCardAllows(card: CeoAnyCard): CeoCardAllows {
     reply,
     replyOff: reply ? null : question.answeredBy === "thread" ? "thread" : "choices",
   };
+}
+
+/** A card's actions on a device that may only watch this machine: none that answer it. */
+export function ceoWatchOnly(allows: CeoCardAllows): CeoCardAllows {
+  return { ...allows, settle: false, snooze: false, reply: false };
 }
 
 /**

@@ -19,6 +19,8 @@ export function CeoFixedActions(props: {
   readonly settleLabel: string;
   readonly replying: boolean;
   readonly allows: CeoCardAllows;
+  /** False on a device that may only watch this machine: only Open works. */
+  readonly canAct: boolean;
   readonly onSettle: () => void;
   readonly onSnooze: () => void;
   readonly onSkip: () => void;
@@ -27,8 +29,10 @@ export function CeoFixedActions(props: {
 }) {
   const gt = useGT();
   const { allows } = props;
-  const inThread =
-    allows.replyOff === "unread"
+  const watchOnly = gt`Only someone who can run agents on this machine can answer cards.`;
+  const inThread = !props.canAct
+    ? watchOnly
+    : allows.replyOff === "unread"
       ? // Untranslated on purpose: the server's refusal, word for word.
         CEO_QUESTION_UNREAD_REASON
       : allows.replyOff === "approval"
@@ -43,11 +47,13 @@ export function CeoFixedActions(props: {
         hint={
           allows.settle
             ? undefined
-            : props.factory === true
-              ? gt`A factory card has no thread to settle. Answer it or skip it.`
-              : allows.replyOff === "approval" || allows.replyOff === "unread"
-                ? inThread
-                : gt`It waits on your answer. Answer or snooze it first.`
+            : !props.canAct
+              ? watchOnly
+              : props.factory === true
+                ? gt`A factory card has no thread to settle. Answer it or skip it.`
+                : allows.replyOff === "approval" || allows.replyOff === "unread"
+                  ? inThread
+                  : gt`It waits on your answer. Answer or snooze it first.`
         }
         onPress={props.onSettle}
       />
@@ -58,7 +64,7 @@ export function CeoFixedActions(props: {
         hint={
           allows.snooze
             ? gt`Snoozes until 8 AM tomorrow.`
-            : props.factory === true
+            : props.factory === true && props.canAct
               ? gt`A factory card can't be snoozed. Skip it for now.`
               : inThread
         }
@@ -67,7 +73,8 @@ export function CeoFixedActions(props: {
       <FixedAction
         icon="arrow.uturn.forward"
         label={gt({ context: "verb, move a card to the back" })`Skip`}
-        hint={gt`Moves the card to the back of the line.`}
+        disabled={!props.canAct}
+        hint={props.canAct ? gt`Moves the card to the back of the line.` : watchOnly}
         onPress={props.onSkip}
       />
       <FixedAction
@@ -86,11 +93,13 @@ export function CeoFixedActions(props: {
         selected={props.replying}
         disabled={!allows.reply}
         hint={
-          allows.replyOff === null
-            ? undefined
-            : allows.replyOff === "choices"
-              ? gt`This question takes one of its choices.`
-              : inThread
+          !props.canAct
+            ? watchOnly
+            : allows.replyOff === null
+              ? undefined
+              : allows.replyOff === "choices"
+                ? gt`This question takes one of its choices.`
+                : inThread
         }
         onPress={props.onReply}
       />

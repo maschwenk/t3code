@@ -8,6 +8,7 @@ import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { relativeTime } from "../../lib/time";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { inertAskMarkdown, isAskBodyLink } from "./askMarkdown";
 import { Choice, DecorativeIcon, OutsideEffect } from "./CeoCardContent";
 import {
   type CeoCardChoice,
@@ -122,6 +123,8 @@ function useTaskKindLabel(): (kind: FactoryTaskKind) => string {
 export function CeoFactoryCardContent(props: {
   readonly card: CeoFactoryCard;
   readonly onChoice: (choice: CeoCardChoice) => void;
+  /** On a device that may only watch this machine: the card reads, but its options don't act. */
+  readonly disabled: boolean;
 }) {
   const gt = useGT();
   const nowMs = useNowMinuteMs();
@@ -157,7 +160,13 @@ export function CeoFactoryCardContent(props: {
         {card.title}
       </AppText>
       {card.body.trim() === "" ? null : (
-        <SelectableMarkdownText markdown={card.body} textStyle={markdownStyles.nativeTextStyle} />
+        <SelectableMarkdownText
+          markdown={inertAskMarkdown(card.body)}
+          textStyle={markdownStyles.nativeTextStyle}
+          onLinkPress={(href) => {
+            if (isAskBodyLink(href)) void tryOpenWebLink(href, "external-link");
+          }}
+        />
       )}
       {card.tasks.length === 0 ? null : (
         <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
@@ -201,6 +210,7 @@ export function CeoFactoryCardContent(props: {
               choice={choice}
               explanation={null}
               outsideSaidAbove={sharedOutside !== null}
+              disabled={props.disabled}
               onPress={() => props.onChoice(choice)}
             />
           ))}
