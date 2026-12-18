@@ -44,6 +44,9 @@ export function useCeoVoiceActionVisit(
 ): (action: CeoVoiceAction) => void {
   const recordVisit = useRecordThreadVisit();
   return (action) => {
-    if (action.outcome === "pending") recordVisit(scopeThreadRef(environmentId, action.threadId));
+    // A factory answer names its project's lead thread, which the user did not look at.
+    if (action.outcome === "pending" && action.askId === undefined) {
+      recordVisit(scopeThreadRef(environmentId, action.threadId));
+    }
   };
 }

@@ -1,10 +1,15 @@
-import type {
-  CeoActResult,
-  CeoCard,
-  CeoCardAction,
-  CeoLine,
-  CeoLooseEnd,
-  CeoPendingAction,
+import {
+  type CeoActResult,
+  type CeoAnyCard,
+  type CeoCard,
+  type CeoCardAction,
+  ceoCardId,
+  type CeoFactoryCard,
+  type CeoLine,
+  ceoLineCards,
+  type CeoLooseEnd,
+  type CeoPendingAction,
+  isCeoFactoryCard,
 } from "@t3tools/contracts";
 
 /** Where a released card goes. Down leaves the card view; the others act on the card. */
@@ -87,9 +92,42 @@ export function ceoSwipeAction(direction: Exclude<CeoSwipeDirection, "down">): C
   }
 }
 
-/** One card's identity: the same thread in a new state is a new card. */
-export function ceoCardKey(card: Pick<CeoCard, "threadId" | "briefKey">): string {
-  return `${card.threadId}\n${card.briefKey}`;
+/** One card's identity: the same thread, or factory ask, in a new state is a new card. */
+export function ceoCardKey(card: CeoAnyCard): string {
+  return isCeoFactoryCard(card)
+    ? `${card.askId}\n${card.cardKey}`
+    : `${card.threadId}\n${card.briefKey}`;
+}
+
+/** The card an undo entry is about: its factory ask, or its thread. */
+export const ceoPendingCardId = (pending: Pick<CeoPendingAction, "askId" | "threadId">) =>
+  pending.askId ?? pending.threadId;
+
+/** The project, then the task when the factory card is about one. */
+export const ceoFactoryHeading = (card: CeoFactoryCard) =>
+  card.taskTitle === null ? card.projectTitle : `${card.projectTitle} · ${card.taskTitle}`;
+
+/** What a factory card's fixed option says, translated; null keeps the server's English. */
+export type CeoFactoryOptionText = (
+  card: CeoFactoryCard,
+  key: string,
+) => { readonly label: string; readonly outsideEffect: string | null } | null;
+
+/** A factory card's options as answer buttons. Each one only tells the factory, never a thread. */
+export function ceoFactoryChoices(
+  card: CeoFactoryCard,
+  text: CeoFactoryOptionText,
+): ReadonlyArray<CeoCardChoice> {
+  return card.options.map((option, index) => {
+    const shown = text(card, option.key);
+    return {
+      label: shown?.label ?? option.label,
+      action: { kind: "option", index },
+      recommended: option.key === card.recommended,
+      message: null,
+      outsideEffect: shown === null ? option.outsideEffect : shown.outsideEffect,
+    };
+  });
 }
 
 export interface CeoCardChoice {
@@ -122,7 +160,16 @@ export interface CeoCardAllows {
   readonly replyOff: "unread" | "approval" | "thread" | "choices" | null;
 }
 
-export function ceoCardAllows(card: CeoCard): CeoCardAllows {
+export function ceoCardAllows(card: CeoAnyCard): CeoCardAllows {
+  // A factory card has no thread to settle or snooze; some take a typed answer for the lead.
+  if (isCeoFactoryCard(card)) {
+    return {
+      settle: false,
+      snooze: false,
+      reply: card.acceptsText,
+      replyOff: card.acceptsText ? null : "choices",
+    };
+  }
   if (card.questionUnread) {
     return { settle: false, snooze: false, reply: false, replyOff: "unread" };
   }
@@ -304,7 +351,14 @@ export function ceoUndoDeadlineMs(
 export type CeoTallyKind = "sent" | "settled" | "snoozed" | "skipped";
 
 /** How an action counts in the wrap-up, judged by what the card offered when the user acted. */
-export function ceoTallyKind(action: CeoCardAction, card: CeoCard): CeoTallyKind | null {
+export function ceoTallyKind(action: CeoCardAction, card: CeoAnyCard): CeoTallyKind | null {
+  if (isCeoFactoryCard(card)) {
+    return action.kind === "skip"
+      ? "skipped"
+      : action.kind === "option" || action.kind === "reply"
+        ? "sent"
+        : null;
+  }
   switch (action.kind) {
     case "settle":
       return "settled";
@@ -378,9 +432,9 @@ export interface CeoSession {
    * change under the user's finger. It goes when the user acts on it, the line skips it, or it
    * leaves the line.
    */
-  readonly shown: CeoCard["threadId"] | null;
-  /** A thread the user is bringing back with undo; its card takes the front once it is back. */
-  readonly returning: CeoCard["threadId"] | null;
+  readonly shown: string | null;
+  /** A card (`ceoCardId`) the user is bringing back with undo; it takes the front once it is back. */
+  readonly returning: string | null;
 }
 
 export const EMPTY_CEO_SESSION: CeoSession = {
@@ -448,12 +502,13 @@ function withoutMember<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
 /** Whether the line shows what the action did, so the card can follow the line again. */
 function accountedFor(line: CeoLine, cardKey: string, hidden: CeoHiddenCard): boolean {
   if (hidden.phase === "acting") return false;
-  const inLine = line.cards.some((card) => ceoCardKey(card) === cardKey);
+  const cards = ceoLineCards(line);
+  const inLine = cards.some((card) => ceoCardKey(card) === cardKey);
   if (!inLine) return true;
   if (hidden.phase === "pending") {
     return line.pending.some((action) => action.actionId === hidden.actionId);
   }
-  const last = line.cards[line.cards.length - 1];
+  const last = cards[cards.length - 1];
   return last !== undefined && last.skipped && ceoCardKey(last) === cardKey;
 }
 
@@ -471,8 +526,12 @@ function movedCard(state: CeoSession, cardKey: string, clientActionId: string): 
 }
 
 /** A card whose action was turned down or failed comes back to the front, where it was. */
-function backInFront(state: CeoSession, cardKey: string): CeoCard["threadId"] | null {
-  return state.line?.cards.find((card) => ceoCardKey(card) === cardKey)?.threadId ?? state.shown;
+function backInFront(state: CeoSession, cardKey: string): string | null {
+  const card =
+    state.line === null
+      ? undefined
+      : ceoLineCards(state.line).find((each) => ceoCardKey(each) === cardKey);
+  return card === undefined ? state.shown : ceoCardId(card);
 }
 
 /**
@@ -486,15 +545,16 @@ function keepShown(state: CeoSession): CeoSession {
   let shown = state.shown;
   if (returning !== null) {
     const back = returning;
-    if (line.cards.some((card) => card.threadId === back)) {
+    if (ceoLineCards(line).some((card) => ceoCardId(card) === back)) {
       shown = back;
       returning = null;
-    } else if (!line.pending.some((action) => action.threadId === back)) {
+    } else if (!line.pending.some((action) => ceoPendingCardId(action) === back)) {
       // The undo came too late, or the thread moved on: nothing comes back.
       returning = null;
     }
   }
-  shown = ceoVisibleCards(line, { ...state, shown })[0]?.threadId ?? null;
+  const first = ceoVisibleCards(line, { ...state, shown })[0];
+  shown = first === undefined ? null : ceoCardId(first);
   return shown === state.shown && returning === state.returning
     ? state
     : { ...state, shown, returning };
@@ -577,7 +637,11 @@ function ceoSessionStep(state: CeoSession, event: CeoSessionEvent): CeoSession {
       const undoing = new Set(state.undoing);
       undoing.add(event.actionId);
       const undone = state.line?.pending.find((action) => action.actionId === event.actionId);
-      return { ...state, undoing, returning: undone?.threadId ?? state.returning };
+      return {
+        ...state,
+        undoing,
+        returning: undone === undefined ? state.returning : ceoPendingCardId(undone),
+      };
     }
     case "undoAnswered": {
       const answered = {
@@ -602,17 +666,17 @@ function ceoSessionStep(state: CeoSession, event: CeoSessionEvent): CeoSession {
  * are left out, skipped ones wait at the back, and the card on screen stays in front unless the
  * line has skipped it.
  */
-export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArray<CeoCard> {
-  const front: CeoCard[] = [];
-  const back: CeoCard[] = [];
-  for (const card of line.cards) {
+export function ceoVisibleCards(line: CeoLine, session: CeoSession): ReadonlyArray<CeoAnyCard> {
+  const front: CeoAnyCard[] = [];
+  const back: CeoAnyCard[] = [];
+  for (const card of ceoLineCards(line)) {
     const hidden = session.hidden.get(ceoCardKey(card));
     if (hidden === undefined) front.push(card);
     else if (hidden.phase === "skipped" || (hidden.phase === "acting" && hidden.skip)) {
       back.push(card);
     }
   }
-  const shown = front.findIndex((card) => card.threadId === session.shown && !card.skipped);
+  const shown = front.findIndex((card) => ceoCardId(card) === session.shown && !card.skipped);
   if (shown > 0) front.unshift(...front.splice(shown, 1));
   return back.length === 0 ? front : [...front, ...back];
 }
@@ -680,7 +744,7 @@ export const NO_CEO_CHIMES: CeoChimes = { shown: null, seen: new Set(), count: 0
  * does a card coming back after an undo or a refused action.
  */
 export function ceoChimeStep(state: CeoChimes, line: CeoLine): CeoChimes {
-  const cards = line.cards;
+  const cards = ceoLineCards(line);
   const keys = cards.map(ceoCardKey);
   const fresh = keys.filter((key) => !state.seen.has(key));
   if (state.shown === cards.length && fresh.length === 0) return state;

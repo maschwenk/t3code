@@ -17,7 +17,7 @@ export interface CeoModeView {
 const NOTHING_YET: CeoModeView = { line: null, fleet: null };
 
 /**
- * CEO mode's stream and its two card calls. Readers of `live` share one `ceo.subscribe`, which
+ * CEO mode's stream and its card calls. Readers of `live` share one `ceo.subscribe`, which
  * ends with `CeoModeError` when the Labs switch is turned off; it is dropped as soon as nothing
  * reads it, so turning the switch back on starts a fresh one.
  */
@@ -46,6 +46,10 @@ export function createCeoModeAtoms<R, E>(
     act: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:ceo:act",
       tag: WS_METHODS.ceoAct,
+    }),
+    factoryAct: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:ceo:factory-act",
+      tag: WS_METHODS.ceoFactoryAct,
     }),
     undo: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:ceo:undo",

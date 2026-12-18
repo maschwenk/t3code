@@ -3,8 +3,15 @@ import {
   type CeoActInput,
   type CeoBriefContent,
   type CeoBriefOption,
+  ceoCardId,
+  type CeoFactoryActInput,
+  type CeoFactoryCard,
   type CeoFleetStats,
   type CeoLine,
+  ceoLineCards,
+  type FactoryAskId,
+  type FactoryProjectId,
+  type FactoryTaskId,
   type CeoStreamItem,
   type ModelSelection,
   type OrchestrationV2Command,
@@ -19,6 +26,7 @@ import {
   type ThreadPullRequestLink,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -36,6 +44,9 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { Factory } from "../factory/Factory.ts";
+import * as FactoryLive from "../factory/FactoryLive.ts";
+import * as FactoryStore from "../factory/FactoryStore.ts";
 import * as NextStepOffers from "../persistence/NextStepOffers.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BriefWriter from "./BriefWriter.ts";
@@ -46,6 +57,10 @@ import * as CeoThreadSource from "./CeoThreadSource.ts";
 import { HOME_PROJECT, minutesAgo, NOW_MS, runningShell, threadShell } from "./testkit.ts";
 
 const MINUTE = 60_000;
+const FACTORY_WORKER = createModelSelection(
+  ProviderInstanceId.make("gateway"),
+  "deepseek-v4.1-flash",
+);
 
 interface Sent {
   readonly command: OrchestrationV2Command;
@@ -429,6 +444,8 @@ function layerCeoMode(
     readonly lastingFallbacks?: boolean;
     /** The model that writes briefs, instead of the default one. */
     readonly briefModel?: ModelSelection;
+    /** The agent factory's Labs switch; off unless a test turns it on. */
+    readonly factory?: boolean;
   } = {},
 ) {
   return CeoMode.layer.pipe(
@@ -450,12 +467,17 @@ function layerCeoMode(
           options.sendDelay,
           options.fullRead,
         ),
+        FactoryLive.layer.pipe(
+          Layer.provide(FactoryStore.layer),
+          Layer.provide(NodeCrypto.layerSecureRandom),
+        ),
       ),
     ),
     Layer.provideMerge(
       layerSettings({
         ceoModeEnabled: options.enabled ?? true,
         ceoReadAheadDepth: options.readAheadDepth ?? 2,
+        factory: { enabled: options.factory ?? false, workerModel: FACTORY_WORKER },
         ...(options.briefModel === undefined ? {} : { ceoBriefModelSelection: options.briefModel }),
       }),
     ),
@@ -471,6 +493,7 @@ const withCeoMode = <A, E>(
     E,
     | CeoMode.CeoMode
     | World
+    | Factory
     | CeoStore.CeoStore
     | NextStepOffers.NextStepOfferLog
     | ServerSettings.ServerSettingsService
@@ -2077,5 +2100,475 @@ describe("CeoMode", () => {
           { readAheadDepth: 3, gate: never, fullRead },
         );
       }),
+  );
+});
+
+const LEAD = ThreadId.make("thread:lead");
+const WORKER = ThreadId.make("thread:worker");
+const REVIEWER = ThreadId.make("thread:reviewer");
+const REVIEW_MODEL = createModelSelection(
+  ProviderInstanceId.make("claudeAgent"),
+  "claude-opus-5-5",
+);
+
+/** A factory project led by `LEAD` whose split of `keys` waits on the user. */
+const proposedProject = Effect.fn("test.proposedProject")(function* (
+  keys: ReadonlyArray<string>,
+  lead: ThreadId = LEAD,
+  summary?: string,
+) {
+  const factory = yield* Factory;
+  const project = yield* factory.createProject({
+    title: "Billing revamp",
+    document: { kind: "file", location: "/docs/billing.md" },
+    projectId: HOME_PROJECT,
+  });
+  yield* factory.setLeadThread(project.id, lead);
+  const proposed = yield* factory.proposeTasks(
+    { threadId: lead },
+    {
+      tasks: keys.map((key) => ({
+        key,
+        title: `Do ${key}`,
+        kind: "feature" as const,
+        complexity: "normal" as const,
+        brief: `Brief for ${key}`,
+      })),
+      ...(summary === undefined ? {} : { summary }),
+    },
+  );
+  if (proposed.askId === null) return yield* Effect.die("a split always opens its approval");
+  return {
+    projectId: project.id,
+    askId: proposed.askId,
+    taskIds: proposed.tasks.map((task) => task.id),
+  };
+});
+
+const runningProject = Effect.fn("test.runningProject")(function* (
+  keys: ReadonlyArray<string>,
+  mode: "start" | "start_full_stop" = "start",
+  lead: ThreadId = LEAD,
+) {
+  const factory = yield* Factory;
+  const project = yield* proposedProject(keys, lead);
+  yield* factory.answerAsk({ askId: project.askId, optionKey: mode });
+  return project;
+});
+
+/** A queued task through its pull request, green checks and an approving review. */
+const approvedTask = Effect.fn("test.approvedTask")(function* (
+  taskId: FactoryTaskId,
+  worker: ThreadId = WORKER,
+  reviewer: ThreadId = REVIEWER,
+) {
+  const factory = yield* Factory;
+  yield* factory.startAttempt(taskId, { threadId: worker, model: FACTORY_WORKER });
+  yield* factory.submitResult(
+    { threadId: worker },
+    { pullRequestUrl: "https://example.test/pr/7", headSha: "abc123", summary: "Did it." },
+  );
+  yield* factory.transitionTask(taskId, "in_review");
+  yield* factory.startReview(taskId, { threadId: reviewer, model: REVIEW_MODEL });
+  yield* factory.recordVerdict({ threadId: reviewer }, { verdict: "approve", reasons: "ok" });
+});
+
+const factoryCardsOf = (line: CeoLine) => line.factory ?? [];
+
+const factoryTap = (
+  card: CeoFactoryCard,
+  action: CeoFactoryActInput["action"],
+  clientActionId: string,
+): CeoFactoryActInput => ({
+  askId: card.askId,
+  cardKey: card.cardKey,
+  action,
+  via: "tap",
+  source: "web",
+  clientActionId,
+});
+
+/** The factory card for `askId` once the line shows it. */
+const factoryCardWhere = (ceo: CeoMode.CeoMode["Service"], askId: FactoryAskId) =>
+  deliverChanges.pipe(
+    Effect.andThen(
+      lineWhere(ceo, (line) => factoryCardsOf(line).some((card) => card.askId === askId)),
+    ),
+    Effect.map((line) => factoryCardsOf(line).find((card) => card.askId === askId)!),
+  );
+
+/** Lets an answer's undo window pass and the factory's events reach CTO mode. */
+const commitAnswers = TestClock.adjust("6 seconds").pipe(Effect.andThen(deliverChanges));
+
+const askOf = (askId: FactoryAskId, taskId: FactoryTaskId | null, projectId: FactoryProjectId) =>
+  Effect.gen(function* () {
+    const factory = yield* Factory;
+    if (taskId !== null) {
+      return (yield* factory.getTask({ taskId })).asks.find((ask) => ask.id === askId)!;
+    }
+    const snapshot = yield* factory.snapshot;
+    return snapshot.asks.find((ask) => ask.id === askId && ask.projectId === projectId)!;
+  });
+
+describe("CeoMode factory cards", () => {
+  it.effect(
+    "puts a split approval ahead of stalled threads and starts the project once the answer commits",
+    () =>
+      withCeoMode(
+        [finished("a", 1)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const factory = yield* Factory;
+          yield* open(ceo);
+          const project = yield* proposedProject(
+            ["schema", "api"],
+            LEAD,
+            "Covers invoices. Leaves out refunds. Adds a migration.",
+          );
+          const card = yield* factoryCardWhere(ceo, project.askId);
+          assert.strictEqual(card.kind, "split_approval");
+          assert.strictEqual(card.projectTitle, "Billing revamp");
+          // The lead's summary shows above the tasks, not the ask body's own task list.
+          assert.strictEqual(card.body, "Covers invoices. Leaves out refunds. Adds a migration.");
+          assert.strictEqual(card.leadThreadId, LEAD);
+          assert.deepStrictEqual(
+            card.tasks.map((task) => [task.title, task.kind, task.model]),
+            [
+              ["Do schema", "feature", "deepseek-v4.1-flash"],
+              ["Do api", "feature", "deepseek-v4.1-flash"],
+            ],
+          );
+          assert.deepStrictEqual(
+            card.options.map((option) => option.key),
+            ["start", "start_full_stop", "redo", "cancel"],
+          );
+          assert.strictEqual(card.recommended, "start");
+          const line = yield* lineWhere(ceo, (next) => next.cards.length === 1);
+          assert.deepStrictEqual(ceoLineCards(line).map(ceoCardId), [project.askId, "a"]);
+          assert.strictEqual(line.toGo, 2);
+
+          const result = yield* ceo.factoryAct(
+            factoryTap(card, { kind: "option", key: "start_full_stop" }, "split-1"),
+          );
+          assert.strictEqual(result.outcome, "pending");
+          const held = yield* lineWhere(ceo, (next) => next.pending.length === 1);
+          assert.deepStrictEqual(factoryCardsOf(held), []);
+          assert.deepStrictEqual(
+            held.pending.map((pending) => [pending.askId, pending.threadId, pending.summary]),
+            [[project.askId, LEAD, "Start as full stop"]],
+          );
+          // Nothing reaches the factory inside the undo window.
+          assert.strictEqual(
+            (yield* factory.getProject(project.projectId)).state,
+            "awaiting_split_approval",
+          );
+
+          yield* commitAnswers;
+          const after = yield* lineWhere(
+            ceo,
+            (next) =>
+              next.pending.length === 0 &&
+              next.notes.some((note) => note.askId === project.askId && note.kind === "sent"),
+          );
+          assert.deepStrictEqual(factoryCardsOf(after), []);
+          assert.strictEqual(after.toGo, 1);
+          const started = yield* factory.getProject(project.projectId);
+          assert.strictEqual(started.state, "running");
+          assert.strictEqual(started.mergeMode, "full_stop");
+        }),
+        { factory: true },
+      ),
+  );
+
+  it.effect("takes a typed answer to a decision and drops a card the factory withdraws", () =>
+    withCeoMode(
+      [],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const factory = yield* Factory;
+        yield* open(ceo);
+        const project = yield* runningProject(["schema"]);
+        const taskId = project.taskIds[0]!;
+        const decision = yield* factory.openAsk({
+          projectId: project.projectId,
+          taskId,
+          kind: "decision",
+          title: "Which date format do invoices use?",
+          body: "The doc says both ISO and US dates.",
+          options: [
+            { key: "iso", label: "Use ISO dates" },
+            { key: "us", label: "Use US dates" },
+          ],
+          recommended: "iso",
+        });
+        const card = yield* factoryCardWhere(ceo, decision.id);
+        assert.strictEqual(card.taskTitle, "Do schema");
+        assert.strictEqual(card.acceptsText, true);
+        assert.deepStrictEqual(
+          card.options.map((option) => option.outsideEffect),
+          [null, null],
+        );
+        const typed = yield* ceo.factoryAct(
+          factoryTap(card, { kind: "reply", text: "ISO, but show US dates in emails" }, "typed-1"),
+        );
+        assert.strictEqual(typed.outcome, "pending");
+        yield* commitAnswers;
+        const answered = yield* askOf(decision.id, taskId, project.projectId);
+        assert.strictEqual(answered.status, "answered");
+        assert.deepStrictEqual(
+          [answered.answer?.optionKey, answered.answer?.text, answered.answer?.by],
+          [null, "ISO, but show US dates in emails", "user"],
+        );
+
+        const second = yield* factory.openAsk({
+          projectId: project.projectId,
+          taskId: null,
+          kind: "decision",
+          title: "Keep the old export?",
+          body: "Nothing reads it.",
+          options: [
+            { key: "keep", label: "Keep it" },
+            { key: "drop", label: "Drop it" },
+          ],
+          recommended: null,
+        });
+        yield* factoryCardWhere(ceo, second.id);
+        yield* factory.withdrawAsk(second.id);
+        yield* deliverChanges;
+        const gone = yield* lineWhere(ceo, (next) => factoryCardsOf(next).length === 0);
+        assert.strictEqual(gone.toGo, 0);
+      }),
+      { factory: true },
+    ),
+  );
+
+  it.effect(
+    "answers an approval, holds then merges a pull request, and picks a failed proof's option",
+    () =>
+      withCeoMode(
+        [],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const factory = yield* Factory;
+          yield* open(ceo);
+
+          const fullStop = yield* runningProject(["export"], "start_full_stop");
+          const mergeTask = fullStop.taskIds[0]!;
+          yield* approvedTask(mergeTask);
+          yield* factory.transitionTask(mergeTask, "awaiting_merge");
+          const mergeAsk = (yield* factory.getTask({ taskId: mergeTask })).asks.find(
+            (ask) => ask.kind === "merge" && ask.status === "open",
+          )!;
+          const mergeCard = yield* factoryCardWhere(ceo, mergeAsk.id);
+          assert.strictEqual(mergeCard.pullRequestUrl, "https://example.test/pr/7");
+          assert.deepStrictEqual(
+            mergeCard.options.map((option) => option.key),
+            ["merge", "hold"],
+          );
+          yield* ceo.factoryAct(factoryTap(mergeCard, { kind: "option", key: "hold" }, "hold-1"));
+          yield* commitAnswers;
+          yield* lineWhere(ceo, (next) => factoryCardsOf(next).length === 0);
+          assert.strictEqual(
+            (yield* factory.getTask({ taskId: mergeTask })).task.state,
+            "awaiting_merge",
+          );
+          // The way back from hold: the card returns, and this time it merges.
+          yield* factory.reopenAsk({ askId: mergeAsk.id });
+          const reopened = yield* factoryCardWhere(ceo, mergeAsk.id);
+          yield* ceo.factoryAct(factoryTap(reopened, { kind: "option", key: "merge" }, "merge-1"));
+          yield* commitAnswers;
+          assert.strictEqual((yield* factory.getTask({ taskId: mergeTask })).task.state, "merging");
+
+          const approval = yield* factory.openAsk({
+            projectId: fullStop.projectId,
+            taskId: null,
+            kind: "approval",
+            title: "Post the release note as you?",
+            body: "Posts “Billing v2 is live” to #general.",
+            options: [],
+            recommended: null,
+          });
+          const approvalCard = yield* factoryCardWhere(ceo, approval.id);
+          assert.deepStrictEqual(
+            approvalCard.options.map((option) => [option.key, option.outsideEffect !== null]),
+            [
+              ["approve", true],
+              ["deny", true],
+            ],
+          );
+          yield* ceo.factoryAct(
+            factoryTap(approvalCard, { kind: "option", key: "approve" }, "approve-1"),
+          );
+          yield* commitAnswers;
+          assert.strictEqual(
+            (yield* askOf(approval.id, null, fullStop.projectId)).answer?.optionKey,
+            "approve",
+          );
+
+          const fullSend = yield* runningProject(
+            ["ledger"],
+            "start",
+            ThreadId.make("thread:lead-2"),
+          );
+          const proofTask = fullSend.taskIds[0]!;
+          yield* approvedTask(
+            proofTask,
+            ThreadId.make("thread:worker-2"),
+            ThreadId.make("thread:reviewer-2"),
+          );
+          yield* factory.transitionTask(proofTask, "merging");
+          yield* factory.recordMerge(proofTask, "f00dcafe");
+          yield* factory.startReview(proofTask, { threadId: REVIEWER, model: REVIEW_MODEL });
+          yield* factory.recordVerdict(
+            { threadId: REVIEWER },
+            { verdict: "changes_requested", reasons: "The ledger total is off by one cent." },
+          );
+          const proofAsk = (yield* factory.getTask({ taskId: proofTask })).asks.find(
+            (ask) => ask.kind === "failed_proof",
+          )!;
+          const proofCard = yield* factoryCardWhere(ceo, proofAsk.id);
+          assert.strictEqual(proofCard.body, "The ledger total is off by one cent.");
+          assert.strictEqual(proofCard.acceptsText, false);
+          const typed = yield* ceo.factoryAct(
+            factoryTap(proofCard, { kind: "reply", text: "just retry" }, "proof-typed"),
+          );
+          assert.strictEqual(typed.outcome, "stale");
+          yield* ceo.factoryAct(
+            factoryTap(proofCard, { kind: "option", key: "investigate" }, "proof-1"),
+          );
+          yield* commitAnswers;
+          assert.strictEqual(
+            (yield* askOf(proofAsk.id, proofTask, fullSend.projectId)).answer?.optionKey,
+            "investigate",
+          );
+        }),
+        { factory: true },
+      ),
+  );
+
+  it.effect(
+    "orders approvals first and other asks among waiting threads by age, and sends a skip to the back",
+    () =>
+      withCeoMode(
+        [asking, finished("done", 2)],
+        Effect.gen(function* () {
+          const ceo = yield* CeoMode.CeoMode;
+          const factory = yield* Factory;
+          yield* open(ceo);
+          const project = yield* runningProject(["schema"]);
+          const decision = yield* factory.openAsk({
+            projectId: project.projectId,
+            taskId: null,
+            kind: "decision",
+            title: "Which currency first?",
+            body: "",
+            options: [
+              { key: "usd", label: "Start with dollars" },
+              { key: "eur", label: "Start with euros" },
+            ],
+            recommended: null,
+          });
+          yield* TestClock.adjust("1 minute");
+          const approval = yield* factory.openAsk({
+            projectId: project.projectId,
+            taskId: null,
+            kind: "approval",
+            title: "Create the payments key?",
+            body: "Creates a live key in the payments dashboard.",
+            options: [],
+            recommended: null,
+          });
+          yield* factoryCardWhere(ceo, approval.id);
+          const line = yield* lineWhere(
+            ceo,
+            (next) => factoryCardsOf(next).length === 2 && next.cards.length === 2,
+          );
+          // The asking thread waited five minutes, longer than the decision.
+          assert.deepStrictEqual(ceoLineCards(line).map(ceoCardId), [
+            approval.id,
+            "asking",
+            decision.id,
+            "done",
+          ]);
+
+          const approvalCard = factoryCardsOf(line).find((card) => card.askId === approval.id)!;
+          assert.deepStrictEqual(
+            yield* ceo.factoryAct(factoryTap(approvalCard, { kind: "skip" }, "skip-1")),
+            { outcome: "done" },
+          );
+          const skipped = yield* lineWhere(ceo, (next) =>
+            factoryCardsOf(next).some((card) => card.skipped),
+          );
+          assert.deepStrictEqual(ceoLineCards(skipped).map(ceoCardId), [
+            "asking",
+            decision.id,
+            "done",
+            approval.id,
+          ]);
+
+          // A paused project's cards wait off the line until it resumes.
+          yield* factory.setProjectState({ projectId: project.projectId, action: "pause" });
+          yield* deliverChanges;
+          yield* lineWhere(ceo, (next) => factoryCardsOf(next).length === 0);
+          yield* factory.setProjectState({ projectId: project.projectId, action: "resume" });
+          yield* deliverChanges;
+          yield* lineWhere(ceo, (next) => factoryCardsOf(next).length === 2);
+        }),
+        { factory: true },
+      ),
+  );
+
+  it.effect("undoes an answer inside its window and refuses one on a card that changed", () =>
+    withCeoMode(
+      [],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        const factory = yield* Factory;
+        yield* open(ceo);
+        const project = yield* proposedProject(["schema"]);
+        const card = yield* factoryCardWhere(ceo, project.askId);
+        const result = yield* ceo.factoryAct(
+          factoryTap(card, { kind: "option", key: "cancel" }, "cancel-1"),
+        );
+        assert.strictEqual(result.outcome, "pending");
+        if (result.outcome !== "pending") return;
+        assert.deepStrictEqual(yield* ceo.undo({ actionId: result.actionId }), {
+          outcome: "undone",
+        });
+        yield* commitAnswers;
+        const back = yield* lineWhere(ceo, (next) => factoryCardsOf(next).length === 1);
+        assert.ok(
+          back.notes.some((note) => note.askId === project.askId && note.kind === "undone"),
+        );
+        assert.strictEqual(
+          (yield* factory.getProject(project.projectId)).state,
+          "awaiting_split_approval",
+        );
+
+        const stale = yield* ceo.factoryAct({
+          ...factoryTap(card, { kind: "option", key: "start" }, "start-old"),
+          cardKey: `${card.askId}|2026-01-01T00:00:00.000Z`,
+        });
+        assert.strictEqual(stale.outcome, "stale");
+        const missing = yield* ceo.factoryAct(
+          factoryTap(card, { kind: "option", key: "ship" }, "start-missing"),
+        );
+        assert.strictEqual(missing.outcome, "stale");
+      }),
+      { factory: true },
+    ),
+  );
+
+  it.effect("shows no factory cards while the factory is off", () =>
+    withCeoMode(
+      [finished("a", 1)],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        yield* open(ceo);
+        const line = yield* lineWhere(ceo, (next) => next.cards.length === 1);
+        assert.strictEqual(line.factory, undefined);
+        assert.strictEqual(line.toGo, 1);
+      }),
+    ),
   );
 });

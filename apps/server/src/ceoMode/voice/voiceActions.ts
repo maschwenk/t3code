@@ -1,8 +1,12 @@
 import {
+  type CeoAnyCard,
   type CeoCard,
   type CeoCardAction,
+  type CeoFactoryAction,
+  type CeoFactoryCard,
   type CeoSnoozeAfter,
   CEO_QUESTION_UNREAD_REASON,
+  isCeoFactoryCard,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -21,6 +25,8 @@ export interface VoiceToolCall {
 export interface VoiceAct {
   readonly action: CeoCardAction;
   readonly readback: string;
+  /** On a factory card, the `ceo.factoryAct` it is; `action` then says the same in card terms. */
+  readonly factory?: CeoFactoryAction;
 }
 
 export interface VoicePlan {
@@ -210,6 +216,92 @@ function withOutsideEffect(act: VoiceAct, card: CeoCard): VoiceAct {
   return effect === "" ? act : { ...act, readback: `${sentence(act.readback)} ${effect}` };
 }
 
+const NOT_ON_FACTORY_CARDS =
+  "A factory card can't be settled, snoozed or rechecked; nothing changed. Say skip to move on.";
+
+function buildFactoryAct(call: VoiceToolCall, card: CeoFactoryCard): Built {
+  switch (call.name) {
+    case "option": {
+      const input = Option.getOrNull(decodeOptionInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
+      const option = card.options[input.number - 1];
+      if (option === undefined) {
+        return {
+          problem: `The card has no option ${spokenNumber(input.number)}; nothing changed.`,
+        };
+      }
+      const effect = sentence(option.outsideEffect ?? "");
+      const readback = sentence(`Choosing option ${spokenNumber(input.number)}: ${option.label}`);
+      return {
+        act: {
+          action: { kind: "option", index: input.number - 1 },
+          factory: { kind: "option", key: option.key },
+          readback: effect === "" ? readback : `${readback} ${effect}`,
+        },
+      };
+    }
+    case "reply": {
+      const input = Option.getOrNull(decodeReplyInput(call.input));
+      const text = input?.message.trim() ?? "";
+      if (input === null || text === "") return { problem: UNREADABLE };
+      if (!card.acceptsText) {
+        return {
+          problem: "This card takes one of its options, not your own words; nothing changed.",
+        };
+      }
+      return {
+        act: {
+          action: { kind: "reply", text },
+          factory: { kind: "reply", text },
+          readback:
+            card.kind === "split_approval"
+              ? "Asking the lead to redo the split."
+              : "Sending your answer to the lead.",
+        },
+      };
+    }
+    case "skip": {
+      const input = Option.getOrNull(decodeBareInput(call.input));
+      if (input === null) return { problem: UNREADABLE };
+      return {
+        act: {
+          action: { kind: "skip" },
+          factory: { kind: "skip" },
+          readback: readbackOr(input.readback, "Skipping it."),
+        },
+      };
+    }
+    case "choice":
+      return { problem: "Pick one of the card's numbered options instead; nothing changed." };
+    default:
+      return { problem: NOT_ON_FACTORY_CARDS };
+  }
+}
+
+/** A factory card takes an option, a typed answer when it allows one, or a skip; one per request. */
+function planFactoryVoiceAction(
+  calls: ReadonlyArray<VoiceToolCall>,
+  card: CeoFactoryCard,
+): VoicePlan {
+  if (calls.some((call) => call.name === "refresh")) {
+    return { act: null, readMore: null, problems: [NOT_ON_FACTORY_CARDS] };
+  }
+  const readMore = calls.find((call) => call.name === "read_more");
+  if (readMore !== undefined) {
+    const what = Option.getOrNull(decodeReadMoreInput(readMore.input))?.what ?? "the card";
+    return { act: null, readMore: what, problems: [] };
+  }
+  const [first, ...rest] = calls.filter((call) => ACTION_TOOLS.has(call.name));
+  if (first === undefined) return { act: null, readMore: null, problems: [] };
+  const built = buildFactoryAct(first, card);
+  if ("problem" in built) return { act: null, readMore: null, problems: [built.problem] };
+  return {
+    act: built.act,
+    readMore: null,
+    problems: rest.map((call) => `I skipped the extra ${call.name} request.`),
+  };
+}
+
 /**
  * What Claude's tool calls do on the current card. The first action tool is the action; a snooze
  * right after an option or reply rides along with it, and any other action is reported as not
@@ -217,9 +309,10 @@ function withOutsideEffect(act: VoiceAct, card: CeoCard): VoiceAct {
  */
 export function planVoiceAction(
   calls: ReadonlyArray<VoiceToolCall>,
-  card: CeoCard,
+  card: CeoAnyCard,
   nowMs: number,
 ): VoicePlan {
+  if (isCeoFactoryCard(card)) return planFactoryVoiceAction(calls, card);
   // A recheck always stands alone, even if the model also proposed sending a reply.
   const refresh = calls.find((call) => call.name === "refresh");
   if (refresh) {

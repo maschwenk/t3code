@@ -211,7 +211,7 @@ function BriefNotice(props: { readonly notice: CeoBriefNotice }) {
 }
 
 /** An icon next to text that already says what it means, so screen readers skip it. */
-function DecorativeIcon(props: {
+export function DecorativeIcon(props: {
   readonly name: AppSymbolName;
   readonly size: number;
   readonly tintColorClassName?: string;
@@ -260,7 +260,7 @@ function LooseEnds(props: { readonly ends: ReadonlyArray<CeoLooseEnd> }) {
 }
 
 /** What answers do outside the thread in the user's name, always shown, with a warning mark. */
-function OutsideEffect(props: { readonly text: string }) {
+export function OutsideEffect(props: { readonly text: string }) {
   return (
     <View className="flex-row items-start gap-1.5 px-2 pt-1">
       <DecorativeIcon
@@ -275,7 +275,7 @@ function OutsideEffect(props: { readonly text: string }) {
   );
 }
 
-function Choice(props: {
+export function Choice(props: {
   readonly choice: CeoCardChoice;
   readonly explanation: string | null | undefined;
   readonly outsideSaidAbove: boolean;

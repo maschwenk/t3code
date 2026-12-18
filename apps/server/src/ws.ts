@@ -3178,6 +3178,7 @@ export const layerWsRpc = (
         [WS_METHODS.ceoSubscribe]: (_input) => ceoMode.subscribe,
         [WS_METHODS.ceoAct]: (input) => ceoMode.act(input),
         [WS_METHODS.ceoUndo]: (input) => ceoMode.undo(input),
+        [WS_METHODS.ceoFactoryAct]: (input) => ceoMode.factoryAct(input),
         [WS_METHODS.ceoVoiceConnect]: (input) => ceoVoice.connect(input),
         [WS_METHODS.ceoVoiceSend]: (input) => ceoVoice.send(input),
         [WS_METHODS.factorySubscribe]: (_input) => factory.subscribe,
