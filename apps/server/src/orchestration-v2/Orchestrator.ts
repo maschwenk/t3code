@@ -7945,7 +7945,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
       command.scheduledTaskId !== undefined;
-    if (projection.thread.snoozedUntil != null && !automaticWake) {
+    // A fallback model taking over a limited run ends the snooze that waited for that limit's reset.
+    const limitSnoozeTakenOver =
+      command.manualContinuationOfRunId !== undefined &&
+      projection.thread.limitRecovery?.snooze === true &&
+      projection.thread.limitRecovery.runId === command.manualContinuationOfRunId;
+    if (projection.thread.snoozedUntil != null && (!automaticWake || limitSnoozeTakenOver)) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
         ...projection.thread,

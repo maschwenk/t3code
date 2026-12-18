@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isDelegatedAppThread,
   MessageId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -100,13 +101,22 @@ const make = Effect.gen(function* () {
       const { thread, runs, turnItems } = yield* engine.getThreadRecords(
         event.threadId,
         ["runs", "turnItems"],
-        { turnItemTypes: ["error"], turnItemRunIds: [event.payload.id] },
+        {
+          turnItemTypes: ["error", "run_interrupt_request"],
+          turnItemRunIds: [event.payload.id],
+        },
       );
       const failed = usageLimitBlockedRun(runs, turnItems, null);
+      // Delegated threads keep the model their parent chose, and the parent already got the
+      // failure. A same-instance switch has no handoff to carry an unfinished turn.
       if (
         failed?.id !== event.payload.id ||
         thread.archivedAt !== null ||
         thread.deletedAt !== null ||
+        thread.settledOverride === "settled" ||
+        isDelegatedAppThread(thread) ||
+        fallback.instanceId === failed.modelSelection.instanceId ||
+        turnItems.some((item) => item.type === "run_interrupt_request") ||
         fallbackAlreadyRan(runs, failed, fallback)
       )
         return;

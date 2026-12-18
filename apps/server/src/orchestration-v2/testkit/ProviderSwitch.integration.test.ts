@@ -5410,6 +5410,7 @@ describe("orchestration v2 provider switching", () => {
   it.effect.each([
     { outcome: "continues on the fallback model", fallback: CLAUDE_MODEL_SELECTION },
     { outcome: "stops when the fallback is limited too", fallback: CLAUDE_MODEL_SELECTION },
+    { outcome: "wakes a thread snoozed until the reset", fallback: CLAUDE_MODEL_SELECTION },
     { outcome: "keeps failing without a fallback", fallback: null },
     {
       outcome: "keeps failing when the fallback is the limited model",
@@ -5480,8 +5481,9 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const reactor = yield* UsageLimitFallbackReactor.UsageLimitFallbackReactor;
+        const snoozedFirst = outcome === "wakes a thread snoozed until the reset";
         // Started as server.ts starts it, so the switch comes from the run's own failure event.
-        yield* reactor.start();
+        if (!snoozedFirst) yield* reactor.start();
         const testThreadId = ThreadId.make(`thread:${name}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
@@ -5524,6 +5526,24 @@ describe("orchestration v2 provider switching", () => {
             Effect.map((stored) => stored.pipe(Option.getOrThrow).event),
           );
         const limitedEnd = yield* ended();
+        if (snoozedFirst) {
+          // "Snooze until limits reset" can hide the thread before the fallback takes over.
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`command:${name}:snooze`),
+            threadId: testThreadId,
+            limitRecovery: {
+              runId: limited.id,
+              resetAt: "2026-12-21T22:46:00.000Z",
+              autoResume: false,
+              snooze: true,
+            },
+          });
+          assert.isNotNull(
+            (yield* orchestrator.getThreadProjection(testThreadId)).thread.snoozedUntil,
+          );
+          yield* reactor.handle(limitedEnd);
+        }
         const switches = fallback?.instanceId === CLAUDE_MODEL_SELECTION.instanceId;
         const lastEnd = switches ? yield* ended(limited.id) : limitedEnd;
         // The reactor's verdict on the latest failure, awaited so nothing it dispatches is missed.
@@ -5545,6 +5565,7 @@ describe("orchestration v2 provider switching", () => {
         assert.equal(continued.status, fallbackLimited ? "failed" : "completed");
         assert.deepEqual(continued.modelSelection, CLAUDE_MODEL_SELECTION);
         assert.deepEqual(after.thread.modelSelection, CLAUDE_MODEL_SELECTION);
+        assert.isTrue(after.thread.snoozedUntil == null, "a thread back at work is not snoozed");
         assert.deepEqual(
           turns.map((turn) => turn.driver),
           [CODEX_DRIVER, CLAUDE_DRIVER],
