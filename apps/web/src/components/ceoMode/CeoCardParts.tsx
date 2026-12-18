@@ -28,7 +28,7 @@ export function keyHint(
 }
 
 /** What answers do outside the thread in the user's name, marked so it can't pass for thread work. */
-export function OutsideEffect(props: { readonly id: string; readonly children: ReactNode }) {
+function OutsideEffect(props: { readonly id: string; readonly children: ReactNode }) {
   return (
     <p
       id={props.id}

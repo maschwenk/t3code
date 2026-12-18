@@ -148,7 +148,7 @@ export const factoryCardHeading = (card: CeoFactoryCard) =>
  * A factory card for the ear: where it is from, the ask, the start of its context (a split's task
  * titles instead), then each option with what it does. Links stay on the screen.
  */
-export function spokenFactoryCard(card: CeoFactoryCard): string {
+function spokenFactoryCard(card: CeoFactoryCard): string {
   const parts = [sentence(factoryCardHeading(card)), sentence(card.title)];
   if (card.kind === "split_approval") {
     const titles = card.tasks.map((task) => task.title.replace(/[.!?]+$/, ""));
