@@ -210,7 +210,7 @@ describe("FactoryEngine", () => {
         expect(agents.thread(speed.workerThreadId).model).toEqual(neon);
 
         // A red required check goes back to the worker by name, before any reviewer starts.
-        const pr = "https://forge.example.test/repo/pull/1";
+        const pr = "https://git.example.test/repo/pull/1";
         yield* factory.submitResult(
           { threadId: api.workerThreadId! },
           { pullRequestUrl: pr, headSha: "a1", summary: "Did api." },
@@ -296,8 +296,8 @@ describe("FactoryEngine", () => {
         expect((yield* taskByKey(projectId, "ui")).state).toBe("working");
 
         for (const [key, url] of [
-          ["speed", "https://forge.example.test/repo/pull/2"],
-          ["ui", "https://forge.example.test/repo/pull/3"],
+          ["speed", "https://git.example.test/repo/pull/2"],
+          ["ui", "https://git.example.test/repo/pull/3"],
         ] as const) {
           yield* submitGreen(agents, projectId, key, url, `${key}-head`);
           expect((yield* verdict(agents, projectId, key, "approve", "Good.")).state).toBe(
@@ -324,7 +324,7 @@ describe("FactoryEngine", () => {
         [{ key: "only" }],
         "start_full_stop",
       );
-      const pr = "https://forge.example.test/repo/pull/9";
+      const pr = "https://git.example.test/repo/pull/9";
       yield* submitGreen(agents, projectId, "only", pr, "h1");
       const approved = yield* verdict(agents, projectId, "only", "approve", "Good.");
       expect(approved.state).toBe("awaiting_merge");
@@ -361,7 +361,7 @@ describe("FactoryEngine", () => {
           { key: "two" },
         ]);
         const one = yield* taskByKey(projectId, "one");
-        yield* submitGreen(agents, projectId, "one", "https://forge.example.test/r/pull/1", "x1");
+        yield* submitGreen(agents, projectId, "one", "https://git.example.test/r/pull/1", "x1");
         yield* verdict(agents, projectId, "one", "changes_requested", "Rename it.");
         // The server stops after recording a worker for `two` but before its thread started.
         const two = yield* taskByKey(projectId, "two");
@@ -390,8 +390,8 @@ describe("FactoryEngine", () => {
 
         // Roles survived, so the flow continues to the end.
         for (const [key, url] of [
-          ["one", "https://forge.example.test/r/pull/1"],
-          ["two", "https://forge.example.test/r/pull/2"],
+          ["one", "https://git.example.test/r/pull/1"],
+          ["two", "https://git.example.test/r/pull/2"],
         ] as const) {
           yield* submitGreen(agents, before.projectId, key, url, `${key}-2`);
           yield* verdict(agents, before.projectId, key, "approve", "Good.");
