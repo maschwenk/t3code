@@ -5411,6 +5411,7 @@ describe("orchestration v2 provider switching", () => {
     { outcome: "continues on the fallback model", fallback: CLAUDE_MODEL_SELECTION },
     { outcome: "stops when the fallback is limited too", fallback: CLAUDE_MODEL_SELECTION },
     { outcome: "wakes a thread snoozed until the reset", fallback: CLAUDE_MODEL_SELECTION },
+    { outcome: "leaves a thread settled after the limit alone", fallback: CLAUDE_MODEL_SELECTION },
     { outcome: "keeps failing without a fallback", fallback: null },
     {
       outcome: "keeps failing when the fallback is the limited model",
@@ -5482,8 +5483,9 @@ describe("orchestration v2 provider switching", () => {
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const reactor = yield* UsageLimitFallbackReactor.UsageLimitFallbackReactor;
         const snoozedFirst = outcome === "wakes a thread snoozed until the reset";
+        const settledFirst = outcome === "leaves a thread settled after the limit alone";
         // Started as server.ts starts it, so the switch comes from the run's own failure event.
-        if (!snoozedFirst) yield* reactor.start();
+        if (!snoozedFirst && !settledFirst) yield* reactor.start();
         const testThreadId = ThreadId.make(`thread:${name}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
@@ -5535,7 +5537,7 @@ describe("orchestration v2 provider switching", () => {
             limitRecovery: {
               runId: limited.id,
               resetAt: "2026-12-21T22:46:00.000Z",
-              autoResume: false,
+              autoResume: true,
               snooze: true,
             },
           });
@@ -5544,7 +5546,33 @@ describe("orchestration v2 provider switching", () => {
           );
           yield* reactor.handle(limitedEnd);
         }
-        const switches = fallback?.instanceId === CLAUDE_MODEL_SELECTION.instanceId;
+        if (settledFirst) {
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(`command:${name}:settle`),
+            threadId: testThreadId,
+          });
+          // A server continuation that lost the race with the Settle is refused under the lock.
+          const refused = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`command:${name}:late-fallback`),
+              messageId: MessageId.make(`message:${name}:late-fallback`),
+              threadId: testThreadId,
+              manualContinuationOfRunId: limited.id,
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              text: "",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(Effect.flip);
+          assert.include(String(refused.cause), "can no longer be resumed");
+          yield* reactor.handle(limitedEnd);
+        }
+        const switches =
+          fallback?.instanceId === CLAUDE_MODEL_SELECTION.instanceId && !settledFirst;
         const lastEnd = switches ? yield* ended(limited.id) : limitedEnd;
         // The reactor's verdict on the latest failure, awaited so nothing it dispatches is missed.
         yield* reactor.handle(lastEnd);
@@ -5553,6 +5581,7 @@ describe("orchestration v2 provider switching", () => {
         const turns = yield* Ref.get(capturedTurns);
 
         if (!switches) {
+          if (settledFirst) assert.equal(after.thread.settledOverride, "settled");
           assert.lengthOf(after.runs, 1);
           assert.equal(after.runs[0]?.status, "failed");
           assert.deepEqual(after.thread.modelSelection, CODEX_MODEL_SELECTION);
@@ -5566,6 +5595,7 @@ describe("orchestration v2 provider switching", () => {
         assert.deepEqual(continued.modelSelection, CLAUDE_MODEL_SELECTION);
         assert.deepEqual(after.thread.modelSelection, CLAUDE_MODEL_SELECTION);
         assert.isTrue(after.thread.snoozedUntil == null, "a thread back at work is not snoozed");
+        assert.isTrue(after.thread.limitRecovery == null, "nothing waits for the reset anymore");
         assert.deepEqual(
           turns.map((turn) => turn.driver),
           [CODEX_DRIVER, CLAUDE_DRIVER],
