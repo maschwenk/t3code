@@ -2280,6 +2280,23 @@ describe("CeoMode factory cards", () => {
       ),
   );
 
+  it.effect("leaves threads the factory started to its own cards", () =>
+    withCeoMode(
+      [
+        finished("factory-project:billing:lead", 1),
+        finished("factory-task:export:worker:1", 2),
+        finished("a", 3),
+      ],
+      Effect.gen(function* () {
+        const ceo = yield* CeoMode.CeoMode;
+        yield* open(ceo);
+        const line = yield* lineWhere(ceo, (next) => next.cards.length > 0);
+        assert.deepStrictEqual(ceoLineCards(line).map(ceoCardId), ["a"]);
+      }),
+      { factory: true },
+    ),
+  );
+
   it.effect("takes a typed answer to a decision and drops a card the factory withdraws", () =>
     withCeoMode(
       [],
