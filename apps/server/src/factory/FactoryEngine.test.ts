@@ -11,16 +11,19 @@ import {
   type PullRequestCheck,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { Factory } from "./Factory.ts";
 import * as FactoryEngine from "./FactoryEngine.ts";
 import { type FakeAgents, makeFakeAgents } from "./factoryEngine.testkit.ts";
+import type { FactoryPullRequestStatus } from "./factoryPlan.ts";
 import { gatingChecks } from "./FactoryEngineLive.ts";
 import * as FactoryLive from "./FactoryLive.ts";
 import { modelFamily } from "./factoryRules.ts";
@@ -119,6 +122,7 @@ const approvedProject = Effect.fn("test.approvedProject")(function* (
   );
   agents.endTurn(lead);
   yield* pass();
+  assert.isNotNull(split.askId);
   yield* factory.answerAsk({ askId: split.askId, optionKey: answer });
   yield* pass();
   return { projectId: created.id, lead };
@@ -140,10 +144,24 @@ const submitGreen = Effect.fn("test.submitGreen")(function* (
     { pullRequestUrl: pr, headSha: head, summary: `Did ${key}. Prove it by loading /${key}.` },
   );
   agents.endTurn(task.workerThreadId);
-  agents.setPullRequest(pr, { checks: "passing" });
+  agents.setPullRequest(pr, {
+    checks: "passing",
+    headBranch: branchOf(task.workerThreadId),
+    headSha: head,
+  });
   yield* pass(true);
   return yield* taskByKey(projectId, key);
 });
+
+/** The branch the fake gives a thread's worktree. */
+const branchOf = (threadId: string | null) => `branch/${threadId}`;
+
+/** A merge commit for `key`, in the hex form hosts report. */
+const mergeShaOf = (key: string) =>
+  [...key]
+    .map((char) => char.charCodeAt(0).toString(16))
+    .join("")
+    .padEnd(12, "0");
 
 const verdict = Effect.fn("test.verdict")(function* (
   agents: FakeAgents,
@@ -168,10 +186,22 @@ const mergeAndProve = Effect.fn("test.mergeAndProve")(function* (
   key: string,
   pr: string,
 ) {
-  agents.setPullRequest(pr, { state: "merged", checks: "passing" });
+  const merging = yield* taskByKey(projectId, key);
+  agents.setPullRequest(pr, {
+    state: "merged",
+    checks: "passing",
+    headBranch: branchOf(merging.workerThreadId),
+    headSha: merging.result?.kind === "pull_request" ? merging.result.headSha : null,
+    mergeCommitSha: mergeShaOf(key),
+  });
   yield* pass(true);
   const proving = yield* taskByKey(projectId, key);
-  expect(proving.state).toBe("proving");
+  expect([proving.state, proving.mergeSha]).toEqual(["proving", mergeShaOf(key)]);
+  // The proof checker works at the merge commit itself.
+  expect(agents.thread(proving.reviewerThreadId).workspace).toEqual({
+    kind: "commit",
+    sha: mergeShaOf(key),
+  });
   return yield* verdict(agents, projectId, key, "approve", "Loaded it; it works.");
 });
 
@@ -216,7 +246,12 @@ describe("FactoryEngine", () => {
           { pullRequestUrl: pr, headSha: "a1", summary: "Did api." },
         );
         agents.endTurn(api.workerThreadId);
-        agents.setPullRequest(pr, { checks: "failing", failingCheck: "lint" });
+        agents.setPullRequest(pr, {
+          checks: "failing",
+          failingCheck: "lint",
+          headBranch: branchOf(api.workerThreadId),
+          headSha: "a1",
+        });
         yield* pass(true);
         expect((yield* taskByKey(projectId, "api")).state).toBe("working");
         expect(agents.thread(api.workerThreadId).messages.at(-1)?.text).toContain("lint");
@@ -228,7 +263,7 @@ describe("FactoryEngine", () => {
         const firstReviewer = agents.thread(task.reviewerThreadId);
         expect([firstReviewer.model, firstReviewer.workspace]).toEqual([
           opus,
-          { kind: "worktree", baseRef: "a2" },
+          { kind: "commit", sha: "a2" },
         ]);
 
         // First rejection: the same worker gets the reasons.
@@ -487,6 +522,452 @@ describe("gatingChecks", () => {
       checks: "failing",
       failingCheck: "lint",
     });
-    expect(gatingChecks([])).toEqual({ checks: "passing", failingCheck: null });
+  });
+
+  it("never counts checks it cannot see as passing", () => {
+    // No checks at all is its own answer, which the engine waits out before review.
+    expect(gatingChecks([])).toEqual({ checks: "none", failingCheck: null });
+    // A check the host could not list stands for runs awaiting approval.
+    expect(
+      gatingChecks([
+        check("build", "success", true),
+        { ...check("Workflows awaiting approval", "action-required"), placeholder: true },
+      ]),
+    ).toEqual({ checks: "pending", failingCheck: null });
+    expect(gatingChecks([check("build", "success")], 2)).toEqual({
+      checks: "pending",
+      failingCheck: null,
+    });
+  });
+});
+
+const PR = "https://git.example.test/repo/pull/5";
+
+const openAsks = Effect.fn("test.openAsks")(function* (projectId: FactoryProjectId) {
+  const snapshot = yield* (yield* Factory).snapshot;
+  return snapshot.asks.filter((ask) => ask.projectId === projectId && ask.status === "open");
+});
+
+describe("FactoryEngine recovery", () => {
+  it.effect("replaces a reviewer that stops without a verdict, then asks the user", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+      let task = yield* submitGreen(agents, projectId, "a", PR, "h1");
+      const first = task.reviewerThreadId;
+      // A quiet reviewer is reminded once.
+      agents.endTurn(first);
+      yield* pass();
+      expect(agents.thread(first).messages.at(-1)?.text).toContain("factory_verdict");
+      // Quiet again: a fresh reviewer on a thread of its own takes over, and the first retires.
+      agents.endTurn(first);
+      yield* pass();
+      task = yield* taskByKey(projectId, "a");
+      const second = task.reviewerThreadId;
+      expect([task.state, second === first, agents.thread(first).retired]).toEqual([
+        "in_review",
+        false,
+        true,
+      ]);
+      // The replacement is deleted too: the user decides, and Retry starts a fresh review.
+      agents.thread(second).deleted = true;
+      yield* pass();
+      task = yield* taskByKey(projectId, "a");
+      expect(task.state).toBe("needs_you");
+      const card = (yield* openAsks(projectId)).find((ask) => ask.taskId === task.id);
+      assert.isDefined(card);
+      expect(card.title).toContain("stopped without a verdict");
+      yield* factory.answerAsk({ askId: card.id, optionKey: "retry" });
+      yield* pass();
+      task = yield* taskByKey(projectId, "a");
+      expect(task.state).toBe("in_review");
+      expect([first, second]).not.toContain(task.reviewerThreadId);
+      expect(agents.thread(task.reviewerThreadId).running).toBe(true);
+      expect((yield* verdict(agents, projectId, "a", "approve", "Good.")).state).toBe("merging");
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("starts review only once checks really pass at the head the worker submitted", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+      const worker = (yield* taskByKey(projectId, "a")).workerThreadId;
+      assert.isNotNull(worker);
+      const submit = Effect.fn("test.submit")(function* () {
+        yield* factory.submitResult(
+          { threadId: worker },
+          { pullRequestUrl: PR, headSha: "h1", summary: "Did a." },
+        );
+        agents.endTurn(worker);
+      });
+      const host = (status: Partial<FactoryPullRequestStatus>) =>
+        agents.setPullRequest(PR, { headBranch: branchOf(worker), headSha: "h1", ...status });
+      const sentBack = Effect.fn("test.sentBack")(function* (why: string) {
+        yield* pass(true);
+        expect((yield* taskByKey(projectId, "a")).state).toBe("working");
+        expect(agents.thread(worker).messages.at(-1)?.text).toContain(why);
+      });
+
+      // Pushed after submitting: the host's head is not the one submitted.
+      yield* submit();
+      host({ checks: "passing", headSha: "h2" });
+      yield* sentBack("h2");
+      // A conflict goes back even while the checks pass.
+      yield* submit();
+      host({ checks: "passing", conflicts: true });
+      yield* sentBack("conflicts");
+      // Checks the host has not run yet hold it.
+      yield* submit();
+      host({ checks: "pending" });
+      yield* pass(true);
+      expect((yield* taskByKey(projectId, "a")).state).toBe("awaiting_checks");
+      // With no checks at all it waits a few minutes for some to appear, then goes to review.
+      host({ checks: "none" });
+      yield* pass(true);
+      expect((yield* taskByKey(projectId, "a")).state).toBe("awaiting_checks");
+      yield* TestClock.adjust("5 minutes");
+      yield* pass(true);
+      expect((yield* taskByKey(projectId, "a")).state).toBe("in_review");
+
+      // Dropped from the merge queue while merging: back to the worker with the host's reason.
+      yield* verdict(agents, projectId, "a", "approve", "Good.");
+      expect((yield* taskByKey(projectId, "a")).state).toBe("merging");
+      host({
+        checks: "passing",
+        mergeQueueRemoval: {
+          reason: "A queued build failed.",
+          at: DateTime.formatIso(yield* DateTime.now),
+        },
+      });
+      yield* sentBack("A queued build failed.");
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("sends back a pull request from another repository or another branch", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+      const worker = (yield* taskByKey(projectId, "a")).workerThreadId;
+      assert.isNotNull(worker);
+      for (const [status, why] of [
+        [
+          { ownRepository: false, headBranch: branchOf(worker) },
+          "not in this project's repository",
+        ],
+        [{ headBranch: "someone/else" }, "someone/else"],
+      ] as const) {
+        yield* factory.submitResult(
+          { threadId: worker },
+          { pullRequestUrl: PR, headSha: "h1", summary: "Did a." },
+        );
+        agents.endTurn(worker);
+        agents.setPullRequest(PR, { checks: "passing", headSha: "h1", ...status });
+        yield* pass(true);
+        expect((yield* taskByKey(projectId, "a")).state).toBe("working");
+        expect(agents.thread(worker).messages.at(-1)?.text).toContain(why);
+      }
+      expect(reviewerThreads(agents)).toEqual([]);
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect(
+    "keeps rework under the worker cap, and does not count a paused project's workers",
+    () => {
+      const agents = makeFakeAgents();
+      return Effect.gen(function* () {
+        const factory = yield* Factory;
+        const states = (projectId: FactoryProjectId) =>
+          factory
+            .listTasks(projectId)
+            .pipe(Effect.map((tasks) => tasks.map((task) => [task.key, task.state])));
+        const first = yield* approvedProject(agents, [{ key: "a" }, { key: "b" }]);
+        expect(yield* states(first.projectId)).toEqual([
+          ["a", "working"],
+          ["b", "queued"],
+        ]);
+        // `a` goes to review, which frees the only worker for `b`.
+        yield* submitGreen(agents, first.projectId, "a", PR, "h1");
+        expect(yield* states(first.projectId)).toEqual([
+          ["a", "in_review"],
+          ["b", "working"],
+        ]);
+        // Rework on `a` waits while `b` holds the worker, then takes it when `b` submits.
+        yield* verdict(agents, first.projectId, "a", "changes_requested", "Fix it.");
+        expect(yield* states(first.projectId)).toEqual([
+          ["a", "changes_requested"],
+          ["b", "working"],
+        ]);
+        yield* submitGreen(
+          agents,
+          first.projectId,
+          "b",
+          "https://git.example.test/repo/pull/6",
+          "b1",
+        );
+        expect(yield* states(first.projectId)).toEqual([
+          ["a", "working"],
+          ["b", "in_review"],
+        ]);
+        // A paused project holds its tasks but no worker.
+        yield* factory.setProjectState({ projectId: first.projectId, action: "pause" });
+        const second = yield* approvedProject(agents, [{ key: "c" }]);
+        expect(yield* states(second.projectId)).toEqual([["c", "working"]]);
+      }).pipe(Effect.provide(layerFor(agents, { settings: { maxWorkers: 1 } })));
+    },
+  );
+
+  it.effect("starts the reminders over when the user retries a lead that would not split", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const engine = yield* FactoryEngine.FactoryEngine;
+      const created = yield* factory.createProject({
+        document: { kind: "url", location: "https://docs.example.test/design" },
+        projectId: REPO,
+      });
+      yield* pass();
+      const lead = (yield* factory.getProject(created.id)).leadThreadId;
+      // Three quiet turns get three reminders; after the fourth the user is asked.
+      for (let turn = 0; turn < 3; turn += 1) {
+        agents.endTurn(lead);
+        yield* pass();
+        expect(yield* engine.wakeLead(created.id)).toHaveLength(1);
+      }
+      agents.endTurn(lead);
+      yield* pass();
+      const card = (yield* openAsks(created.id)).find((ask) => ask.taskId === null);
+      assert.isDefined(card);
+      expect(card.title).toContain("stopped without proposing tasks");
+      // Retry wakes the lead again instead of asking again.
+      yield* factory.answerAsk({ askId: card.id, optionKey: "retry" });
+      yield* pass();
+      expect(yield* engine.wakeLead(created.id)).toHaveLength(1);
+      expect(yield* openAsks(created.id)).toEqual([]);
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("resumes a task once the user answers, even while its worker's question waits", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+      const task = yield* taskByKey(projectId, "a");
+      yield* factory.askLead({ threadId: task.workerThreadId! }, { question: "Which region?" });
+      yield* factory.escalate(
+        { threadId: lead },
+        { taskId: task.id, kind: "approval", title: "Use the paid API?", body: "It costs money." },
+      );
+      expect((yield* taskByKey(projectId, "a")).state).toBe("needs_you");
+      const card = (yield* openAsks(projectId)).find((ask) => ask.addressedTo === "user");
+      assert.isDefined(card);
+      yield* factory.answerAsk({ askId: card.id, optionKey: "approve" });
+      yield* pass();
+      expect((yield* taskByKey(projectId, "a")).state).toBe("working");
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("relaunches an escalated worker from the earlier worker's branch", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+      const firstWorker = (yield* taskByKey(projectId, "a")).workerThreadId;
+      for (const head of ["h1", "h2"]) {
+        yield* submitGreen(agents, projectId, "a", PR, head);
+        yield* verdict(agents, projectId, "a", "changes_requested", `Fix ${head}.`);
+      }
+      const escalated = (yield* taskByKey(projectId, "a")).workerThreadId;
+      expect(escalated).not.toBe(firstWorker);
+      // The server stopped after recording the new worker but before its thread started.
+      agents.threads.delete(escalated!);
+      yield* pass();
+      expect(agents.thread(escalated).workspace).toEqual({
+        kind: "worktree",
+        baseRef: branchOf(firstWorker),
+      });
+      expect(agents.thread(escalated).prompt).toContain("Fix h2.");
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("gives a reopened task's new worker the lead's note", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+      const task = yield* taskByKey(projectId, "a");
+      yield* factory.leadSetTaskState(
+        { threadId: lead },
+        { taskId: task.id, state: "failed", note: "The old API is gone." },
+      );
+      yield* pass();
+      yield* factory.leadSetTaskState(
+        { threadId: lead },
+        { taskId: task.id, state: "queued", note: "Use the v2 API this time." },
+      );
+      yield* pass();
+      const reopened = yield* taskByKey(projectId, "a");
+      expect(reopened.workerThreadId).not.toBe(task.workerThreadId);
+      expect(agents.thread(reopened.workerThreadId).prompt).toContain("Use the v2 API this time.");
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("starts a new lead on a fresh thread when the lead's thread is deleted", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+      agents.thread(lead).deleted = true;
+      yield* pass();
+      const next = (yield* factory.getProject(projectId)).leadThreadId;
+      expect(next).not.toBe(lead);
+      expect(agents.thread(next).prompt).toContain("already approved");
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+});
+
+describe("FactoryEngine cleanup", () => {
+  it.effect(
+    "retires each reviewer after its verdict and a finished task's threads, keeping the worker's branch",
+    () => {
+      const agents = makeFakeAgents();
+      return Effect.gen(function* () {
+        const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+        const worker = (yield* taskByKey(projectId, "a")).workerThreadId;
+        const firstReview = (yield* submitGreen(agents, projectId, "a", PR, "h1")).reviewerThreadId;
+        yield* verdict(agents, projectId, "a", "changes_requested", "Fix it.");
+        expect(agents.thread(firstReview).retired).toBe(true);
+        expect(agents.thread(worker).retired).toBe(false);
+        yield* submitGreen(agents, projectId, "a", PR, "h2");
+        yield* verdict(agents, projectId, "a", "approve", "Good.");
+        const done = yield* mergeAndProve(agents, projectId, "a", PR);
+        expect(done.state).toBe("done");
+        // Every reviewer and proof checker is gone with its branch; the lead stays.
+        const checkers = reviewerThreads(agents);
+        expect(checkers.map((thread) => [thread.retired, thread.branchDeleted])).toEqual(
+          checkers.map(() => [true, true]),
+        );
+        expect(agents.thread(lead).retired).toBe(false);
+        expect([agents.thread(worker).retired, agents.thread(worker).branchDeleted]).toEqual([
+          true,
+          false,
+        ]);
+      }).pipe(Effect.provide(layerFor(agents)));
+    },
+  );
+
+  it.effect(
+    "stops every running turn, the lead's too, on pause and resumes without a stall",
+    () => {
+      const agents = makeFakeAgents();
+      return Effect.gen(function* () {
+        const factory = yield* Factory;
+        const engine = yield* FactoryEngine.FactoryEngine;
+        const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+        const worker = (yield* taskByKey(projectId, "a")).workerThreadId;
+        agents.thread(lead).running = true;
+        yield* factory.setProjectState({ projectId, action: "pause" });
+        yield* pass();
+        expect(agents.interrupted.toSorted()).toEqual([lead, worker].toSorted());
+
+        yield* factory.setProjectState({ projectId, action: "resume" });
+        yield* pass();
+        // The stopped worker is told to go on; it does not count as a quiet turn.
+        expect(agents.thread(worker).messages.at(-1)?.text).toContain("running again");
+        expect((yield* engine.wakeLead(projectId)).map((entry) => entry.key.split(":")[0])).toEqual(
+          ["resume"],
+        );
+        for (let turn = 0; turn < 2; turn += 1) {
+          agents.endTurn(worker);
+          yield* pass();
+          expect(agents.thread(worker).messages.at(-1)?.text).toContain("still open");
+        }
+      }).pipe(Effect.provide(layerFor(agents)));
+    },
+  );
+
+  it.effect("forgets an ended project's records once clients stop showing it", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const factory = yield* Factory;
+      const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+      const rows = sql<{
+        readonly n: number;
+      }>`SELECT COUNT(*) AS n FROM factory_engine_sent WHERE project_id = ${projectId}`.pipe(
+        Effect.map((result) => result[0]?.n ?? 0),
+      );
+      yield* factory.setProjectState({ projectId, action: "cancel" });
+      yield* pass();
+      expect(yield* rows).toBeGreaterThan(0);
+      yield* TestClock.adjust("8 days");
+      yield* pass();
+      expect(yield* rows).toBe(0);
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+});
+
+describe("FactoryEngine pull request reads", () => {
+  it.effect("reads a pull request waiting on the user's merge only every ten minutes", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const { projectId } = yield* approvedProject(agents, [{ key: "a" }], "start_full_stop");
+      yield* submitGreen(agents, projectId, "a", PR, "h1");
+      expect((yield* verdict(agents, projectId, "a", "approve", "Good.")).state).toBe(
+        "awaiting_merge",
+      );
+      const reads = () => agents.pullRequestReads.filter((url) => url === PR).length;
+      yield* pass(true);
+      const first = reads();
+      yield* pass(true);
+      expect(reads()).toBe(first);
+      // Merged by the user on the host: seen at the next slow read, then proved.
+      const task = yield* taskByKey(projectId, "a");
+      agents.setPullRequest(PR, {
+        state: "merged",
+        checks: "passing",
+        headBranch: branchOf(task.workerThreadId),
+        headSha: "h1",
+        mergeCommitSha: "abcdef1234",
+      });
+      yield* TestClock.adjust("10 minutes");
+      yield* pass(true);
+      expect(reads()).toBe(first + 1);
+      const proving = yield* taskByKey(projectId, "a");
+      expect([proving.state, proving.mergeSha]).toEqual(["proving", "abcdef1234"]);
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+});
+
+describe("FactoryEngine lead", () => {
+  it.effect("moves the lead to the fallback planner when its provider's usage runs out", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+      agents.thread(lead).usageLimited = true;
+      agents.endTurn(lead);
+      yield* pass();
+      const items = yield* (yield* FactoryEngine.FactoryEngine).wakeLead(projectId);
+      expect(items.map((entry) => entry.key.split(":")[0])).toEqual(["fallback"]);
+      expect(agents.thread(lead).messages.at(-1)?.model).toEqual(opus);
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect("sends a lead wake-up cut short by a restart again, as it was", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { projectId, lead } = yield* approvedProject(agents, [{ key: "a" }]);
+      agents.endTurn(lead);
+      const items = JSON.stringify([{ key: "question:q1", text: "Which region?" }]);
+      yield* sql`INSERT INTO factory_engine_wake (project_id, send_key, text, items) VALUES (${projectId}, ${"wake:cut-short"}, ${"Factory update: Which region?"}, ${items})`;
+      const delivered = yield* (yield* FactoryEngine.FactoryEngine).wakeLead(projectId);
+      expect(delivered).toEqual([{ key: "question:q1", text: "Which region?" }]);
+      expect(agents.sentKeys.at(-1)).toBe("wake:cut-short");
+      expect(agents.thread(lead).messages.at(-1)?.text).toBe("Factory update: Which region?");
+      const left = yield* sql`SELECT project_id FROM factory_engine_wake`;
+      expect(left).toEqual([]);
+    }).pipe(Effect.provide(layerFor(agents)));
   });
 });

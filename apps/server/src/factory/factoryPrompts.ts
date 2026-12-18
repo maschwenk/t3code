@@ -13,7 +13,11 @@ export const leadPrompt = (project: FactoryProject, playbook: string) =>
 ${documentLine(project)}
 The work lands in this thread's project and its repository.
 
-Read the document and propose the split with \`factory_propose_tasks\`. The user approves it before any worker starts. After that the factory starts workers, waits for checks, starts reviewers and runs the after-merge proof. It wakes you with one message whenever something needs you; act on every item with your factory tools, then end your turn. Never wait or poll. \`factory_status\` shows the whole project.
+${
+  project.splitApprovedAt === null
+    ? "Read the document and propose the split with `factory_propose_tasks`. The user approves it before any worker starts. After that the factory"
+    : "The user already approved this project's split and it is running; you take over from an earlier lead, so read `factory_status` before you act. The factory"
+} starts workers, waits for checks, starts reviewers and runs the after-merge proof. It wakes you with one message whenever something needs you; act on every item with your factory tools, then end your turn. Never wait or poll. \`factory_status\` shows the whole project.
 
 Never review or judge work, and never edit files in this checkout.
 
@@ -33,8 +37,10 @@ export const workerPrompt = (input: {
   readonly task: FactoryTask;
   readonly playbook: string;
   readonly continuation: WorkerContinuation | null;
+  /** Why the task came back to a worker: the lead's note on reopening it, or what happened. */
+  readonly note: string | null;
 }) => {
-  const { project, task, continuation } = input;
+  const { project, task, continuation, note } = input;
   const earlier =
     continuation === null
       ? ""
@@ -56,7 +62,7 @@ ${
 
 ## Brief
 ${task.brief}
-${earlier}
+${note === null ? "" : `\n## Why this task is back\n${note}\n`}${earlier}
 ## Playbook
 Copy these steps into your to-do list before you start, then follow them.
 
@@ -79,8 +85,8 @@ export const reviewerPrompt = (input: {
   const { project, task, stage } = input;
   const job =
     stage === "review"
-      ? `Check the submitted work against the brief. ${task.result?.kind === "pull_request" ? "Your worktree is at the submitted head; its required checks passed." : ""}`
-      : "The pull request was merged. Run the after-merge check the worker's summary describes against what is live now (your worktree is at the default branch), and judge whether it proves the change works.";
+      ? `Check the submitted work against the brief. ${task.result?.kind === "pull_request" ? `Your worktree is at the submitted head ${task.result.headSha}; its required checks passed.` : ""}`
+      : `The pull request was merged${task.mergeSha ? ` as ${task.mergeSha}, and your worktree is at that commit` : ""}. Run the after-merge check the worker's summary describes against what is live now, and judge whether it proves the change works.`;
   return `You are the ${stage === "review" ? "reviewer" : "after-merge proof checker"} of one task in the agent factory project "${project.title}": "${task.title}" (${task.kind}).
 
 ${job}

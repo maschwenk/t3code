@@ -3,8 +3,10 @@ import {
   CommandId,
   type ModelSelection,
   MessageId,
+  type OrchestrationProjectShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type PullRequestCheck,
+  type PullRequestDetail,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -23,6 +25,10 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import {
+  ownPullRequestRepositories,
+  pullRequestSyncKey,
+} from "../pullRequest/pullRequestSyncKey.ts";
 import { resolveTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -32,7 +38,7 @@ import {
   FactoryThreads,
   type FactoryWorkspace,
 } from "./FactoryEngine.ts";
-import type { FactoryThreadState } from "./factoryPlan.ts";
+import type { FactoryPullRequestStatus, FactoryThreadState } from "./factoryPlan.ts";
 
 // A turn can run for hours; each wait is bounded so one that lost its event asks again.
 const WAIT_SLICE = Duration.minutes(10);
@@ -99,12 +105,46 @@ const layerThreads = Layer.effect(
       return { baseRef: "main", startFromOrigin: false };
     });
 
+    const resolves = (cwd: string, revision: string) =>
+      git.resolveCommit({ cwd, revision }).pipe(
+        Effect.map((resolved) => resolved.commitSha),
+        Effect.orElseSucceed(() => null),
+      );
+
+    /** The commit itself, fetched from the remote when this checkout lacks it. */
+    const exactCommit = Effect.fn("FactoryThreads.exactCommit")(function* (
+      cwd: string,
+      sha: string,
+    ) {
+      const local = yield* resolves(cwd, sha);
+      if (local !== null) return local;
+      yield* git
+        .fetchRefCommit({ cwd, ref: sha })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Factory could not fetch a commit", { sha, cause: error }),
+          ),
+        );
+      const fetched = yield* resolves(cwd, sha);
+      if (fetched !== null) return fetched;
+      return yield* new FactoryEngineError({
+        reason: `Commit ${sha} is in neither this checkout nor its remote, so the check would run on other code.`,
+      });
+    });
+
     const workspaceStrategy = Effect.fn("FactoryThreads.workspaceStrategy")(function* (
       workspace: FactoryWorkspace,
       workspaceRoot: string,
     ) {
       if (workspace.kind === "checkout") {
         return { type: "root" } satisfies OrchestrationV2ThreadLaunchWorkspaceStrategy;
+      }
+      if (workspace.kind === "commit") {
+        return {
+          type: "worktree",
+          baseRef: yield* exactCommit(workspaceRoot, workspace.sha),
+          startFromOrigin: false,
+        } satisfies OrchestrationV2ThreadLaunchWorkspaceStrategy;
       }
       const base =
         workspace.baseRef === null
@@ -186,6 +226,49 @@ const layerThreads = Layer.effect(
           })
           .pipe(Effect.mapError(failed("Could not stop the thread")));
       }),
+      retire: Effect.fn("FactoryThreads.retire")(function* (input) {
+        const shell = yield* shellOf(input.threadId);
+        if (shell === null || shell.deletedAt !== null) return;
+        if (shell.activeRunId !== null) {
+          yield* threads
+            .interruptThread({
+              projectId: shell.projectId,
+              commandId: CommandId.make(yield* idOf(`retire-stop:${input.threadId}`)),
+              threadId: input.threadId,
+              reason: "Its factory work is over.",
+            })
+            .pipe(Effect.mapError(failed("Could not stop the thread")));
+        }
+        if (shell.archivedAt === null) {
+          yield* threads
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make(yield* idOf(`archive:${input.threadId}`)),
+              threadId: input.threadId,
+            })
+            .pipe(Effect.mapError(failed("Could not archive the thread")));
+        }
+        if (shell.worktreePath === null) return;
+        const project = yield* projects
+          .getById(shell.projectId)
+          .pipe(Effect.mapError(failed("Could not read the project")));
+        if (Option.isNone(project)) return;
+        const cwd = project.value.workspaceRoot;
+        // The thread is archived either way; a worktree left behind is only disk.
+        yield* git.removeWorktree({ cwd, path: shell.worktreePath, force: true }).pipe(
+          Effect.andThen(
+            input.keepBranch || shell.branch === null
+              ? Effect.void
+              : git.deleteLocalBranch({ cwd, refName: shell.branch, force: true }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Factory could not remove a worktree", {
+              threadId: input.threadId,
+              cause: error,
+            }),
+          ),
+        );
+      }),
       state: Effect.fn("FactoryThreads.state")(function* (threadId) {
         const shell = yield* shellOf(threadId);
         if (shell === null) return { kind: "missing" } satisfies FactoryThreadState;
@@ -231,22 +314,57 @@ const layerThreads = Layer.effect(
 const FAILING: ReadonlySet<PullRequestCheck["status"]> = new Set(["failure", "cancelled"]);
 const PENDING: ReadonlySet<PullRequestCheck["status"]> = new Set(["pending", "action-required"]);
 
-/** Checks the host marks required when it marks any, else all of them. */
-export const gatingChecks = (checks: ReadonlyArray<PullRequestCheck>) => {
+/**
+ * Checks the host marks required when it marks any, else all of them. Checks the host could not
+ * list and runs waiting for approval keep it pending; none at all is `none`, never passing.
+ */
+export const gatingChecks = (
+  checks: ReadonlyArray<PullRequestCheck>,
+  workflowApprovalsRequired = 0,
+): Pick<FactoryPullRequestStatus, "checks" | "failingCheck"> => {
   const real = checks.filter((check) => check.placeholder !== true);
   const required = real.filter((check) => check.required === true);
   const gating = required.length > 0 ? required : real;
   const failing = gating.find((check) => FAILING.has(check.status));
-  if (failing !== undefined) return { checks: "failing" as const, failingCheck: failing.name };
-  return {
-    checks: gating.some((check) => PENDING.has(check.status))
-      ? ("pending" as const)
-      : ("passing" as const),
-    failingCheck: null,
-  };
+  if (failing !== undefined) return { checks: "failing", failingCheck: failing.name };
+  const unlisted = real.length < checks.length || workflowApprovalsRequired > 0;
+  if (unlisted || gating.some((check) => PENDING.has(check.status))) {
+    return { checks: "pending", failingCheck: null };
+  }
+  return { checks: gating.length === 0 ? "none" : "passing", failingCheck: null };
 };
 
-const layerPullRequests = Layer.effect(
+/** Whether the pull request is in the project's own repository (or its own fork). */
+const inOwnRepository = (
+  project: OrchestrationProjectShell,
+  target: { readonly host: string | undefined; readonly repository: string },
+) => {
+  const key = pullRequestSyncKey(
+    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
+    project.repositoryIdentity ?? undefined,
+  );
+  return (
+    key !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      (own) => own.key.host === key.host && own.key.repository === key.repository,
+    )
+  );
+};
+
+const NOT_OWN = {
+  state: "open",
+  ownRepository: false,
+  headBranch: "",
+  headSha: null,
+  mergeCommitSha: null,
+  checks: "pending",
+  failingCheck: null,
+  conflicts: false,
+  mergeQueueRemoval: null,
+} as const;
+
+/** Pull request reads for the engine; exported for its tests against the real service. */
+export const layerPullRequests = Layer.effect(
   FactoryPullRequests,
   Effect.gen(function* () {
     const pullRequests = yield* PullRequestService.PullRequestService;
@@ -258,23 +376,52 @@ const layerPullRequests = Layer.effect(
         const target = yield* resolveTarget({ url: input.url }, project).pipe(
           Effect.mapError(failed("Not a pull request URL")),
         );
+        // Another repository's pull request is never read, let alone merged.
+        if (project === undefined || !inOwnRepository(project, target)) {
+          return { url: input.url, ...NOT_OWN };
+        }
         const ref = {
           projectId: input.projectId,
           host: target.host,
           repository: target.repository,
           number: target.number,
+          allowStale: false,
         };
         const summary = yield* pullRequests
-          .summary(ref)
+          .summary(ref, { recoverTransientFailure: false, bypassCache: true })
           .pipe(Effect.mapError(failed("Could not read the pull request")));
-        const checks = yield* pullRequests
-          .checks(ref)
-          .pipe(Effect.mapError(failed("Could not read the pull request's checks")));
+        // Detail carries the checks, merge commit and merge queue but may be a minute old, so it
+        // counts only when it saw the same state and head as the summary just read.
+        const detail: PullRequestDetail | null =
+          summary.state === "closed"
+            ? null
+            : yield* pullRequests
+                .detail(ref)
+                .pipe(Effect.mapError(failed("Could not read the pull request's checks")));
+        const current =
+          detail !== null &&
+          detail.state === summary.state &&
+          (detail.headSha ?? null) === (summary.headSha ?? null)
+            ? detail
+            : null;
+        const removal = current?.mergeQueue === undefined ? current?.mergeQueueRemoval : undefined;
         return {
+          url: input.url,
           state: summary.state,
+          ownRepository: true,
+          headBranch: summary.headBranch,
+          headSha: summary.headSha ?? null,
+          mergeCommitSha:
+            summary.state === "merged" && current !== null
+              ? (current.mergeCommitSha ?? current.headSha ?? null)
+              : null,
+          ...(current === null
+            ? { checks: "pending" as const, failingCheck: null }
+            : gatingChecks(current.checks, current.workflowApprovalsRequired)),
           conflicts: summary.mergeability === "conflicting",
-          ...gatingChecks(checks?.checks ?? []),
-        };
+          mergeQueueRemoval:
+            removal === undefined ? null : { reason: removal.reason, at: removal.removedAt },
+        } satisfies FactoryPullRequestStatus;
       }),
     });
   }),

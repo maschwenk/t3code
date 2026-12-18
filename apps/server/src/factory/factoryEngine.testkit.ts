@@ -26,6 +26,10 @@ export interface FakeThread {
   deleted: boolean;
   usageLimited: boolean;
   readonly branch: string | null;
+  /** Archived, its worktree removed. */
+  retired: boolean;
+  /** Its branch was deleted with the worktree. */
+  branchDeleted: boolean;
 }
 
 /** Threads and pull requests in memory. Starting or messaging a thread begins a turn. */
@@ -34,6 +38,8 @@ export const makeFakeAgents = () => {
   const startCalls: Array<ThreadId> = [];
   const sentKeys: Array<string> = [];
   const interrupted: Array<ThreadId> = [];
+  const retired: Array<ThreadId> = [];
+  const pullRequestReads: Array<string> = [];
   const pullRequests = new Map<string, FactoryPullRequestStatus>();
   const limitedModels = new Set<string>();
   const idleWaiters = new Map<string, Deferred.Deferred<void>>();
@@ -76,7 +82,9 @@ export const makeFakeAgents = () => {
               runs: 1,
               deleted: false,
               usageLimited: false,
-              branch: input.workspace.kind === "worktree" ? `branch/${input.threadId}` : null,
+              branch: input.workspace.kind === "checkout" ? null : `branch/${input.threadId}`,
+              retired: false,
+              branchDeleted: false,
             });
           }),
         send: Effect.fn("FakeFactoryThreads.send")(function* (input) {
@@ -98,6 +106,15 @@ export const makeFakeAgents = () => {
             if (found === undefined) return;
             interrupted.push(input.threadId);
             found.running = false;
+          }),
+        retire: (input) =>
+          Effect.sync(() => {
+            const found = threads.get(input.threadId);
+            if (found === undefined) return;
+            retired.push(input.threadId);
+            found.running = false;
+            found.retired = true;
+            found.branchDeleted = !input.keepBranch;
           }),
         state: (threadId) =>
           Effect.sync(() => {
@@ -126,17 +143,14 @@ export const makeFakeAgents = () => {
     Layer.succeed(
       FactoryPullRequests,
       FactoryPullRequests.of({
-        status: (input) =>
-          Effect.sync(() => {
-            return (
-              pullRequests.get(input.url) ?? {
-                state: "open" as const,
-                checks: "pending" as const,
-                failingCheck: null,
-                conflicts: false,
-              }
-            );
-          }),
+        status: Effect.fn("FakeFactoryPullRequests.status")(function* (input) {
+          pullRequestReads.push(input.url);
+          const found = pullRequests.get(input.url);
+          if (found === undefined) {
+            return yield* new FactoryEngineError({ reason: "No such pull request." });
+          }
+          return found;
+        }),
       }),
     ),
   );
@@ -147,6 +161,8 @@ export const makeFakeAgents = () => {
     startCalls,
     sentKeys,
     interrupted,
+    retired,
+    pullRequestReads,
     limitedModels,
     thread,
     /** The thread's turn ends; it waits for its next message. */
@@ -165,12 +181,21 @@ export const makeFakeAgents = () => {
         messageWaiters.push({ threadId, count, done });
         return Deferred.await(done);
       }),
-    setPullRequest: (url: string, status: Partial<FactoryPullRequestStatus>) => {
+    /** The pull request at `url` from `headBranch`, open with pending checks unless `status` says. */
+    setPullRequest: (
+      url: string,
+      status: Partial<FactoryPullRequestStatus> & Pick<FactoryPullRequestStatus, "headBranch">,
+    ) => {
       pullRequests.set(url, {
+        url,
         state: "open",
+        ownRepository: true,
+        headSha: null,
+        mergeCommitSha: null,
         checks: "pending",
         failingCheck: null,
         conflicts: false,
+        mergeQueueRemoval: null,
         ...status,
       });
     },
