@@ -19,9 +19,12 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
+import { runMigrations } from "../persistence/Migrations.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { Factory } from "./Factory.ts";
 import * as FactoryLive from "./FactoryLive.ts";
@@ -601,5 +604,44 @@ describe("Factory work", () => {
       );
       assert.strictEqual(failureReason(exit), "disabled");
     }).pipe(Effect.provide(layerFor(":memory:", false))),
+  );
+});
+
+describe("Factory storage", () => {
+  it.effect(
+    "keeps projects, tasks and roles across a restart on a database the server migrated",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-factory-restart-" });
+        const filename = `${dir}/statev2.sqlite`;
+        // The server's own schema is there first, as on every machine that already runs T3.
+        yield* runMigrations().pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+
+        const before = yield* Effect.gen(function* () {
+          const { projectId, taskIds } = yield* runningProject([{ key: "a" }]);
+          const [taskId] = taskIds;
+          assert.isDefined(taskId);
+          yield* intoReview(taskId);
+          return { projectId, taskId };
+        }).pipe(Effect.provide(layerFor(filename)));
+
+        yield* Effect.gen(function* () {
+          const factory = yield* Factory;
+          assert.strictEqual((yield* factory.getProject(before.projectId)).state, "running");
+          const detail = yield* factory.getTask({ taskId: before.taskId });
+          expect([detail.task.state, detail.attempts.length]).toEqual(["in_review", 1]);
+          // Roles are rebuilt from the saved rows, so agents keep their tools after a restart.
+          expect(yield* factory.rolesOf(REVIEWER)).toEqual([
+            { role: "reviewer", projectId: before.projectId, taskId: before.taskId },
+          ]);
+          expect((yield* factory.rolesOf(LEAD)).map((binding) => binding.role)).toEqual(["lead"]);
+          const verdict = yield* factory.recordVerdict(
+            { threadId: REVIEWER },
+            { verdict: "approve", reasons: "ok" },
+          );
+          assert.strictEqual(verdict.task.state, "approved");
+        }).pipe(Effect.provide(layerFor(filename)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
