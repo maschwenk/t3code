@@ -46,6 +46,10 @@ export const ceoModeEnvironment = {
     label: "environment-data:ceo-mode:act",
     tag: WS_METHODS.ceoAct,
   }),
+  factoryAct: createEnvironmentRpcCommand(connectionAtomRuntime, {
+    label: "environment-data:ceo-mode:factory-act",
+    tag: WS_METHODS.ceoFactoryAct,
+  }),
   undo: createEnvironmentRpcCommand(connectionAtomRuntime, {
     label: "environment-data:ceo-mode:undo",
     tag: WS_METHODS.ceoUndo,

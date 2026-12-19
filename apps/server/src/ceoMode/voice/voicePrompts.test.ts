@@ -10,7 +10,14 @@ import {
   spokenCard,
   startedSaying,
 } from "./voicePrompts.ts";
-import { DATABASE_QUESTION, SLACK_OPTIONS, voiceBrief, voiceCard } from "./voiceTestCards.ts";
+import {
+  DATABASE_QUESTION,
+  SLACK_OPTIONS,
+  voiceBrief,
+  voiceCard,
+  voiceFactoryCard,
+  voiceSplitCard,
+} from "./voiceTestCards.ts";
 
 const POSTS = 'Posts "Release 1.4 is out" to #eng in Slack as you.';
 
@@ -197,5 +204,43 @@ describe("after a hang-up", () => {
       lineEmptyText({ sent: 8, settled: 2, snoozed: 0, skipped: 1 }, 18),
       "That was the last card: 8 sent, 2 settled, 1 skipped. 18 working.",
     );
+  });
+});
+
+describe("factory cards for the ear", () => {
+  it("reads a split's tasks and options, and offers a typed answer for the lead", () => {
+    assert.strictEqual(
+      spokenCard(voiceSplitCard()),
+      "Billing revamp. Start Billing revamp? 2 tasks. 2 tasks: Add the invoice table; Speed up the ledger query. Option one: Start. Starts workers on these tasks. Option two: Start as full stop. Option three: Ask the lead to redo the split. Option four: Cancel. Or say what the lead should change.",
+    );
+  });
+
+  it("reads the lead's split summary, what it leaves out and its risk, before the tasks", () => {
+    const split = {
+      ...voiceSplitCard(),
+      body: "Covers invoices. Leaves out **refunds**: they need a ledger change first. Risk: a migration on the live invoices table.",
+    };
+    assert.strictEqual(
+      spokenCard(split),
+      "Billing revamp. Start Billing revamp? 2 tasks. Covers invoices. Leaves out refunds: they need a ledger change first. Risk: a migration on the live invoices table. 2 tasks: Add the invoice table; Speed up the ledger query. Option one: Start. Starts workers on these tasks. Option two: Start as full stop. Option three: Ask the lead to redo the split. Option four: Cancel. Or say what the lead should change.",
+    );
+  });
+
+  it("reads a merge card without its link", () => {
+    assert.strictEqual(
+      spokenCard(voiceFactoryCard()),
+      "Billing revamp, Export invoices as CSV. Merge Export invoices as CSV? Review passed and checks are green. Adds the CSV export. Option one: Merge. The lead merges the pull request, then checks it after merge. Option two: Hold. Leaves the pull request open. Bring the card back from the factory board.",
+    );
+  });
+
+  it("follows a factory card like a thread's, by its ask", () => {
+    const merge = voiceFactoryCard();
+    const login = voiceCard();
+    assert.deepStrictEqual(followLine(login, [merge, login]), { kind: "same", card: login });
+    assert.deepStrictEqual(followLine(null, [merge, login]), { kind: "new", card: merge });
+    assert.strictEqual(followLine(merge, [merge, login]).kind, "same");
+    const changed = { ...merge, cardKey: "factory-ask:merge|2026-12-10T15:00:00.000Z" };
+    assert.deepStrictEqual(followLine(merge, [changed]), { kind: "update", card: changed });
+    assert.deepStrictEqual(followLine(merge, [login]), { kind: "new", card: login });
   });
 });

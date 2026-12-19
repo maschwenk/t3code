@@ -5,10 +5,15 @@ import {
   type CeoBriefState,
   type CeoCard,
   type CeoCardAction,
+  type CeoFactoryAction,
+  type CeoFactoryCard,
   type CeoLine,
   type CeoPendingQuestion,
   type CeoUndoResult,
   EnvironmentId,
+  FactoryAskId,
+  FactoryProjectId,
+  isCeoFactoryCard,
   ProjectId,
   RunId,
   RuntimeRequestId,
@@ -225,6 +230,7 @@ class FakeCeoServer {
   private nextAction = 1;
   private undosWait: Promise<void> | null = null;
   readonly acts: Array<{ threadId: string; action: CeoCardAction; via: CeoActVia }> = [];
+  readonly factoryActs: Array<{ askId: string; action: CeoFactoryAction; via: CeoActVia }> = [];
   /** What the machine turned down; the card should never offer any of it. */
   readonly refusals: Array<string> = [];
   readonly undos: Array<string> = [];
@@ -249,7 +255,7 @@ class FakeCeoServer {
     const now = this.current;
     if (now === null) throw new Error("no line yet");
     const next = { ...now, ...update(now) };
-    this.push({ ...next, toGo: next.cards.length });
+    this.push({ ...next, toGo: next.cards.length + (next.factory?.length ?? 0) });
   }
 
   readonly act = async (
@@ -292,6 +298,45 @@ class FakeCeoServer {
       ],
     }));
     return { kind: "answered", result: { outcome: "pending", actionId, commitsAt, summary } };
+  };
+
+  /** A factory answer leaves the line for its undo window; a skip goes to the back. */
+  readonly actFactory = async (
+    target: CeoFactoryCard,
+    action: CeoFactoryAction,
+    via: CeoActVia,
+  ): Promise<CeoCallOutcome<CeoActResult>> => {
+    this.factoryActs.push({ askId: target.askId, action, via });
+    const others = (this.current?.factory ?? []).filter((entry) => entry.askId !== target.askId);
+    if (action.kind === "skip") {
+      this.change((now) => ({
+        factory: [
+          ...others,
+          { ...target, skipped: true, position: now.cards.length + others.length },
+        ],
+      }));
+      return { kind: "answered", result: { outcome: "done" } };
+    }
+    const actionId = `action-${this.nextAction++}`;
+    const summary = action.kind === "option" ? action.key : action.text;
+    this.change((now) => ({
+      factory: others,
+      pending: [
+        ...now.pending,
+        {
+          actionId,
+          threadId: target.leadThreadId,
+          askId: target.askId,
+          title: target.projectTitle,
+          summary,
+          commitsAt: COMMITS_AT,
+        },
+      ],
+    }));
+    return {
+      kind: "answered",
+      result: { outcome: "pending", actionId, commitsAt: COMMITS_AT, summary },
+    };
   };
 
   readonly undo = async (actionId: string): Promise<CeoCallOutcome<CeoUndoResult>> => {
@@ -393,15 +438,20 @@ function Harness(props: {
           Text
         </button>
       )}
-      {shown.card === null ? null : props.renderBeside?.(shown.card)}
+      {shown.card === null || isCeoFactoryCard(shown.card)
+        ? null
+        : props.renderBeside?.(shown.card)}
       <CeoCardView
         line={current}
         shown={shown}
         keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
         canAct
         act={props.server.act}
+        actFactory={props.server.actFactory}
         undo={props.server.undo}
-        onOpenThread={props.onOpenThread ?? (() => undefined)}
+        onOpenThread={(card) => {
+          if (!isCeoFactoryCard(card)) props.onOpenThread?.(card);
+        }}
         onWorkStarted={props.onWorkStarted ?? (() => undefined)}
         onAnswered={props.onAnswered ?? (() => undefined)}
         onGesture={() => undefined}
@@ -1542,5 +1592,153 @@ describe("CTO mode voice actions", () => {
     });
     await expect.poll(lastVisitedAt).toEqual([FINISHED, LAST_VISIT, LAST_VISIT]);
     expect(mocks.visitRun).toHaveBeenCalledOnce();
+  });
+});
+
+function factoryCard(overrides: Partial<CeoFactoryCard> = {}): CeoFactoryCard {
+  return {
+    askId: FactoryAskId.make("ask-split"),
+    kind: "split_approval",
+    cardKey: "ask-split|1",
+    factoryProjectId: FactoryProjectId.make("factory-billing"),
+    projectTitle: "Billing revamp",
+    projectId: ProjectId.make("project-demo"),
+    leadThreadId: ThreadId.make("thread-lead"),
+    taskId: null,
+    taskTitle: null,
+    title: "Start Billing revamp? 2 tasks",
+    body: "",
+    pullRequestUrl: null,
+    options: [
+      { key: "start", label: "Start", outsideEffect: "Starts workers." },
+      { key: "start_full_stop", label: "Start as full stop", outsideEffect: null },
+      { key: "redo", label: "Ask the lead to redo the split", outsideEffect: null },
+      { key: "cancel", label: "Cancel", outsideEffect: null },
+    ],
+    recommended: "start",
+    acceptsText: true,
+    tasks: [
+      {
+        title: "Add the invoice table",
+        kind: "feature",
+        complexity: "normal",
+        model: "flash-model",
+      },
+      { title: "Speed up the ledger query", kind: "perf", complexity: "complex", model: null },
+    ],
+    since: AS_OF,
+    skipped: false,
+    position: 0,
+    ...overrides,
+  };
+}
+
+const mergeCard = factoryCard({
+  askId: FactoryAskId.make("ask-merge"),
+  kind: "merge",
+  cardKey: "ask-merge|1",
+  taskTitle: "Export invoices as CSV",
+  title: "Merge Export invoices as CSV?",
+  body: "Review passed and checks are green.",
+  pullRequestUrl: "https://example.test/pr/7",
+  options: [
+    { key: "merge", label: "Merge", outsideEffect: null },
+    { key: "hold", label: "Hold", outsideEffect: null },
+  ],
+  recommended: "merge",
+  acceptsText: false,
+  tasks: [],
+  position: 2,
+});
+
+describe("CeoCardView factory cards", () => {
+  it("answers a split approval by key, then walks to a thread card and a merge card that takes no reply", async () => {
+    const server = new FakeCeoServer(
+      line(
+        [
+          card("thread-a", "Add dark mode to the demo app", {
+            brief: readyBrief("thread-a", "Dark mode works on every page.", ["Merge it"]),
+          }),
+        ],
+        { factory: [factoryCard(), mergeCard], toGo: 3 },
+      ),
+    );
+    await using screen = await render(<Harness server={server} />);
+
+    await expect.element(shownCardTitle()).toHaveTextContent("Billing revamp");
+    const tasks = screen.getByRole("list", { name: "Proposed tasks" });
+    await expect.element(tasks.getByText("Add the invoice table")).toBeVisible();
+    await expect.element(tasks.getByText("Complex")).toBeVisible();
+    // The fixed options read in the user's language, with what each does under it.
+    await expect
+      .element(screen.getByText(/The lead merges each approved pull request/))
+      .toBeVisible();
+    await expect.element(screen.getByText(/Up next: Add dark mode to the demo app/)).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /Settle/ })).not.toBeInTheDocument();
+
+    await userEvent.keyboard("2");
+    expect(server.factoryActs).toEqual([
+      { askId: "ask-split", action: { kind: "option", key: "start_full_stop" }, via: "key" },
+    ]);
+    await expect.element(shownCardTitle()).toHaveTextContent("Add dark mode to the demo app");
+    await userEvent.keyboard("1");
+    await expect
+      .element(shownCardTitle())
+      .toHaveTextContent("Billing revamp · Export invoices as CSV");
+    await expect
+      .element(screen.getByRole("link", { name: "Open the pull request" }))
+      .toHaveAttribute("href", "https://example.test/pr/7");
+    await userEvent.keyboard("r");
+    await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
+    await userEvent.keyboard("2");
+    expect(server.factoryActs.at(-1)).toEqual({
+      askId: "ask-merge",
+      action: { kind: "option", key: "hold" },
+      via: "key",
+    });
+  });
+
+  it("shows a model-written body and pull request link without loading or opening anything they name", async () => {
+    const hostile = factoryCard({
+      ...mergeCard,
+      body: [
+        "Review passed and **checks** are green.",
+        "![tracking pixel](https://tracker.example/pixel.png)",
+        '<img src="https://tracker.example/raw.png" onerror="window.__factoryBodyRan = true">',
+        "See [the config](vscode://file/etc/hosts) and [the docs](https://docs.example/merge).",
+      ].join("\n\n"),
+      pullRequestUrl: "javascript:window.__factoryBodyRan = true",
+    });
+    const server = new FakeCeoServer(line([], { factory: [hostile], toGo: 1 }));
+    await using screen = await render(<Harness server={server} />);
+
+    await expect
+      .element(shownCardTitle())
+      .toHaveTextContent("Billing revamp · Export invoices as CSV");
+    await expect.element(screen.getByText(/Review passed and/)).toBeVisible();
+    await expect.element(screen.getByText(/tracking pixel/)).toBeVisible();
+    await expect.element(screen.getByText(/See the config and the docs/)).toBeVisible();
+    const shown = document.querySelector("[data-ceo-factory-card]");
+    expect(shown?.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
+    expect(shown?.querySelectorAll("a")).toHaveLength(0);
+    expect(Reflect.get(window, "__factoryBodyRan")).toBeUndefined();
+  });
+
+  it("sends typed notes on a split approval as a redo for the lead", async () => {
+    const server = new FakeCeoServer(line([], { factory: [factoryCard()], toGo: 1 }));
+    await using screen = await render(<Harness server={server} />);
+
+    await expect.element(shownCardTitle()).toHaveTextContent("Billing revamp");
+    await userEvent.keyboard("r");
+    const notes = screen.getByRole("textbox", { name: "Redo with notes" });
+    await expect.element(notes).toHaveFocus();
+    await userEvent.keyboard("Split the ledger work in two{Enter}");
+    expect(server.factoryActs).toEqual([
+      {
+        askId: "ask-split",
+        action: { kind: "reply", text: "Split the ledger work in two" },
+        via: "typed",
+      },
+    ]);
   });
 });

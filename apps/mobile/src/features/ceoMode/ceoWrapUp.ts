@@ -22,9 +22,12 @@ function subscribe(listener: () => void): () => void {
 
 const read = () => current;
 
-/** Called as the card view closes after a visit that did something. */
-export function showCeoWrapUp(summary: CeoSessionSummary, working: number, nowMs: number): void {
-  current = { summary, working, untilMs: nowMs + WRAP_UP_MS };
+/**
+ * Called as the card view closes after a visit that did something. It reads the clock here, not in
+ * the card view, whose callbacks React Compiler checks for impure calls.
+ */
+export function showCeoWrapUp(summary: CeoSessionSummary, working: number): void {
+  current = { summary, working, untilMs: Date.now() + WRAP_UP_MS };
   for (const listener of listeners) listener();
 }
 

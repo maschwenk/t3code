@@ -1,8 +1,11 @@
 import {
   type CeoActResult,
+  type CeoAnyCard,
   type CeoBrief,
   type CeoBriefOption,
   type CeoCard,
+  ceoCardId,
+  type CeoFactoryCard,
   type CeoLine,
   type CeoLooseEnd,
   type CeoPendingAction,
@@ -11,6 +14,8 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  FactoryAskId,
+  FactoryProjectId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -21,6 +26,7 @@ import {
   ceoCardChoices,
   ceoCardKey,
   ceoCardText,
+  ceoFactoryChoices,
   ceoLooseEnds,
   type CeoSession,
   type CeoSessionEvent,
@@ -36,6 +42,7 @@ import {
   ceoUndoDeadlineMs,
   ceoUndoToasts,
   ceoVisibleCards,
+  ceoWatchOnly,
   EMPTY_CEO_SESSION,
   NO_CEO_CHIMES,
 } from "./ceoCardLogic";
@@ -145,7 +152,7 @@ const run = (state: CeoSession, ...events: CeoSessionEvent[]) =>
 
 const seen = (shown: CeoLine): CeoSessionEvent => ({ type: "line", line: shown });
 
-const acting = (target: CeoCard, clientActionId: string, skip = false): CeoSessionEvent => ({
+const acting = (target: CeoAnyCard, clientActionId: string, skip = false): CeoSessionEvent => ({
   type: "acting",
   cardKey: ceoCardKey(target),
   clientActionId,
@@ -153,7 +160,7 @@ const acting = (target: CeoCard, clientActionId: string, skip = false): CeoSessi
 });
 
 const acted = (
-  target: CeoCard,
+  target: CeoAnyCard,
   clientActionId: string,
   result: CeoActResult,
   tally: CeoTallyKind | null,
@@ -434,7 +441,7 @@ describe("acting on a card and undoing it", () => {
 });
 
 describe("the card on screen", () => {
-  const threads = (shown: ReadonlyArray<CeoCard>) => shown.map((entry) => entry.threadId);
+  const threads = (shown: ReadonlyArray<CeoAnyCard>) => shown.map(ceoCardId);
 
   it("stays in front when its brief arrives saying to leave it settled, until the user acts", () => {
     const writing = card("a", {
@@ -563,7 +570,9 @@ describe("what a card shows", () => {
     expect(ceoCardChoices(unread)).toEqual([]);
     // Right would settle and up would snooze: both spring back. Left skips and down leaves.
     expect(
-      (["right", "up", "left", "down"] as const).map((way) => ceoSwipeBlocked(way, allows)),
+      (["right", "up", "left", "down"] as const).map((way) =>
+        ceoSwipeBlocked(way, { ...allows, skip: true }),
+      ),
     ).toEqual([true, true, false, false]);
 
     // The next line carries the question it read; the card takes its answers again.
@@ -574,8 +583,18 @@ describe("what a card shows", () => {
       reply: true,
       replyOff: null,
     });
-    expect(ceoSwipeBlocked("up", ceoCardAllows(read))).toBe(false);
+    expect(ceoSwipeBlocked("up", { ...ceoCardAllows(read), skip: true })).toBe(false);
     expect(ceoCardChoices(read).map((choice) => choice.label)).toEqual(["Postgres", "SQLite"]);
+  });
+
+  it("lets a device that may only watch this machine leave a card, and nothing else", () => {
+    const open = ceoWatchOnly(ceoCardAllows(card("a")));
+    expect(open).toEqual({ settle: false, snooze: false, reply: false, replyOff: null });
+    expect(
+      (["right", "up", "left", "down"] as const).map((way) =>
+        ceoSwipeBlocked(way, { ...open, skip: false }),
+      ),
+    ).toEqual([true, true, true, false]);
   });
 
   it("offers only the actions the server takes while a thread waits on an answer", () => {
@@ -664,7 +683,7 @@ describe("what a card shows", () => {
     const swipe = ceoSwipeAction("right");
     expect(swipe).toEqual({ kind: "settle" });
     expect(ceoTallyKind(swipe, announce)).toBe("settled");
-    expect(ceoSwipeBlocked("right", ceoCardAllows(announce))).toBe(false);
+    expect(ceoSwipeBlocked("right", { ...ceoCardAllows(announce), skip: true })).toBe(false);
   });
 
   it("says once for the card what every answer does outside the thread when all of them match", () => {
@@ -830,5 +849,104 @@ describe("the visit's wrap-up", () => {
     expect(ceoViewModeToOpen("readAloud", textOnly)).toBe("text");
     expect(ceoViewModeToOpen("voice", withVoice)).toBe("voice");
     expect(ceoViewModeToOpen("readAloud", withVoice)).toBe("readAloud");
+  });
+});
+
+describe("factory cards on the phone", () => {
+  const split: CeoFactoryCard = {
+    askId: FactoryAskId.make("ask-split"),
+    kind: "split_approval",
+    cardKey: "ask-split|1",
+    factoryProjectId: FactoryProjectId.make("factory-billing"),
+    projectTitle: "Billing revamp",
+    projectId: ProjectId.make("project-1"),
+    leadThreadId: ThreadId.make("lead"),
+    taskId: null,
+    taskTitle: null,
+    title: "Start Billing revamp? 2 tasks",
+    body: "",
+    pullRequestUrl: null,
+    options: [
+      { key: "start", label: "Start", outsideEffect: "Starts workers." },
+      { key: "cancel", label: "Cancel", outsideEffect: null },
+    ],
+    recommended: "start",
+    acceptsText: true,
+    tasks: [],
+    since: at(-120),
+    skipped: false,
+    position: 0,
+  };
+  const withSplit = (cards: ReadonlyArray<CeoCard>, pendingActions: CeoPendingAction[] = []) => ({
+    ...line(at(0), cards, pendingActions),
+    factory: [split],
+  });
+
+  it("takes options, a typed answer and skip, but no settle or snooze, and counts answers as sent", () => {
+    expect(ceoCardAllows(split)).toEqual({
+      settle: false,
+      snooze: false,
+      reply: true,
+      replyOff: null,
+    });
+    expect(ceoCardAllows({ ...split, acceptsText: false }).replyOff).toBe("choices");
+    expect(ceoTallyKind({ kind: "option", index: 0 }, split)).toBe("sent");
+    expect(ceoTallyKind({ kind: "skip" }, split)).toBe("skipped");
+    expect(
+      ceoFactoryChoices(split, (_, key) =>
+        key === "start" ? { label: "Starten", outsideEffect: "Startet Worker." } : null,
+      ),
+    ).toEqual([
+      {
+        label: "Starten",
+        action: { kind: "option", index: 0 },
+        recommended: true,
+        message: null,
+        outsideEffect: "Startet Worker.",
+      },
+      {
+        label: "Cancel",
+        action: { kind: "option", index: 1 },
+        recommended: false,
+        message: null,
+        outsideEffect: null,
+      },
+    ]);
+  });
+
+  it("shows a factory card at its place, hides it while its answer waits, and brings it back on undo", () => {
+    const a = card("a");
+    let session = run(EMPTY_CEO_SESSION, seen(withSplit([a])));
+    expect(ceoVisibleCards(withSplit([a]), session).map(ceoCardId)).toEqual(["ask-split", "a"]);
+
+    session = run(session, acting(split, "client-1"));
+    expect(ceoVisibleCards(withSplit([a]), session).map(ceoCardId)).toEqual(["a"]);
+    const undoable: CeoPendingAction = {
+      ...pending("action-1", "lead", at(5)),
+      askId: split.askId,
+    };
+    const waiting = line(at(1), [a], [undoable]);
+    session = run(
+      session,
+      acted(
+        split,
+        "client-1",
+        { outcome: "pending", actionId: "action-1", commitsAt: at(5), summary: "Start" },
+        "sent",
+      ),
+      seen(waiting),
+    );
+    expect(ceoVisibleCards(waiting, session).map(ceoCardId)).toEqual(["a"]);
+
+    // Undone: the split comes back to the front once the line has it again.
+    session = run(session, { type: "undoing", actionId: "action-1" });
+    expect(session.returning).toBe("ask-split");
+    const restored = withSplit([a]);
+    session = run(session, seen(restored), {
+      type: "undoAnswered",
+      actionId: "action-1",
+      undone: true,
+    });
+    expect(ceoVisibleCards(restored, session).map(ceoCardId)).toEqual(["ask-split", "a"]);
   });
 });

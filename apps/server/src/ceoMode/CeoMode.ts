@@ -5,6 +5,8 @@ import {
   CeoBriefContent,
   type CeoBriefState,
   type CeoCard,
+  type CeoFactoryActInput,
+  type CeoFactoryCard,
   type CeoFleetStats,
   type CeoLine,
   CeoModeError,
@@ -14,6 +16,14 @@ import {
   type CeoStreamItem,
   type CeoUndoInput,
   type CeoUndoResult,
+  type FactoryAsk,
+  type FactoryAskId,
+  type FactoryEvent,
+  type FactoryProject,
+  type FactoryProjectId,
+  type FactorySnapshot,
+  type FactoryTask,
+  type FactoryTaskId,
   type OrchestrationV2ThreadShell,
   type RunId,
   type RuntimeRequestId,
@@ -37,6 +47,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { Factory } from "../factory/Factory.ts";
 import * as NextStepOffers from "../persistence/NextStepOffers.ts";
 import { requestAlertText } from "../push/alertText.ts";
 import { snoozeUntilTomorrow, type QuickReplyThreadView } from "../push/quickReplies.ts";
@@ -68,6 +79,7 @@ import {
 } from "./ceoLine.ts";
 import * as CeoStore from "./CeoStore.ts";
 import * as CeoThreadSource from "./CeoThreadSource.ts";
+import { factoryCardOf, placeFactoryCards } from "./factoryCards.ts";
 
 /** How long an action waits before it commits, so it can be undone. */
 const COMMIT_WINDOW = "5 seconds";
@@ -152,6 +164,63 @@ interface PendingAction {
   committing: boolean;
 }
 
+/** A factory card's answer inside its undo window; it reaches the factory when it commits. */
+interface FactoryPendingAction {
+  readonly actionId: string;
+  readonly card: CeoFactoryCard;
+  readonly answer: { readonly optionKey?: string; readonly text?: string };
+  readonly summary: string;
+  readonly commitsAtMs: number;
+  committing: boolean;
+}
+
+/** What CTO mode keeps of the factory: every project and task it may show, and the open asks. */
+interface FactoryMirror {
+  readonly projects: Map<FactoryProjectId, FactoryProject>;
+  readonly tasks: Map<FactoryTaskId, FactoryTask>;
+  readonly asks: Map<FactoryAskId, FactoryAsk>;
+}
+
+const isOpenUserAsk = (ask: FactoryAsk) => ask.status === "open" && ask.addressedTo === "user";
+
+function mirrorEvent(mirror: FactoryMirror, event: FactoryEvent): boolean {
+  switch (event.kind) {
+    case "project":
+      mirror.projects.set(event.project.id, event.project);
+      return true;
+    case "task":
+      mirror.tasks.set(event.task.id, event.task);
+      return true;
+    case "ask":
+      if (isOpenUserAsk(event.ask)) mirror.asks.set(event.ask.id, event.ask);
+      else if (!mirror.asks.delete(event.ask.id)) return false;
+      return true;
+    default:
+      return false;
+  }
+}
+
+function mirrorSnapshot(mirror: FactoryMirror, snapshot: FactorySnapshot | null): void {
+  mirror.projects.clear();
+  mirror.tasks.clear();
+  mirror.asks.clear();
+  if (snapshot === null) return;
+  for (const project of snapshot.projects) mirror.projects.set(project.id, project);
+  for (const task of snapshot.tasks) mirror.tasks.set(task.id, task);
+  for (const ask of snapshot.asks) if (isOpenUserAsk(ask)) mirror.asks.set(ask.id, ask);
+}
+
+/** The project, then the task when the card is about one: the card's first line. */
+const factoryCardTitle = (card: CeoFactoryCard) =>
+  card.taskTitle === null ? card.projectTitle : `${card.projectTitle} · ${card.taskTitle}`;
+
+/** Who a factory card's notes are about. */
+const factoryNoteAbout = (card: CeoFactoryCard) => ({
+  threadId: card.leadThreadId,
+  askId: card.askId,
+  title: factoryCardTitle(card),
+});
+
 interface BriefSlot {
   /** Keep the user’s question when retrying a failed check. */
   readonly recheck?: { readonly id: string; readonly question: string };
@@ -208,6 +277,8 @@ export class CeoMode extends Context.Service<
     readonly subscribe: Stream.Stream<CeoStreamItem, CeoModeError>;
     /** Acts on a card. Skip and open are done at once; the rest commit after the undo window. */
     readonly act: (input: CeoActInput) => Effect.Effect<CeoActResult, CeoModeError>;
+    /** Acts on a factory card. Skip is done at once; an answer reaches the factory after the undo window. */
+    readonly factoryAct: (input: CeoFactoryActInput) => Effect.Effect<CeoActResult, CeoModeError>;
     readonly undo: (input: CeoUndoInput) => Effect.Effect<CeoUndoResult, CeoModeError>;
   }
 >()("t3/ceoMode/CeoMode") {}
@@ -218,8 +289,15 @@ const make = Effect.gen(function* () {
   const store = yield* CeoStore.CeoStore;
   const offerLog = yield* NextStepOffers.NextStepOfferLog;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const factory = yield* Factory;
 
   const shells = new Map<ThreadId, OrchestrationV2ThreadShell>();
+  const mirror: FactoryMirror = { projects: new Map(), tasks: new Map(), asks: new Map() };
+  /** Skipped factory cards, in skip order, with the card key they were skipped at. */
+  const factorySkipped = new Map<FactoryAskId, string>();
+  const factoryPending = new Map<string, FactoryPendingAction>();
+  let factoryOn = false;
+  let currentFactory: ReadonlyArray<CeoFactoryCard> = [];
   /** What the latest run's last reply says, per thread settled lately by anyone but the user. */
   const settleChecks = new Map<ThreadId, { readonly runId: RunId; readonly reply: ReplySignal }>();
   let confirmedSettles = new Map<ThreadId, string>();
@@ -264,6 +342,7 @@ const make = Effect.gen(function* () {
   const fills = yield* FiberMap.make<string>();
   const worker = yield* FiberHandle.make();
   const lock = yield* Semaphore.make(1);
+  const factorySync = yield* Semaphore.make(1);
   const fillPermits = yield* Semaphore.make(4);
   /** Serializes turning CEO mode on and off. */
   const switching = yield* Semaphore.make(1);
@@ -277,7 +356,7 @@ const make = Effect.gen(function* () {
 
   const note = (
     nowMs: number,
-    card: Pick<CeoCard, "threadId" | "title">,
+    card: Pick<CeoNote, "threadId" | "title" | "askId">,
     kind: CeoNote["kind"],
     text: string,
     actionId?: string,
@@ -290,6 +369,7 @@ const make = Effect.gen(function* () {
         ...(actionId === undefined ? {} : { actionId }),
         at: iso(nowMs),
         threadId: card.threadId,
+        ...(card.askId === undefined ? {} : { askId: card.askId }),
         title: card.title,
         kind,
         text,
@@ -657,12 +737,79 @@ const make = Effect.gen(function* () {
     days = yield* store.days(day);
   });
 
+  /**
+   * The factory's open asks to the user as cards, placed among the thread cards, behind the first
+   * `broughtBack` of them: the threads the user asked to see again.
+   */
+  const factoryCards = (
+    threadCards: ReadonlyArray<CeoCard>,
+    broughtBack: number,
+  ): ReadonlyArray<CeoFactoryCard> => {
+    if (!factoryOn) return [];
+    const answering = new Set([...factoryPending.values()].map((action) => action.card.askId));
+    const unplaced = [...mirror.asks.values()].flatMap((ask) => {
+      if (answering.has(ask.id)) return [];
+      const card = factoryCardOf({
+        ask,
+        project: mirror.projects.get(ask.projectId),
+        tasks: mirror.tasks,
+        skipped: factorySkipped,
+      });
+      return card === null ? [] : [card];
+    });
+    // A skip lasts until the ask changes.
+    const keys = new Map(unplaced.map((card) => [card.askId, card.cardKey]));
+    for (const [askId, cardKey] of factorySkipped) {
+      if (keys.get(askId) !== cardKey) factorySkipped.delete(askId);
+    }
+    return placeFactoryCards(threadCards, unplaced, [...factorySkipped.keys()], broughtBack);
+  };
+
+  /**
+   * Whether an answer still fits the card it was given on: the ask is open, unchanged since then,
+   * and its project still takes answers. A reopened ask keeps its id but not its card key.
+   */
+  const answerStillFits = (action: FactoryPendingAction): boolean => {
+    const ask = factoryOn ? mirror.asks.get(action.card.askId) : undefined;
+    if (ask === undefined) return false;
+    const card = factoryCardOf({
+      ask,
+      project: mirror.projects.get(ask.projectId),
+      tasks: mirror.tasks,
+      skipped: factorySkipped,
+    });
+    return card?.cardKey === action.card.cardKey;
+  };
+
+  const noteFactoryStale = (nowMs: number, action: FactoryPendingAction, reason: string) => {
+    const about = factoryNoteAbout(action.card);
+    note(
+      nowMs,
+      about,
+      "stale",
+      `${about.title}: nothing was done because ${reason}.`,
+      action.actionId,
+    );
+  };
+
+  /** Cancels each waiting answer whose ask closed or changed before it was sent. Under the line lock. */
+  const dropStaleAnswers = Effect.fn("CeoMode.dropStaleAnswers")(function* (nowMs: number) {
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const action of factoryPending.values()) {
+      if (action.committing || answerStillFits(action)) continue;
+      yield* FiberMap.remove(commits, action.actionId);
+      factoryPending.delete(action.actionId);
+      noteFactoryStale(nowMs, action, factoryOn ? "the factory moved on" : "the factory is off");
+    }
+  });
+
   const rebuildUnlocked = Effect.fn("CeoMode.rebuild")(function* () {
     if (!enabled || !loaded) return;
     const nowMs = yield* Clock.currentTimeMillis;
     notes = notes.filter(
       (entry) => nowMs - DateTime.toEpochMillis(DateTime.makeUnsafe(entry.at)) <= NOTE_TTL_MS,
     );
+    yield* dropStaleAnswers(nowMs);
     const settledTooEarly = new Set<ThreadId>();
     for (const threadId of settleChecks.keys()) {
       const shell = shells.get(threadId);
@@ -750,10 +897,15 @@ const make = Effect.gen(function* () {
       }
     }
     currentCards = cards;
+    currentFactory = factoryCards(
+      cards,
+      cards.filter((card) => returned.has(card.threadId)).length,
+    );
     const working = workingShells();
     const next: CeoLine = {
       asOf: iso(nowMs),
       cards: cards.map(publicCard),
+      ...(currentFactory.length > 0 ? { factory: currentFactory } : {}),
       ...(rechecks.size
         ? {
             checking: line
@@ -761,15 +913,25 @@ const make = Effect.gen(function* () {
               .map((entry) => entry.shell.title),
           }
         : {}),
-      toGo: cards.length,
+      toGo: cards.length + currentFactory.length,
       working: working.length,
-      pending: [...pending.values()].map((action) => ({
-        actionId: action.actionId,
-        threadId: action.card.threadId,
-        title: action.card.title,
-        summary: pendingSummary(action.plan),
-        commitsAt: iso(action.commitsAtMs),
-      })),
+      pending: [
+        ...[...pending.values()].map((action) => ({
+          actionId: action.actionId,
+          threadId: action.card.threadId,
+          title: action.card.title,
+          summary: pendingSummary(action.plan),
+          commitsAt: iso(action.commitsAtMs),
+        })),
+        ...[...factoryPending.values()].map((action) => ({
+          actionId: action.actionId,
+          threadId: action.card.leadThreadId,
+          askId: action.card.askId,
+          title: factoryCardTitle(action.card),
+          summary: action.summary,
+          commitsAt: iso(action.commitsAtMs),
+        })),
+      ],
       notes,
     };
     // `update` publishes even an unchanged value, so a line goes out only when it changed.
@@ -846,6 +1008,47 @@ const make = Effect.gen(function* () {
       Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.logWarning(message, { cause }),
     );
 
+  /**
+   * Rereads the factory when it was off, or on a resync, and empties it once it is off. Events
+   * wait while a snapshot is read, so an older snapshot never replaces a newer event.
+   */
+  const syncFactory = (full: boolean) =>
+    factorySync.withPermits(1)(
+      Effect.gen(function* () {
+        const on = yield* factory.enabled;
+        if (on && factoryOn && !full) return false;
+        const snapshot = on
+          ? yield* factory.snapshot.pipe(
+              Effect.catchTags({
+                FactoryError: (error) =>
+                  error.reason === "disabled"
+                    ? Effect.succeed(null)
+                    : Effect.logWarning("CTO mode could not read the factory", {
+                        cause: error,
+                      }).pipe(Effect.as(undefined)),
+              }),
+            )
+          : null;
+        if (snapshot === undefined) return false;
+        if (snapshot === null && !factoryOn) return false;
+        mirrorSnapshot(mirror, snapshot);
+        factoryOn = snapshot !== null;
+        if (!factoryOn) factorySkipped.clear();
+        return true;
+      }),
+    );
+
+  const onFactoryEvents = Effect.fn("CeoMode.onFactoryEvents")(function* (
+    events: ReadonlyArray<FactoryEvent>,
+  ) {
+    const changed = yield* factorySync.withPermits(1)(
+      Effect.sync(() => events.reduce((any, event) => mirrorEvent(mirror, event) || any, false)),
+    );
+    // The factory was just turned on: read all of it rather than wait for the next tick.
+    const loadedNow = factoryOn ? false : yield* syncFactory(true);
+    if (changed || loadedNow) yield* rebuild();
+  });
+
   const run = Effect.gen(function* () {
     yield* threads.changes.pipe(
       Stream.groupedWithin(512, CHANGE_BATCH),
@@ -854,15 +1057,24 @@ const make = Effect.gen(function* () {
       ),
       Effect.forkChild,
     );
+    yield* factory.events.pipe(
+      Stream.groupedWithin(512, CHANGE_BATCH),
+      Stream.runForEach((events) =>
+        onFactoryEvents(Array.from(events)).pipe(logFailure("CTO mode missed a factory update")),
+      ),
+      Effect.forkChild,
+    );
     confirmedSettles = new Map(yield* store.confirmedSettles);
     countedSinceMs = yield* Clock.currentTimeMillis;
     let ticks = 0;
     const tick = Effect.gen(function* () {
       // Until the first full read succeeds, each tick tries it again.
-      if (!loaded || ticks % RESYNC_TICKS === 0) {
+      const resync = !loaded || ticks % RESYNC_TICKS === 0;
+      if (resync) {
         yield* loadAll();
         loaded = true;
       }
+      yield* syncFactory(resync);
       ticks += 1;
       yield* fleetTick();
       yield* rebuild();
@@ -884,6 +1096,11 @@ const make = Effect.gen(function* () {
     rechecks.clear();
     returned.clear();
     pending.clear();
+    factoryPending.clear();
+    factorySkipped.clear();
+    mirrorSnapshot(mirror, null);
+    factoryOn = false;
+    currentFactory = [];
     results.clear();
     actedAt.clear();
     awaitingChange.clear();
@@ -936,13 +1153,19 @@ const make = Effect.gen(function* () {
           on: value.ceoModeEnabled,
           depth: value.ceoReadAheadDepth,
           writer: briefWriterOf(value),
+          factory: value.factory.enabled,
         })),
         Stream.changesWith(
           (left, right) =>
-            left.on === right.on && left.depth === right.depth && left.writer === right.writer,
+            left.on === right.on &&
+            left.depth === right.depth &&
+            left.writer === right.writer &&
+            left.factory === right.factory,
         ),
         Stream.runForEach((next) =>
           Effect.gen(function* () {
+            // The factory's cards come or go at once, and answers waiting on them are dropped.
+            if (next.factory !== factoryOn && enabled) yield* syncFactory(false);
             if (next.writer !== writer) {
               writer = next.writer;
               yield* lock.withPermits(1)(
@@ -1299,31 +1522,185 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const commitFactory = Effect.fn("CeoMode.commitFactory")(function* (actionId: string) {
+    const action = yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const found = factoryPending.get(actionId);
+        if (found === undefined) return undefined;
+        // The ask may have been answered and reopened elsewhere meanwhile, keeping its id.
+        if (!answerStillFits(found)) {
+          factoryPending.delete(actionId);
+          noteFactoryStale(yield* Clock.currentTimeMillis, found, "the factory moved on");
+          yield* rebuildUnlocked();
+          return undefined;
+        }
+        found.committing = true;
+        return found;
+      }),
+    );
+    if (action === undefined) return;
+    const answered = yield* factory
+      .answerAsk({ askId: action.card.askId, ...action.answer })
+      .pipe(Effect.exit);
+    if (Exit.isSuccess(answered)) {
+      // The answer is in; its event may come later, and the card must not come back meanwhile.
+      // Applied under the snapshot lock, so a snapshot read before the answer can't undo it.
+      yield* factorySync.withPermits(1)(
+        Effect.sync(() => mirrorEvent(mirror, { kind: "ask", ask: answered.value })),
+      );
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
+    const day = yield* today;
+    yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        factoryPending.delete(actionId);
+        const about = factoryNoteAbout(action.card);
+        if (Exit.isFailure(answered)) {
+          const error = Cause.findErrorOption(answered.cause);
+          const reason = Option.isSome(error) ? error.value.reason : null;
+          if (reason === "invalid_transition") {
+            noteFactoryStale(nowMs, action, "the factory moved on");
+          } else if (reason === "disabled") {
+            noteFactoryStale(nowMs, action, "the factory is off");
+          } else {
+            yield* Effect.logWarning("CTO mode could not answer a factory card", {
+              actionId,
+              cause: answered.cause,
+            });
+            note(nowMs, about, "failed", `${about.title}: ${action.summary} failed.`, actionId);
+          }
+        } else {
+          streak = extendStreak(streak, nowMs);
+          yield* store.addToDay(day, { cardsAnswered: 1, bestStreak: streak.count }, iso(nowMs));
+          days = yield* store.days(day);
+          yield* publishFleet(nowMs);
+          note(nowMs, about, "sent", action.summary, actionId);
+        }
+        yield* rebuildUnlocked();
+      }),
+    );
+  });
+
+  /** What an action on a factory card does, decided under the line lock against the line as it is. */
+  const decideFactory = Effect.fn("CeoMode.decideFactory")(function* (input: CeoFactoryActInput) {
+    const card = currentFactory.find((candidate) => candidate.askId === input.askId);
+    if (card === undefined || card.cardKey !== input.cardKey) {
+      return {
+        outcome: "stale",
+        reason: "The factory changed this card since it was shown.",
+      } satisfies CeoActResult;
+    }
+    const action = input.action;
+    if (action.kind === "skip") {
+      factorySkipped.delete(card.askId);
+      factorySkipped.set(card.askId, card.cardKey);
+      yield* rebuildUnlocked();
+      return { outcome: "done" } satisfies CeoActResult;
+    }
+    let answer: FactoryPendingAction["answer"];
+    let summary: string;
+    if (action.kind === "option") {
+      const option = card.options.find((candidate) => candidate.key === action.key);
+      if (option === undefined) {
+        return {
+          outcome: "stale",
+          reason: "That option isn't on this card.",
+        } satisfies CeoActResult;
+      }
+      answer = { optionKey: option.key };
+      summary = option.label;
+    } else if (!card.acceptsText) {
+      return {
+        outcome: "stale",
+        reason: "This card takes one of its options, not a typed answer.",
+      } satisfies CeoActResult;
+    } else if (card.kind === "split_approval") {
+      // A typed answer to the split is what the lead should redo.
+      answer = { optionKey: "redo", text: action.text };
+      summary = `Redo the split: ${action.text}`;
+    } else {
+      answer = { text: action.text };
+      summary = `Answered: ${action.text}`;
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
+    const actionId = `ceo-${input.clientActionId}`;
+    factoryPending.set(actionId, {
+      actionId,
+      card,
+      answer,
+      summary,
+      commitsAtMs: nowMs + COMMIT_WINDOW_MS,
+      committing: false,
+    });
+    yield* FiberMap.run(
+      commits,
+      actionId,
+      Effect.sleep(COMMIT_WINDOW).pipe(Effect.andThen(commitFactory(actionId))),
+    );
+    yield* rebuildUnlocked();
+    return {
+      outcome: "pending",
+      actionId,
+      commitsAt: iso(nowMs + COMMIT_WINDOW_MS),
+      summary,
+    } satisfies CeoActResult;
+  });
+
+  const factoryAct: CeoMode["Service"]["factoryAct"] = Effect.fn("CeoMode.factoryAct")(
+    function* (input) {
+      if (!(yield* ensureEnabled)) return yield* new CeoModeError({ reason: "disabled" });
+      yield* Effect.annotateCurrentSpan({
+        "ceo_mode.action": `factory_${input.action.kind}`,
+        "ceo_mode.via": input.via,
+      });
+      return yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const known = results.get(input.clientActionId);
+          if (known !== undefined) return known;
+          if (!enabled) return yield* new CeoModeError({ reason: "disabled" });
+          return remember(input.clientActionId, yield* decideFactory(input));
+        }),
+      );
+    },
+  );
+
   const undo: CeoMode["Service"]["undo"] = Effect.fn("CeoMode.undo")(function* (input) {
     if (!(yield* ensureEnabled)) return yield* new CeoModeError({ reason: "disabled" });
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const action = pending.get(input.actionId);
-        if (action === undefined || action.committing) {
+        const answer = factoryPending.get(input.actionId);
+        if (action?.committing !== false && answer?.committing !== false) {
           return { outcome: "too_late" } satisfies CeoUndoResult;
         }
         yield* FiberMap.remove(commits, input.actionId);
         pending.delete(input.actionId);
+        factoryPending.delete(input.actionId);
         const nowMs = yield* Clock.currentTimeMillis;
-        note(
-          nowMs,
-          action.card,
-          "undone",
-          `Undone: ${pendingSummary(action.plan)}`,
-          input.actionId,
-        );
+        if (action !== undefined) {
+          note(
+            nowMs,
+            action.card,
+            "undone",
+            `Undone: ${pendingSummary(action.plan)}`,
+            input.actionId,
+          );
+        } else if (answer !== undefined) {
+          note(
+            nowMs,
+            factoryNoteAbout(answer.card),
+            "undone",
+            `Undone: ${answer.summary}`,
+            input.actionId,
+          );
+        }
         yield* rebuildUnlocked();
         return { outcome: "undone" } satisfies CeoUndoResult;
       }),
     );
   });
 
-  return CeoMode.of({ subscribe, act, undo });
+  return CeoMode.of({ subscribe, act, factoryAct, undo });
 });
 
 export const layer = Layer.effect(CeoMode, make);

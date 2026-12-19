@@ -1,9 +1,12 @@
 import {
   CEO_VOICE_SAMPLE_RATE,
   type CeoActResult,
+  type CeoAnyCard,
   type CeoCard,
   type CeoCardAction,
+  ceoCardId,
   type CeoLine,
+  ceoLineCards,
   CeoModeError,
   type CeoVoiceClientEvent,
   type CeoVoiceConnectInput,
@@ -12,6 +15,7 @@ import {
   type CeoVoiceServerEvent,
   isSecretReference,
   type SettingsSecretValue,
+  isCeoFactoryCard,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -57,6 +61,7 @@ import {
   CEO_VOICE_INSTRUCTIONS,
   cardReadContent,
   EMPTY_TALLY,
+  factoryCardHeading,
   followLine,
   HANDED_OFF_INSTRUCTION,
   lineEmptyText,
@@ -203,7 +208,7 @@ interface LinkUsage {
 
 /** One request on its way through Claude. */
 interface Turn {
-  readonly card: CeoCard;
+  readonly card: CeoAnyCard;
   readonly delegationId: string | null;
   readonly via: "voice" | "typed";
   readonly startedAt: number;
@@ -264,6 +269,13 @@ export class CeoVoice extends Context.Service<
 >()("t3/ceoMode/voice/CeoVoice") {}
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
+
+/** What changes when the card moves on: a thread's state, or the ask's. */
+const cardRevision = (card: CeoAnyCard) => (isCeoFactoryCard(card) ? card.cardKey : card.briefKey);
+
+/** The thread an action's notes name: a factory card's are its project's lead thread. */
+const cardThread = (card: CeoAnyCard): ThreadId =>
+  isCeoFactoryCard(card) ? card.leadThreadId : card.threadId;
 
 function countAction(tally: VoiceActionTally, kind: CeoCardAction["kind"]): VoiceActionTally {
   switch (kind) {
@@ -377,7 +389,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed((): ReadonlyArray<ThreadMessageText> => []),
     );
 
-  const readMore = (card: CeoCard, what: string) =>
+  const readThreadMore = (card: CeoCard, what: string) =>
     recentMessages(card.threadId, READ_MORE_MESSAGES).pipe(
       Effect.map((messages) => {
         const brief = card.brief.status === "ready" ? card.brief.brief : null;
@@ -406,6 +418,24 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+
+  const readMore = (card: CeoAnyCard, what: string) =>
+    isCeoFactoryCard(card)
+      ? // A factory card has no thread to read: its whole text is all there is.
+        Effect.succeed(
+          inert(
+            [
+              `Looking for: ${what}`,
+              `${factoryCardHeading(card)}: ${card.title}`,
+              card.body,
+              card.pullRequestUrl ?? "",
+              ...card.tasks.map((task) => `- ${task.title} (${task.kind})`),
+            ]
+              .filter((part) => part !== "")
+              .join("\n\n"),
+          ),
+        )
+      : readThreadMore(card, what);
 
   const startSession = Effect.fn("CeoVoice.startSession")(function* (init: {
     readonly id: string;
@@ -481,7 +511,7 @@ const make = Effect.gen(function* () {
     let lastSettingsRead = startedAt;
     const activeTurns = new Set<Turn>();
     /** When this session last acted on each thread, so an older request on it does not act too. */
-    const actedOn = new Map<ThreadId, number>();
+    const actedOn = new Map<string, number>();
     const waitingResults: Array<{ text: string; shown: boolean }> = [];
     const transcript: Array<{
       speaker: VoiceTurnText["speaker"];
@@ -492,10 +522,10 @@ const make = Effect.gen(function* () {
     let lastTurnKey = "";
     let line: CeoLine | null = null;
     // The visible card accepts requests even when the microphone or a previous answer holds up audio.
-    let currentCard: CeoCard | null = null;
+    let currentCard: CeoAnyCard | null = null;
     let pendingRead: "new" | "update" | null = null;
     // Undefined until speech starts. Null means the user began speaking with an empty line.
-    let speechCard: CeoCard | null | undefined;
+    let speechCard: CeoAnyCard | null | undefined;
     let transcriptVersion = 0;
     let lineEmptyPending = false;
     const history: Array<string> = [];
@@ -551,8 +581,12 @@ const make = Effect.gen(function* () {
     };
 
     /** Marks a new card in what Claude reads, so words about the last card never act on this one. */
-    const markCard = (card: CeoCard) => {
-      transcript.push({ speaker: "card", via: "voice", text: card.title });
+    const markCard = (card: CeoAnyCard) => {
+      transcript.push({
+        speaker: "card",
+        via: "voice",
+        text: isCeoFactoryCard(card) ? `${factoryCardHeading(card)}: ${card.title}` : card.title,
+      });
       if (transcript.length > TRANSCRIPT_TURNS) transcript.shift();
       lastTurnKey = "card";
     };
@@ -879,7 +913,8 @@ const make = Effect.gen(function* () {
       yield* openLink(true);
     });
 
-    const messagesFor = (card: CeoCard) => {
+    const messagesFor = (card: CeoAnyCard) => {
+      if (isCeoFactoryCard(card)) return Effect.succeed<ReadonlyArray<ThreadMessageText>>([]);
       const key = `${card.threadId}|${card.briefKey}`;
       const cached = messages.get(key);
       if (cached !== undefined) return Effect.succeed(cached);
@@ -906,14 +941,14 @@ const make = Effect.gen(function* () {
       }
     });
 
-    const stillShowing = (card: CeoCard) =>
+    const stillShowing = (card: CeoAnyCard) =>
       currentCard !== null &&
-      currentCard.threadId === card.threadId &&
-      currentCard.briefKey === card.briefKey &&
+      ceoCardId(currentCard) === ceoCardId(card) &&
+      cardRevision(currentCard) === cardRevision(card) &&
       !(currentCard.skipped && !card.skipped);
 
     const cardMovedOn = (turn: Turn) =>
-      !stillShowing(turn.card) || (actedOn.get(turn.card.threadId) ?? -1) >= turn.startedAt;
+      !stillShowing(turn.card) || (actedOn.get(ceoCardId(turn.card)) ?? -1) >= turn.startedAt;
 
     /** Acts once, only for a request that still stands, on the card it was about. */
     const actFor = Effect.fn("CeoVoice.actFor")(function* (turn: Turn, act: VoiceAct) {
@@ -924,16 +959,29 @@ const make = Effect.gen(function* () {
           if (turn.cancelled) return REPLACED;
           if (cardMovedOn(turn)) return CARD_MOVED;
           turn.acting = true;
-          const result = yield* ceoMode.act({
-            threadId: turn.card.threadId,
-            briefKey: turn.card.briefKey,
-            action: act.action,
-            via: turn.via,
-            source: init.source,
-            clientActionId: `${actionPrefix}:${++actionCount}`,
-          });
+          const { card } = turn;
+          const clientActionId = `${actionPrefix}:${++actionCount}`;
+          const result = !isCeoFactoryCard(card)
+            ? yield* ceoMode.act({
+                threadId: card.threadId,
+                briefKey: card.briefKey,
+                action: act.action,
+                via: turn.via,
+                source: init.source,
+                clientActionId,
+              })
+            : act.factory === undefined
+              ? CARD_MOVED
+              : yield* ceoMode.factoryAct({
+                  askId: card.askId,
+                  cardKey: card.cardKey,
+                  action: act.factory,
+                  via: turn.via,
+                  source: init.source,
+                  clientActionId,
+                });
           if (result.outcome !== "stale") {
-            actedOn.set(turn.card.threadId, yield* Clock.currentTimeMillis);
+            actedOn.set(ceoCardId(card), yield* Clock.currentTimeMillis);
           }
           return result;
         }),
@@ -971,7 +1019,7 @@ const make = Effect.gen(function* () {
           history.push(
             `On "${card.title}" (pending, delivery unconfirmed): ${acted.result.summary}`,
           );
-          deliveries.set(acted.result.actionId, { threadId: card.threadId, kind });
+          deliveries.set(acted.result.actionId, { threadId: cardThread(card), kind });
         } else {
           history.push(`On "${card.title}": ${acted.act.readback}`);
           tally = countAction(tally, kind);
@@ -992,7 +1040,7 @@ const make = Effect.gen(function* () {
       request: VoiceRequest,
       delegationId: string | null,
       nowMs: number,
-      card: CeoCard | null = currentCard,
+      card: CeoAnyCard | null = currentCard,
     ) {
       if (card === null) {
         return yield* say(
@@ -1096,7 +1144,7 @@ const make = Effect.gen(function* () {
         }
       }
       const showing = currentCard;
-      const step = followLine(showing, next.cards);
+      const step = followLine(showing, ceoLineCards(next));
       if (step.kind === "empty") {
         currentCard = null;
         pendingRead = null;
@@ -1108,9 +1156,22 @@ const make = Effect.gen(function* () {
       if (step.kind === "same") return;
       lineEmptyPending = false;
       pendingRead = pendingRead === "new" ? "new" : step.kind;
-      if (step.kind === "new" || showing?.briefKey !== step.card.briefKey) {
+      if (
+        step.kind === "new" ||
+        showing === null ||
+        cardRevision(showing) !== cardRevision(step.card)
+      ) {
         markCard(step.card);
-        yield* emit({ type: "card", threadId: step.card.threadId, briefKey: step.card.briefKey });
+        yield* emit(
+          isCeoFactoryCard(step.card)
+            ? {
+                type: "card",
+                threadId: step.card.leadThreadId,
+                briefKey: step.card.cardKey,
+                askId: step.card.askId,
+              }
+            : { type: "card", threadId: step.card.threadId, briefKey: step.card.briefKey },
+        );
       }
       if (step.kind === "new") yield* reconnect("card");
     });
@@ -1541,10 +1602,13 @@ const make = Effect.gen(function* () {
               return yield* say(result.say, turn.delegationId, nowMs, true);
             if (acted !== null) {
               const outcome = acted.result;
+              const { card } = turn;
               yield* emit({
                 type: "action",
-                threadId: turn.card.threadId,
-                title: turn.card.title,
+                threadId: cardThread(card),
+                ...(isCeoFactoryCard(card)
+                  ? { askId: card.askId, title: `${factoryCardHeading(card)}: ${card.title}` }
+                  : { title: card.title }),
                 outcome: outcome.outcome,
                 summary:
                   outcome.outcome === "pending"

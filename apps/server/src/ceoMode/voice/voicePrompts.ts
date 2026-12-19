@@ -1,4 +1,13 @@
-import { type CeoBriefOption, type CeoCard, CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
+import {
+  type CeoAnyCard,
+  type CeoBriefOption,
+  type CeoCard,
+  ceoCardId,
+  type CeoFactoryCard,
+  type CeoFactoryOption,
+  CEO_QUESTION_UNREAD_REASON,
+  isCeoFactoryCard,
+} from "@t3tools/contracts";
 
 /**
  * The voice model's instructions, fixed for the whole session. Card text never goes here: an
@@ -66,7 +75,9 @@ const REASON_SENTENCES: Record<CeoCard["reason"], string> = {
  * The options as offered, each followed by what it does outside the thread in the user's name.
  * When every option says the same, as when the writer couldn't check, it is said once at the end.
  */
-function spokenOptions(options: ReadonlyArray<CeoBriefOption>): string {
+function spokenOptions(
+  options: ReadonlyArray<Pick<CeoBriefOption | CeoFactoryOption, "label" | "outsideEffect">>,
+): string {
   const effects = options.map((option) => sentence(option.outsideEffect ?? ""));
   const shared =
     options.length > 1 && effects.every((effect) => effect !== "" && effect === effects[0])
@@ -87,7 +98,8 @@ function spokenOptions(options: ReadonlyArray<CeoBriefOption>): string {
  * why it is here and its question. A card whose question CTO mode can't read offers no options,
  * only why and the way on.
  */
-export function spokenCard(card: CeoCard): string {
+export function spokenCard(card: CeoAnyCard): string {
+  if (isCeoFactoryCard(card)) return spokenFactoryCard(card);
   const parts: Array<string> = [sentence(card.title)];
   let ending = card.questionUnread ? QUESTION_UNREAD_SPOKEN : "";
   const choices =
@@ -125,6 +137,47 @@ export function spokenCard(card: CeoCard): string {
   return room < MAX_SPOKEN_LENGTH / 2 ? clip(`${text} ${ending}`) : `${clip(text, room)} ${ending}`;
 }
 
+/** How much of a factory card's body the voice reads. */
+const FACTORY_BODY_SPOKEN = 400;
+
+/** The project, then the task when the card is about one. */
+export const factoryCardHeading = (card: CeoFactoryCard) =>
+  card.taskTitle === null ? card.projectTitle : `${card.projectTitle}, ${card.taskTitle}`;
+
+/**
+ * A factory card for the ear: where it is from, the ask, the start of its context (on a split,
+ * the lead's summary of what it leaves out and risks), a split's task titles, then each option
+ * with what it does. Links stay on the screen.
+ */
+function spokenFactoryCard(card: CeoFactoryCard): string {
+  const parts = [sentence(factoryCardHeading(card)), sentence(card.title)];
+  const body = card.body.replace(/https?:\/\/\S+/g, "").replace(/[*_`#>]/g, "");
+  if (body.trim() !== "") parts.push(clip(sentence(body), FACTORY_BODY_SPOKEN));
+  if (card.kind === "split_approval") {
+    const titles = card.tasks.map((task) => task.title.replace(/[.!?]+$/, ""));
+    parts.push(
+      sentence(
+        `${titles.length === 1 ? "One task" : `${titles.length} tasks`}: ${titles.join("; ")}`,
+      ),
+    );
+  }
+  const ending = [
+    spokenOptions(card.options),
+    card.acceptsText
+      ? card.kind === "split_approval"
+        ? "Or say what the lead should change."
+        : "Or say your own answer."
+      : "",
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
+  const room = MAX_SPOKEN_LENGTH - ending.length - 1;
+  return `${clip(parts.join(" "), Math.max(room, MAX_SPOKEN_LENGTH / 2))} ${ending}`.trim();
+}
+
+/** What changes when the card a thread or an ask shows moves on. */
+const cardRevision = (card: CeoAnyCard) => (isCeoFactoryCard(card) ? card.cardKey : card.briefKey);
+
 /**
  * What the voice does when the line changes. It stays on the card it read until that card is acted
  * on, skipped or gone, so a card that lands ahead of it never takes over what the user is talking
@@ -132,19 +185,24 @@ export function spokenCard(card: CeoCard): string {
  * brief arrived, or CTO mode could read its question at last.
  */
 export function followLine(
-  presented: CeoCard | null,
-  cards: ReadonlyArray<CeoCard>,
+  presented: CeoAnyCard | null,
+  cards: ReadonlyArray<CeoAnyCard>,
 ):
-  | { readonly kind: "same" | "update" | "new"; readonly card: CeoCard }
+  | { readonly kind: "same" | "update" | "new"; readonly card: CeoAnyCard }
   | { readonly kind: "empty" } {
   const front = cards[0];
   if (front === undefined) return { kind: "empty" };
   const same =
-    presented === null ? undefined : cards.find((card) => card.threadId === presented.threadId);
+    presented === null ? undefined : cards.find((card) => ceoCardId(card) === ceoCardId(presented));
   // A skip leaves the card in the line, at the back; it stays only when nothing else is left.
   const skippedSince = same !== undefined && same.skipped && presented?.skipped === false;
   if (presented === null || same === undefined || (skippedSince && same !== front)) {
     return { kind: "new", card: front };
+  }
+  if (isCeoFactoryCard(same) || isCeoFactoryCard(presented)) {
+    return cardRevision(same) !== cardRevision(presented)
+      ? { kind: "update", card: same }
+      : { kind: "same", card: same };
   }
   const briefArrived = same.brief.status === "ready" && presented.brief.status !== "ready";
   const questionRead = presented.questionUnread && !same.questionUnread;

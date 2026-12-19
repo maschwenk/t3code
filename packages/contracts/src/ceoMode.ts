@@ -12,6 +12,13 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import {
+  FactoryAskId,
+  FactoryProjectId,
+  FactoryTaskComplexity,
+  FactoryTaskId,
+  FactoryTaskKind,
+} from "./factory.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
 /**
@@ -229,10 +236,79 @@ export const CeoCard = Schema.Struct({
 });
 export type CeoCard = typeof CeoCard.Type;
 
+/** The factory asks that reach CTO mode: every ask to the user. */
+export const CeoFactoryCardKind = Schema.Literals([
+  "split_approval",
+  "decision",
+  "approval",
+  "failed_proof",
+  "merge",
+]);
+export type CeoFactoryCardKind = typeof CeoFactoryCardKind.Type;
+
+export const CeoFactoryOption = Schema.Struct({
+  key: TrimmedNonEmptyString,
+  label: Schema.String,
+  /** What picking it makes an agent do outside T3 in the user's name; null for nothing. */
+  outsideEffect: Schema.NullOr(Schema.String),
+});
+export type CeoFactoryOption = typeof CeoFactoryOption.Type;
+
+/** One proposed task on a split approval. */
+export const CeoFactoryTaskLine = Schema.Struct({
+  title: Schema.String,
+  kind: FactoryTaskKind,
+  complexity: FactoryTaskComplexity,
+  /** The worker model the routing rule picked; null when none is set up. */
+  model: Schema.NullOr(Schema.String),
+});
+export type CeoFactoryTaskLine = typeof CeoFactoryTaskLine.Type;
+
+/**
+ * An open agent-factory ask to the user, as CTO mode shows it. The factory writes its text, so it
+ * has no brief. Answers go through `ceo.factoryAct` and wait out the same undo window.
+ */
+export const CeoFactoryCard = Schema.Struct({
+  askId: FactoryAskId,
+  kind: CeoFactoryCardKind,
+  /** The ask as it was shown. Actions pass it back, so one on a changed ask is refused. */
+  cardKey: TrimmedNonEmptyString,
+  factoryProjectId: FactoryProjectId,
+  projectTitle: Schema.String,
+  /** The T3 project the factory works in. */
+  projectId: ProjectId,
+  /** The factory project's lead thread, which Open shows. */
+  leadThreadId: ThreadId,
+  taskId: Schema.NullOr(FactoryTaskId),
+  taskTitle: Schema.NullOr(Schema.String),
+  /** The ask, one line. */
+  title: Schema.String,
+  /** Markdown context; an approval names its exact target here. */
+  body: Schema.String,
+  /** The task's pull request, when it has one. */
+  pullRequestUrl: Schema.NullOr(Schema.String),
+  options: Schema.Array(CeoFactoryOption),
+  /** Key of the option the asker recommends. */
+  recommended: Schema.NullOr(Schema.String),
+  /** A typed or spoken answer is taken: a decision's own answer, or what to redo in a split. */
+  acceptsText: Schema.Boolean,
+  /** The proposed tasks, on a split approval; empty otherwise. */
+  tasks: Schema.Array(CeoFactoryTaskLine),
+  since: IsoDateTime,
+  /** Skipped this session: it waits at the back of the line until the ask changes. */
+  skipped: Schema.Boolean,
+  /** Its place in the whole line, thread cards included; 0 is the front. */
+  position: NonNegativeInt,
+});
+export type CeoFactoryCard = typeof CeoFactoryCard.Type;
+
 /** An action inside its undo window. Every client shows it until it commits or is undone. */
 export const CeoPendingAction = Schema.Struct({
   actionId: TrimmedNonEmptyString,
+  /** For a factory card, its project's lead thread. */
   threadId: ThreadId,
+  /** Set when the action answers a factory card. */
+  askId: Schema.optionalKey(FactoryAskId),
   title: Schema.String,
   /** A few words for the undo toast and the voice, such as "Sent: Merge the fix". */
   summary: Schema.String,
@@ -246,7 +322,9 @@ export const CeoNote = Schema.Struct({
   /** Correlate commit and undo results across devices, even for repeated picks on one thread. */
   actionId: Schema.optionalKey(TrimmedNonEmptyString),
   at: IsoDateTime,
+  /** For a factory card, its project's lead thread. */
   threadId: ThreadId,
+  askId: Schema.optionalKey(FactoryAskId),
   title: Schema.String,
   kind: Schema.Literals([
     /** The thread started running on its own, such as a scheduled wake, and left the line. */
@@ -264,9 +342,11 @@ export type CeoNote = typeof CeoNote.Type;
 
 export const CeoLine = Schema.Struct({
   asOf: IsoDateTime,
-  /** In order; the first is the current card. */
+  /** Thread cards in order. Factory cards slot in between them; `ceoLineCards` gives the whole line. */
   cards: Schema.Array(CeoCard),
-  /** Cards in the line, the "7 to go" of the header. */
+  /** Agent-factory asks to the user, each at its `position`. Absent from servers without them. */
+  factory: Schema.optionalKey(Schema.Array(CeoFactoryCard)),
+  /** Cards in the line, factory cards included: the "7 to go" of the header. */
   toGo: NonNegativeInt,
   checking: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Threads working now, the "18 working" of the header. */
@@ -275,6 +355,26 @@ export const CeoLine = Schema.Struct({
   notes: Schema.Array(CeoNote),
 });
 export type CeoLine = typeof CeoLine.Type;
+
+/** Any card in the line. */
+export type CeoAnyCard = CeoCard | CeoFactoryCard;
+
+export const isCeoFactoryCard = (card: CeoAnyCard): card is CeoFactoryCard => "askId" in card;
+
+/** What identifies a card across lines: its thread, or its factory ask. */
+export const ceoCardId = (card: CeoAnyCard): string =>
+  isCeoFactoryCard(card) ? card.askId : card.threadId;
+
+/** The whole line in order: the thread cards with each factory card at its position. */
+export function ceoLineCards(line: Pick<CeoLine, "cards" | "factory">): ReadonlyArray<CeoAnyCard> {
+  const factory = line.factory ?? [];
+  if (factory.length === 0) return line.cards;
+  const merged: Array<CeoAnyCard> = [...line.cards];
+  for (const card of [...factory].sort((a, b) => a.position - b.position)) {
+    merged.splice(Math.min(card.position, merged.length), 0, card);
+  }
+  return merged;
+}
 
 export const CeoFleetThread = Schema.Struct({
   threadId: ThreadId,
@@ -420,6 +520,52 @@ export const CeoActResult = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("stale"), reason: Schema.String }),
 ]);
 export type CeoActResult = typeof CeoActResult.Type;
+
+export const CeoFactoryAction = Schema.Union([
+  /** Pick the option with this key. */
+  Schema.Struct({ kind: Schema.Literal("option"), key: TrimmedNonEmptyString }),
+  /** A typed or spoken answer, on a card that takes one. */
+  Schema.Struct({
+    kind: Schema.Literal("reply"),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
+  }),
+  /** Back of the line, until the ask changes. */
+  Schema.Struct({ kind: Schema.Literal("skip") }),
+]);
+export type CeoFactoryAction = typeof CeoFactoryAction.Type;
+
+/**
+ * A card action on a factory card as the factory call it is: an option by its key, a typed answer
+ * where the card takes one, or a skip. Null for what a factory card doesn't take.
+ */
+export function ceoFactoryActionOf(
+  card: CeoFactoryCard,
+  action: CeoCardAction,
+): CeoFactoryAction | null {
+  switch (action.kind) {
+    case "option": {
+      const option = card.options[action.index];
+      return option === undefined ? null : { kind: "option", key: option.key };
+    }
+    case "reply":
+      return card.acceptsText ? { kind: "reply", text: action.text } : null;
+    case "skip":
+      return { kind: "skip" };
+    default:
+      return null;
+  }
+}
+
+export const CeoFactoryActInput = Schema.Struct({
+  askId: FactoryAskId,
+  /** The `cardKey` of the card the user acted on. */
+  cardKey: TrimmedNonEmptyString,
+  action: CeoFactoryAction,
+  via: CeoActInput.fields.via,
+  source: CeoActInput.fields.source,
+  clientActionId: CeoActInput.fields.clientActionId,
+});
+export type CeoFactoryActInput = typeof CeoFactoryActInput.Type;
 
 export const CeoUndoInput = Schema.Struct({ actionId: TrimmedNonEmptyString });
 export type CeoUndoInput = typeof CeoUndoInput.Type;

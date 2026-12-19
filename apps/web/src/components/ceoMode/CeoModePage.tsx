@@ -7,7 +7,13 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { CeoModeError, type CeoCard, type EnvironmentId } from "@t3tools/contracts";
+import {
+  type CeoAnyCard,
+  CeoModeError,
+  type EnvironmentId,
+  isCeoFactoryCard,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -31,6 +37,7 @@ import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadc
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { armCeoChime, playCeoChime } from "./ceoChime";
 import { type CeoCallOutcome, CeoCardView, useCeoShownCard } from "./CeoCardView";
+import { ceoCardTitle } from "./ceoCard.logic";
 import { CeoMotivatorsSlot } from "./CeoMotivatorsSlot";
 import { createCeoSessionTally } from "./ceoSessionTally";
 import { CeoThreadPane } from "./CeoThreadPane";
@@ -140,6 +147,10 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   const live = useEnvironmentQuery(ceoMode.live({ environmentId, input: {} }));
   const canAct = useAtomValue(ceoMode.act.permissionAtom(environmentId));
   const act = useAtomCommand(ceoMode.act, { label: "CTO mode card action", reportFailure: false });
+  const factoryAct = useAtomCommand(ceoMode.factoryAct, {
+    label: "CTO mode factory card action",
+    reportFailure: false,
+  });
   const undo = useAtomCommand(ceoMode.undo, { label: "CTO mode undo", reportFailure: false });
   const voiceAvailable = useCeoVoiceAvailable(environmentId);
   const [viewMode, setViewMode] = useCeoViewMode(voiceAvailable);
@@ -171,18 +182,25 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
   });
   const voiceView = voice.view;
   // While voice is on, the screen shows the card it is on, so what is said acts on what is shown.
-  const shown = useCeoShownCard(line, voiceView?.card?.threadId ?? null);
+  const voiceCard = voiceView?.card ?? null;
+  const shown = useCeoShownCard(
+    line,
+    voiceCard === null ? null : (voiceCard.askId ?? voiceCard.threadId),
+  );
   const card = shown.card;
   const [showActivity, setShowActivity] = useState(false);
   // Keep the thread the user opened even if voice moves on while they are reading it.
-  const [viewing, setViewing] = useState<CeoCard | null>(null);
+  const [viewing, setViewing] = useState<{
+    readonly threadId: ThreadId;
+    readonly title: string;
+  } | null>(null);
   const pickMode = (mode: CeoViewMode) => {
     setVoiceStopped(null);
     setViewMode(mode);
     if (mode !== "text" && showsCards) voice.startAudio();
   };
 
-  const openThread = (target: CeoCard) =>
+  const openThread = (target: { readonly threadId: ThreadId }) =>
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(environmentId, target.threadId)),
@@ -265,7 +283,7 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
           aria-label={gt`Card`}
           className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col"
         >
-          {card === null || viewing !== null ? null : (
+          {card === null || isCeoFactoryCard(card) || viewing !== null ? null : (
             <CeoVisitAfterDwell threadId={card.threadId}>
               <ThreadVisitWatermark threadRef={scopeThreadRef(environmentId, card.threadId)} />
             </CeoVisitAfterDwell>
@@ -300,6 +318,23 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 resolve,
               )
             }
+            actFactory={async (target, action, via) =>
+              outcomeOf(
+                await factoryAct({
+                  environmentId,
+                  input: {
+                    askId: target.askId,
+                    cardKey: target.cardKey,
+                    action,
+                    via,
+                    source: "web",
+                    clientActionId: randomUUID(),
+                  },
+                }),
+                failedAction,
+                resolve,
+              )
+            }
             undo={async (actionId) =>
               outcomeOf(
                 await undo({ environmentId, input: { actionId } }),
@@ -307,7 +342,12 @@ function CeoModeScreen({ environmentId }: { readonly environmentId: EnvironmentI
                 resolve,
               )
             }
-            onOpenThread={setViewing}
+            onOpenThread={(target: CeoAnyCard) =>
+              setViewing({
+                threadId: isCeoFactoryCard(target) ? target.leadThreadId : target.threadId,
+                title: ceoCardTitle(target),
+              })
+            }
             onWorkStarted={launchCardIntoFleet}
             onAnswered={(target) => recordVisit(scopeThreadRef(environmentId, target.threadId))}
             onGesture={() => {

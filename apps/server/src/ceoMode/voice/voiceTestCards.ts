@@ -2,7 +2,11 @@ import {
   type CeoBrief,
   type CeoBriefOption,
   type CeoCard,
+  type CeoFactoryCard,
   type CeoPendingQuestion,
+  FactoryAskId,
+  FactoryProjectId,
+  FactoryTaskId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -106,4 +110,77 @@ export function voiceCard(overrides: Partial<CeoCard> = {}): CeoCard {
     brief: { status: "ready", brief: voiceBrief() },
     ...overrides,
   };
+}
+
+/** A factory card asking to merge a reviewed pull request, first in the line. */
+export function voiceFactoryCard(overrides: Partial<CeoFactoryCard> = {}): CeoFactoryCard {
+  return {
+    askId: FactoryAskId.make("factory-ask:merge"),
+    kind: "merge",
+    cardKey: "factory-ask:merge|2026-12-10T14:50:00.000Z",
+    factoryProjectId: FactoryProjectId.make("factory-project:billing"),
+    projectTitle: "Billing revamp",
+    projectId: HOME_PROJECT,
+    leadThreadId: ThreadId.make("thread:lead"),
+    taskId: FactoryTaskId.make("factory-task:export"),
+    taskTitle: "Export invoices as CSV",
+    title: "Merge Export invoices as CSV?",
+    body: "Review passed and checks are green.\n\nAdds the CSV export.\n\nhttps://example.test/pr/7",
+    pullRequestUrl: "https://example.test/pr/7",
+    options: [
+      {
+        key: "merge",
+        label: "Merge",
+        outsideEffect: "The lead merges the pull request, then checks it after merge.",
+      },
+      {
+        key: "hold",
+        label: "Hold",
+        outsideEffect: "Leaves the pull request open. Bring the card back from the factory board.",
+      },
+    ],
+    recommended: "merge",
+    acceptsText: false,
+    tasks: [],
+    since: "2026-12-10T14:50:00.000Z",
+    skipped: false,
+    position: 0,
+    ...overrides,
+  };
+}
+
+/** The split approval of a two-task project, which also takes a typed answer for the lead. */
+export function voiceSplitCard(): CeoFactoryCard {
+  return voiceFactoryCard({
+    askId: FactoryAskId.make("factory-ask:split"),
+    kind: "split_approval",
+    cardKey: "factory-ask:split|2026-12-10T14:40:00.000Z",
+    taskId: null,
+    taskTitle: null,
+    title: "Start Billing revamp? 2 tasks",
+    body: "",
+    pullRequestUrl: null,
+    options: [
+      { key: "start", label: "Start", outsideEffect: "Starts workers on these tasks." },
+      { key: "start_full_stop", label: "Start as full stop", outsideEffect: null },
+      { key: "redo", label: "Ask the lead to redo the split", outsideEffect: null },
+      { key: "cancel", label: "Cancel", outsideEffect: null },
+    ],
+    recommended: "start",
+    acceptsText: true,
+    tasks: [
+      {
+        title: "Add the invoice table",
+        kind: "feature",
+        complexity: "normal",
+        model: "deepseek-v4.1-flash",
+      },
+      {
+        title: "Speed up the ledger query.",
+        kind: "perf",
+        complexity: "complex",
+        model: "gemini-4-neon",
+      },
+    ],
+  });
 }

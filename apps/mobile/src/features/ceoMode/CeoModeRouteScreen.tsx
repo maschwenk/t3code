@@ -7,9 +7,13 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   type CeoActInput,
-  type CeoCard,
+  type CeoAnyCard,
   type CeoCardAction,
+  ceoCardId,
+  ceoFactoryActionOf,
+  ceoLineCards,
   EnvironmentId,
+  isCeoFactoryCard,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
@@ -32,11 +36,13 @@ import { setCeoModeEnvironmentOnScreen } from "../agent-awareness/notificationNa
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { CeoAssistantComposer, CeoFixedActions, CeoReplyComposer } from "./CeoCardActions";
 import { CeoCardContent } from "./CeoCardContent";
+import { CeoFactoryCardContent } from "./CeoFactoryCardContent";
 import {
   ceoActionClaims,
   ceoCardAllows,
   ceoCardKey,
   ceoChimeStep,
+  ceoFactoryHeading,
   ceoSessionReducer,
   ceoSessionSummary,
   type CeoSessionSummary,
@@ -45,6 +51,7 @@ import {
   ceoTallyKind,
   ceoUndoToasts,
   ceoVisibleCards,
+  ceoWatchOnly,
   EMPTY_CEO_SESSION,
   NO_CEO_CHIMES,
 } from "./ceoCardLogic";
@@ -102,7 +109,10 @@ function CeoModeScreen(props: {
     view,
     environments.some((environment) => environment.environmentId === props.environmentId),
   );
+  // A device paired to only watch this machine reads the cards but can't answer, skip or undo.
+  const canAct = useAtomValue(ceoModeEnvironment.act.permissionAtom(props.environmentId));
   const act = useAtomCommand(ceoModeEnvironment.act, { reportFailure: false });
+  const factoryAct = useAtomCommand(ceoModeEnvironment.factoryAct, { reportFailure: false });
   const undo = useAtomCommand(ceoModeEnvironment.undo, { reportFailure: false });
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -196,14 +206,56 @@ function CeoModeScreen(props: {
       : gt`The request failed.`;
   };
 
+  /** The machine's call for an action on a card; null when a factory card doesn't take it. */
+  const request = (
+    card: CeoAnyCard,
+    action: CeoCardAction,
+    via: CeoActInput["via"],
+    clientActionId: string,
+  ) => {
+    if (!isCeoFactoryCard(card)) {
+      return act({
+        environmentId: props.environmentId,
+        input: {
+          threadId: card.threadId,
+          briefKey: card.briefKey,
+          action,
+          via,
+          source: "mobile",
+          clientActionId,
+        },
+      });
+    }
+    const factoryAction = ceoFactoryActionOf(card, action);
+    return factoryAction === null
+      ? null
+      : factoryAct({
+          environmentId: props.environmentId,
+          input: {
+            askId: card.askId,
+            cardKey: card.cardKey,
+            action: factoryAction,
+            via,
+            source: "mobile",
+            clientActionId,
+          },
+        });
+  };
+
   /** Sends an action on a card already claimed, and gives the claim back once it is answered. */
-  const send = async (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
-    // A tap that acts counts as activity: it wakes a sleeping voice, which then reads the next card.
-    if (ceoActionWakesVoice(action)) voice.wake();
+  const send = async (card: CeoAnyCard, action: CeoCardAction, via: CeoActInput["via"]) => {
     const cardKey = ceoCardKey(card);
     const clientActionId = uuidv4();
+    const sent = request(card, action, via, clientActionId);
+    if (sent === null) {
+      claims.release(cardKey);
+      return;
+    }
+    // A tap that acts counts as activity: it wakes a sleeping voice, which then reads the next card.
+    if (ceoActionWakesVoice(action)) voice.wake();
     const changesLine = action.kind !== "open";
-    if (ceoTallyKind(action, card) === "sent") {
+    // A factory answer starts no thread, so nothing flies into the fleet.
+    if (!isCeoFactoryCard(card) && ceoTallyKind(action, card) === "sent") {
       cardSlot.current?.measureInWindow((x, y, width, height) =>
         launchCardIntoFleet({
           threadId: card.threadId,
@@ -216,17 +268,7 @@ function CeoModeScreen(props: {
       dispatch({ type: "acting", cardKey, clientActionId, skip: action.kind === "skip" });
     }
     // Promise.finally rather than try/finally, which the React Compiler cannot compile yet.
-    const result = await act({
-      environmentId: props.environmentId,
-      input: {
-        threadId: card.threadId,
-        briefKey: card.briefKey,
-        action,
-        via,
-        source: "mobile",
-        clientActionId,
-      },
-    }).finally(() => claims.release(cardKey));
+    const result = await sent.finally(() => claims.release(cardKey));
     if (!changesLine) return;
     if (result._tag === "Success") {
       dispatch({
@@ -242,13 +284,14 @@ function CeoModeScreen(props: {
   };
 
   /** Acts on a card unless an action on it is already out; says whether this one went. */
-  const runAction = (card: CeoCard, action: CeoCardAction, via: CeoActInput["via"]) => {
-    if (!claims.claim(ceoCardKey(card))) return false;
+  const runAction = (card: CeoAnyCard, action: CeoCardAction, via: CeoActInput["via"]) => {
+    if (!canAct || !claims.claim(ceoCardKey(card))) return false;
     void send(card, action, via);
     return true;
   };
 
   const undoAction = async (actionId: string) => {
+    if (!canAct) return;
     dispatch({ type: "undoing", actionId });
     const result = await undo({ environmentId: props.environmentId, input: { actionId } });
     if (result._tag === "Success") {
@@ -263,22 +306,28 @@ function CeoModeScreen(props: {
 
   const wrapUp = () => {
     const summary = ceoSessionSummary(session);
-    if (summary !== null) showCeoWrapUp(summary, line?.working ?? 0, Date.now());
+    if (summary !== null) showCeoWrapUp(summary, line?.working ?? 0);
   };
   const leave = () => {
     claims.leave();
     wrapUp();
     props.onLeave();
   };
-  const openThread = (card: CeoCard) => {
-    if (!runAction(card, { kind: "open" }, "tap")) return;
+  /** Opens the card's thread; a factory card's is its project's lead thread. */
+  const openThread = (card: CeoAnyCard) => {
+    // Only a thread card's open is recorded, so the next-step model learns from it; a device that
+    // may only watch opens it without recording.
+    if (canAct && !isCeoFactoryCard(card) && !runAction(card, { kind: "open" }, "tap")) return;
     wrapUp();
     selectDetail({
       name: "Thread",
-      params: { environmentId: String(props.environmentId), threadId: String(card.threadId) },
+      params: {
+        environmentId: String(props.environmentId),
+        threadId: String(isCeoFactoryCard(card) ? card.leadThreadId : card.threadId),
+      },
     });
   };
-  const onSwipeRelease = (card: CeoCard, direction: CeoSwipeDirection) => {
+  const onSwipeRelease = (card: CeoAnyCard, direction: CeoSwipeDirection) => {
     if (direction === "down") {
       claims.leave();
       return;
@@ -286,7 +335,7 @@ function CeoModeScreen(props: {
     const cardKey = ceoCardKey(card);
     swipeClaim.current = claims.claim(cardKey) ? cardKey : null;
   };
-  const onSwipe = (card: CeoCard, direction: CeoSwipeDirection) => {
+  const onSwipe = (card: CeoAnyCard, direction: CeoSwipeDirection) => {
     if (direction === "down") {
       leave();
       return;
@@ -300,7 +349,12 @@ function CeoModeScreen(props: {
 
   const current = cards?.[0] ?? null;
   const currentKey = current === null ? null : ceoCardKey(current);
-  const allows = current === null ? null : ceoCardAllows(current);
+  const allows =
+    current === null
+      ? null
+      : canAct
+        ? ceoCardAllows(current)
+        : ceoWatchOnly(ceoCardAllows(current));
   const replying = reply !== null && reply.cardKey === currentKey && allows?.reply === true;
   const sendReply = () => {
     if (current === null || reply === null) return;
@@ -317,19 +371,27 @@ function CeoModeScreen(props: {
       ? environments[(index + 1) % environments.length]
       : undefined;
   const switchedOff = isCeoModeOff(view.failure);
-  const undoable = line === null ? [] : ceoUndoToasts(line.pending, session.undoing);
+  const undoable = line === null || !canAct ? [] : ceoUndoToasts(line.pending, session.undoing);
   // The voice panel shows the voice's latest action with its Undo; the strip keeps every other one.
   const panelActionId =
     mode === "text" || keyboardVisible ? null : (voiceView?.actions.at(-1)?.actionId ?? null);
   const toasts = undoable.filter((action) => action.actionId !== panelActionId);
+  const voiceCardId =
+    voiceView?.card == null ? null : (voiceView.card.askId ?? voiceView.card.threadId);
+  const voiceCard =
+    voiceCardId === null || line === null || current === null || voiceCardId === ceoCardId(current)
+      ? undefined
+      : ceoLineCards(line).find((card) => ceoCardId(card) === voiceCardId);
   const voiceCardTitle =
-    voiceView?.card != null && current !== null && voiceView.card.threadId !== current.threadId
-      ? (line?.cards.find((card) => card.threadId === voiceView.card?.threadId)?.title ?? null)
-      : null;
+    voiceCard === undefined
+      ? null
+      : isCeoFactoryCard(voiceCard)
+        ? `${ceoFactoryHeading(voiceCard)}: ${voiceCard.title}`
+        : voiceCard.title;
   // While the keyboard is up the card needs the room more than the quiet note does.
   const stripShown = line !== null && !switchedOff && !(keyboardVisible && toasts.length === 0);
   const settleLabel =
-    current?.reason === "settled_too_early"
+    current !== null && !isCeoFactoryCard(current) && current.reason === "settled_too_early"
       ? gt({ context: "leave a thread settled" })`Keep settled`
       : gt({ context: "verb, settle a thread" })`Settle`;
 
@@ -378,19 +440,29 @@ function CeoModeScreen(props: {
               settleLabel={settleLabel}
               canSettle={allows.settle}
               canSnooze={allows.snooze}
+              canSkip={canAct}
               onRelease={(direction) => onSwipeRelease(current, direction)}
               onSwipe={(direction) => onSwipe(current, direction)}
             >
-              <CeoCardContent
-                card={current}
-                onRefresh={() => void runAction(current, { kind: "refresh" }, "tap")}
-                onAskThread={
-                  allows.reply && (!current.question || current.question.answeredBy === "message")
-                    ? (text) => setReply({ cardKey: currentKey, text })
-                    : undefined
-                }
-                onChoice={(choice) => void runAction(current, choice.action, "tap")}
-              />
+              {isCeoFactoryCard(current) ? (
+                <CeoFactoryCardContent
+                  card={current}
+                  disabled={!canAct}
+                  onChoice={(choice) => void runAction(current, choice.action, "tap")}
+                />
+              ) : (
+                <CeoCardContent
+                  card={current}
+                  disabled={!canAct}
+                  onRefresh={() => void runAction(current, { kind: "refresh" }, "tap")}
+                  onAskThread={
+                    allows.reply && (!current.question || current.question.answeredBy === "message")
+                      ? (text) => setReply({ cardKey: currentKey, text })
+                      : undefined
+                  }
+                  onChoice={(choice) => void runAction(current, choice.action, "tap")}
+                />
+              )}
             </CeoSwipeCard>
           )}
         </View>
@@ -449,27 +521,41 @@ function CeoModeScreen(props: {
           {replying ? (
             <CeoReplyComposer
               value={reply.text}
-              answersQuestion={current.question !== null}
+              answersQuestion={isCeoFactoryCard(current) || current.question !== null}
+              placeholder={
+                !isCeoFactoryCard(current)
+                  ? undefined
+                  : current.kind === "split_approval"
+                    ? gt`What should the lead change in the split?`
+                    : gt`Type your answer for the lead`
+              }
               onChange={(text) => setReply({ cardKey: ceoCardKey(current), text })}
               onSend={sendReply}
               onCancel={() => setReply(null)}
             />
-          ) : (
+          ) : isCeoFactoryCard(current) || !canAct ? null : (
             <CeoAssistantComposer
               key={currentKey}
               onAsk={(question) => void runAction(current, { kind: "refresh", question }, "typed")}
             />
           )}
           <CeoFixedActions
+            factory={isCeoFactoryCard(current)}
             settleLabel={settleLabel}
             replying={replying}
             allows={allows}
+            canAct={canAct}
             onSettle={() => void runAction(current, { kind: "settle" }, "tap")}
             onSnooze={() => void runAction(current, { kind: "snooze" }, "tap")}
             onSkip={() => void runAction(current, { kind: "skip" }, "tap")}
             onOpen={() => openThread(current)}
             onReply={() => setReply(replying ? null : { cardKey: ceoCardKey(current), text: "" })}
           />
+          {canAct ? null : (
+            <AppText textRole="footnote" className="px-4 pt-1 text-center text-foreground-muted">
+              {gt`Only someone who can run agents on this machine can answer cards.`}
+            </AppText>
+          )}
         </View>
       )}
       <View style={{ height: keyboardVisible ? 8 : Math.max(insets.bottom, 12) }} />

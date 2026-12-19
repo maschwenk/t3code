@@ -74,6 +74,11 @@ export interface MarkdownLinkCustomization {
 export interface SelectableMarkdownTextProps {
   readonly markdown: string;
   readonly userMessage?: boolean;
+  /**
+   * False keeps `$…$` and `\(…\)` as text whatever the appearance setting says, for Markdown a
+   * model wrote that must stay inert: math changes what the rest of the line parses as.
+   */
+  readonly math?: boolean;
   readonly textStyle: NativeMarkdownTextStyle;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly models?: ReadonlyArray<SelectableMarkdownModel>;

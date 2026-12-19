@@ -23,7 +23,10 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
   let counts = EMPTY_CEO_SESSION_TALLY;
   const byAction = new Map<string, keyof CeoSessionTally>();
   const cards = new Map<ThreadId, CeoCard>();
-  const voice = new Map<string, { threadId: ThreadId; key: keyof CeoSessionTally }>();
+  const voice = new Map<
+    string,
+    { threadId: ThreadId; askId: string | null; key: keyof CeoSessionTally }
+  >();
   let latest: CeoLine | null = null;
   const listeners = new Set<() => void>();
   const publish = (next: CeoSessionTally) => {
@@ -41,7 +44,9 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
     for (const note of latest.notes) {
       if (!note.actionId) continue;
       const entry = voice.get(note.actionId);
-      if (!entry || entry.threadId !== note.threadId) continue;
+      if (!entry || entry.threadId !== note.threadId || entry.askId !== (note.askId ?? null)) {
+        continue;
+      }
       voice.delete(note.actionId);
       if (note.kind === "sent") count(note.actionId, entry.key);
     }
@@ -75,9 +80,14 @@ export function createCeoSessionTally(): CeoSessionTallyStore {
     },
     countVoice: (action) => {
       if (action.actionId === null) return;
-      const key = ceoVoiceTallyKey(action, cards.get(action.threadId) ?? null);
+      // A factory card's thread id is its lead's, whose own card says nothing about the answer.
+      const askId = action.askId ?? null;
+      const key = ceoVoiceTallyKey(
+        action,
+        askId === null ? (cards.get(action.threadId) ?? null) : null,
+      );
       if (key === null) return;
-      voice.set(action.actionId, { threadId: action.threadId, key });
+      voice.set(action.actionId, { threadId: action.threadId, askId, key });
       if (voice.size > CARDS_KEPT) voice.delete(voice.keys().next().value!);
       matchVoice();
     },

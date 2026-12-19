@@ -1,14 +1,20 @@
 import { type CeoVoiceAction, ceoVoiceReceipt } from "@t3tools/client-runtime/ceo-voice";
 import {
   type CeoActResult,
+  type CeoAnyCard,
   type CeoCard,
   type CeoCardAction,
+  ceoCardId,
+  type CeoFactoryAction,
+  ceoFactoryActionOf,
+  type CeoFactoryCard,
   type CeoLine,
+  ceoLineCards,
   type CeoLooseEnd,
   type CeoPendingAction,
   type CeoUndoResult,
   CEO_QUESTION_UNREAD_REASON,
-  type KeybindingCommand,
+  isCeoFactoryCard,
   type ResolvedKeybindingsConfig,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -17,16 +23,12 @@ import {
   ArrowRightIcon,
   BellOffIcon,
   CheckIcon,
-  ChevronDownIcon,
   MessagesSquareIcon,
-  GlobeIcon,
   MessageSquareReplyIcon,
   PenLineIcon,
-  SendIcon,
   Undo2Icon,
 } from "lucide-react";
 import {
-  type ReactNode,
   type Ref,
   useEffect,
   useEffectEvent,
@@ -37,7 +39,7 @@ import {
 } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
+import { resolveShortcutCommand } from "../../keybindings";
 import { isEditableFocused } from "../../lib/editableFocus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { cn } from "../../lib/utils";
@@ -46,15 +48,16 @@ import { RelativeTime } from "../RelativeTime";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
-import { Textarea } from "../ui/textarea";
 import {
   ceoAnswerStartsWork,
   ceoCardAllows,
   ceoCardKey,
   ceoCardPicks,
+  ceoCardTitle,
+  ceoFactoryPicks,
+  ceoPendingCardId,
   ceoKeyIntent,
   ceoLooseEndsFirst,
-  ceoSharedOutsideEffect,
   type CeoShown,
   ceoShownCard,
   ceoTallyKey,
@@ -64,6 +67,8 @@ import {
   type CeoSessionTally,
   NOTHING_SHOWN,
 } from "./ceoCard.logic";
+import { CeoPickList, CeoReplyForm, keyHint, SHORTCUT_CONTEXT } from "./CeoCardParts";
+import { CeoFactoryCardPanel, useCeoFactoryOptionText } from "./CeoFactoryCardPanel";
 import { createCeoSessionTally, type CeoSessionTallyStore } from "./ceoSessionTally";
 
 export type CeoActVia = "tap" | "key" | "typed";
@@ -84,7 +89,7 @@ export type CeoCallOutcome<A> =
  * The card on screen (see `ceoShownCard`), shared by the card view and the thread beside it.
  * `follow` is the thread whose card voice is on, while voice is on.
  */
-export function useCeoShownCard(line: CeoLine | null, follow: ThreadId | null = null) {
+export function useCeoShownCard(line: CeoLine | null, follow: string | null = null) {
   const [shown, setShown] = useState<CeoShown>(NOTHING_SHOWN);
   const next = ceoShownCard(line, shown, follow);
   // Kept from earlier renders: React's pattern for information from previous renders.
@@ -94,10 +99,11 @@ export function useCeoShownCard(line: CeoLine | null, follow: ThreadId | null = 
     /** An undo is on its way: actions wait, so a key cannot land on a card about to be replaced. */
     returning: next.shown.returnTo !== null,
     /** The card was answered or skipped here, so the next one shows even if it stays in line. */
-    markDone: (done: CeoCard) => setShown((previous) => ({ ...previous, done: ceoCardKey(done) })),
-    /** Shows the undone action's card again once the line has taken the undo in. */
-    returnTo: (threadId: ThreadId, actionId: string) =>
-      setShown((previous) => ({ ...previous, returnTo: { threadId, actionId } })),
+    markDone: (done: CeoAnyCard) =>
+      setShown((previous) => ({ ...previous, done: ceoCardKey(done) })),
+    /** Shows the undone action's card (`ceoCardId`) again once the line has taken the undo in. */
+    returnTo: (cardId: string, actionId: string) =>
+      setShown((previous) => ({ ...previous, returnTo: { cardId, actionId } })),
     cancelReturn: (actionId: string) =>
       setShown((previous) =>
         previous.returnTo?.actionId === actionId ? { ...previous, returnTo: null } : previous,
@@ -120,8 +126,14 @@ export interface CeoCardViewProps {
     action: CeoCardAction,
     via: CeoActVia,
   ) => Promise<CeoCallOutcome<CeoActResult>>;
+  readonly actFactory: (
+    card: CeoFactoryCard,
+    action: CeoFactoryAction,
+    via: CeoActVia,
+  ) => Promise<CeoCallOutcome<CeoActResult>>;
   readonly undo: (actionId: string) => Promise<CeoCallOutcome<CeoUndoResult>>;
-  readonly onOpenThread: (card: CeoCard) => void;
+  /** Opens the card's thread beside it; a factory card's is its project's lead thread. */
+  readonly onOpenThread: (card: CeoAnyCard) => void;
   /** An answer gave the thread work, so the fleet strip can fly the card up from where it was. */
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
   /** The machine took an answer, settle or snooze for the card, so its thread counts as visited. */
@@ -156,7 +168,6 @@ const ARROW_KEYS_OWNED_SELECTOR =
 const SIDEBAR_SELECTOR = '[data-slot="sidebar"]';
 const CARD_VIEW_SELECTOR = "[data-ceo-card-view]";
 const PRESSABLE_SELECTOR = 'button, a[href], [role="button"]';
-const SHORTCUT_CONTEXT = { context: { ceoModeOpen: true } };
 /** A plain key wakes a sleeping voice; a lone modifier or a Cmd, Ctrl or Alt shortcut (switching apps) does not. */
 function isWakeKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
@@ -168,21 +179,6 @@ function isWakeKey(event: KeyboardEvent): boolean {
  * act on the next card.
  */
 export const CEO_TYPING_PAUSE_MS = 1_500;
-
-interface KeyHint {
-  readonly text: string;
-  /** The key's name as `aria-keyshortcuts` spells it. */
-  readonly aria: string;
-}
-
-function keyHint(
-  keybindings: ResolvedKeybindingsConfig,
-  command: KeybindingCommand,
-): KeyHint | null {
-  const label = shortcutLabelForCommand(keybindings, command, SHORTCUT_CONTEXT);
-  if (label === null) return null;
-  return label === "Right" ? { text: "→", aria: "ArrowRight" } : { text: label, aria: label };
-}
 
 const EVERYTHING_ALLOWED = { settle: true, snooze: true, reply: true } as const;
 
@@ -196,7 +192,13 @@ export function CeoCardView(props: CeoCardViewProps) {
   const { line, keybindings, canAct } = props;
   const card = props.shown.card;
   const currentKey = card === null ? null : ceoCardKey(card);
-  const picks = card === null ? [] : ceoCardPicks(card);
+  const factoryText = useCeoFactoryOptionText();
+  const picks =
+    card === null
+      ? []
+      : isCeoFactoryCard(card)
+        ? ceoFactoryPicks(card, factoryText)
+        : ceoCardPicks(card);
   const allows = card === null ? EVERYTHING_ALLOWED : ceoCardAllows(card);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // A draft belongs to its card: another card's reply box starts empty.
@@ -213,7 +215,7 @@ export function CeoCardView(props: CeoCardViewProps) {
   // Two presses can land before a render.
   const inFlight = useRef(false);
   const undoingNow = useRef(new Set<string>());
-  // Threads whose card an undo here brings back, by undone action, so the return is no chime.
+  // Cards (`ceoCardId`) an undo here brings back, by undone action, so the return is no chime.
   const undoneHere = useRef(new Map<string, string>());
   const typedAt = useRef(Number.NEGATIVE_INFINITY);
   const cardElement = useRef<HTMLElement>(null);
@@ -226,14 +228,23 @@ export function CeoCardView(props: CeoCardViewProps) {
   const voiceAction = props.voiceActions?.at(-1) ?? null;
   const voicePending = ceoVoicePendingAction(voiceAction, line);
 
-  const run = async (target: CeoCard, action: CeoCardAction, via: CeoActVia) => {
+  /** The machine's call for an action on the card; null when a factory card doesn't take it. */
+  const call = (target: CeoAnyCard, action: CeoCardAction, via: CeoActVia) => {
+    if (!isCeoFactoryCard(target)) return props.act(target, action, via);
+    const factoryAction = ceoFactoryActionOf(target, action);
+    return factoryAction === null ? null : props.actFactory(target, factoryAction, via);
+  };
+
+  const run = async (target: CeoAnyCard, action: CeoCardAction, via: CeoActVia) => {
     props.onGesture();
     props.onEngage?.();
     if (inFlight.current || undoingNow.current.size > 0 || !canAct) return;
+    const sent = call(target, action, via);
+    if (sent === null) return;
     inFlight.current = true;
     setBusyKey(ceoCardKey(target));
     setNotice(null);
-    const outcome = await props.act(target, action, via);
+    const outcome = await sent;
     inFlight.current = false;
     setBusyKey(null);
     if (outcome.kind === "failed") {
@@ -247,6 +258,11 @@ export function CeoCardView(props: CeoCardViewProps) {
     }
     props.shown.markDone(target);
     if (action.kind === "reply") setReply(null);
+    // A factory answer reaches no thread: nothing to mark visited or launch, but it was sent.
+    if (isCeoFactoryCard(target)) {
+      if (result.outcome === "pending") tallyStore.count(result.actionId, "sent");
+      return;
+    }
     if (result.outcome === "pending") props.onAnswered(target);
     if (result.outcome === "pending" && ceoAnswerStartsWork(target, action)) {
       props.onWorkStarted?.({
@@ -259,14 +275,14 @@ export function CeoCardView(props: CeoCardViewProps) {
     if (result.outcome === "pending" && counts !== null) tallyStore.count(result.actionId, counts);
   };
 
-  const open = (target: CeoCard, via: CeoActVia) => {
+  const open = (target: CeoAnyCard, via: CeoActVia) => {
     props.onGesture();
     // Only recorded, so the next-step model learns from it; the thread opens either way.
-    if (canAct) void props.act(target, { kind: "open" }, via);
+    if (canAct && !isCeoFactoryCard(target)) void props.act(target, { kind: "open" }, via);
     props.onOpenThread(target);
   };
 
-  const startReply = (target: CeoCard) => {
+  const startReply = (target: CeoAnyCard) => {
     props.onGesture();
     props.onEngage?.();
     if (!canAct) return;
@@ -283,7 +299,7 @@ export function CeoCardView(props: CeoCardViewProps) {
     cardElement.current?.querySelector<HTMLElement>('[data-ceo-action="ceo.reply"]')?.focus();
   };
 
-  const sendReply = (target: CeoCard) => {
+  const sendReply = (target: CeoAnyCard) => {
     const text = replyText.trim();
     if (text.length === 0) return;
     void run(target, { kind: "reply", text }, "typed");
@@ -295,9 +311,9 @@ export function CeoCardView(props: CeoCardViewProps) {
     if (!canAct || undoingNow.current.has(pending.actionId)) return;
     undoingNow.current.add(pending.actionId);
     setUndoing((previous) => new Set(previous).add(pending.actionId));
-    undoneHere.current.set(pending.threadId, pending.actionId);
+    undoneHere.current.set(ceoPendingCardId(pending), pending.actionId);
     // Before the call: the line that brings the card back can arrive ahead of its answer.
-    props.shown.returnTo(pending.threadId, pending.actionId);
+    props.shown.returnTo(ceoPendingCardId(pending), pending.actionId);
     const outcome = await props.undo(pending.actionId);
     undoingNow.current.delete(pending.actionId);
     setUndoing((previous) => {
@@ -306,7 +322,7 @@ export function CeoCardView(props: CeoCardViewProps) {
       return next;
     });
     if (outcome.kind === "failed" || outcome.result.outcome === "too_late") {
-      undoneHere.current.delete(pending.threadId);
+      undoneHere.current.delete(ceoPendingCardId(pending));
       props.shown.cancelReturn(pending.actionId);
       setNotice(
         outcome.kind === "failed"
@@ -395,18 +411,19 @@ export function CeoCardView(props: CeoCardViewProps) {
     return () => document.removeEventListener("keydown", listener);
   }, []);
 
-  const cardCount = line === null ? null : line.cards.length;
+  const lineCards = line === null ? [] : ceoLineCards(line);
+  const cardCount = line === null ? null : lineCards.length;
   const previousCount = useRef<number | null>(null);
   const cardArrived = useEffectEvent(() => {
     // A card an undo here brought back is not news.
-    if (line?.cards.some((arrived) => !undoneHere.current.has(arrived.threadId)) === true) {
+    if (lineCards.some((arrived) => !undoneHere.current.has(ceoCardId(arrived)))) {
       props.chime();
     }
   });
   const forgetTakenUndos = useEffectEvent(() => {
-    for (const [threadId, actionId] of undoneHere.current) {
+    for (const [cardId, actionId] of undoneHere.current) {
       if (line?.pending.some((pending) => pending.actionId === actionId) !== true) {
-        undoneHere.current.delete(threadId);
+        undoneHere.current.delete(cardId);
       }
     }
   });
@@ -417,6 +434,9 @@ export function CeoCardView(props: CeoCardViewProps) {
     if (previous === 0 && cardCount !== null && cardCount > 0) cardArrived();
     forgetTakenUndos();
   }, [cardCount]);
+
+  const next = lineCards.find((other) => other !== card);
+  const nextTitle = next === undefined ? null : ceoCardTitle(next);
 
   return (
     // Its own focus area: when a focused control here goes away, such as an Undo toast, the app's
@@ -450,13 +470,35 @@ export function CeoCardView(props: CeoCardViewProps) {
           ) : (
             <CeoEmptyLine working={line.working} tally={tally} />
           )
+        ) : isCeoFactoryCard(card) ? (
+          <CeoFactoryCardPanel
+            key={currentKey}
+            ref={cardElement}
+            card={card}
+            nextTitle={nextTitle}
+            picks={picks}
+            keybindings={keybindings}
+            disabled={blocked || !canAct}
+            canAct={canAct}
+            replyOpen={replyOpen}
+            replyText={replyText}
+            onReplyTextChange={(text) => {
+              if (currentKey !== null) setReply({ key: currentKey, text, open: true });
+            }}
+            onPick={(pick) => void run(card, pick.action, "tap")}
+            onSkip={() => void run(card, { kind: "skip" }, "tap")}
+            onOpen={() => open(card, "tap")}
+            onReply={() => startReply(card)}
+            onSendReply={() => sendReply(card)}
+            onCloseReply={closeReply}
+          />
         ) : (
           <CeoCardPanel
             // A new card gets new buttons, so focus left on the last card's never acts on this one.
             key={currentKey}
             ref={cardElement}
             card={card}
-            nextTitle={line.cards.find((other) => other !== card)?.title ?? null}
+            nextTitle={nextTitle}
             picks={picks}
             allows={allows}
             keybindings={keybindings}
@@ -543,18 +585,7 @@ function CeoCardPanel({
 }) {
   const { card, keybindings, disabled, allows } = props;
   const gt = useGT();
-  const pickIds = useId();
   const [ask, setAsk] = useState("");
-  const sharedEffect = ceoSharedOutsideEffect(props.picks);
-  const sharedEffectId = `${pickIds}-shared-effect`;
-  // Keyed by card too, so the next card's messages start on one line.
-  const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleMessage = (key: string) =>
-    setExpandedMessages((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
   const brief = card.brief.status === "ready" ? card.brief.brief : null;
   const question = card.question;
   const settleLabel =
@@ -682,94 +713,16 @@ function CeoCardPanel({
         </p>
       ) : null}
 
-      {sharedEffect === null ? null : (
-        <OutsideEffect id={sharedEffectId}>{sharedEffect}</OutsideEffect>
-      )}
-      {props.picks.length > 0 ? (
-        <ol aria-label={gt`Answers`} className="m-0 flex list-none flex-col gap-2 p-0">
-          {props.picks.map((pick, index) => {
-            const command = `ceo.option.${index + 1}` as KeybindingCommand;
-            const hint = index < 4 ? keyHint(keybindings, command) : null;
-            const expandKey = `${ceoCardKey(card)}:${pick.action.kind}:${pick.action.index}`;
-            const expanded = expandedMessages.has(expandKey);
-            const explanation =
-              pick.action.kind === "option"
-                ? brief?.options[pick.action.index]?.explanation?.trim()
-                : null;
-            const detail = expanded ? pick.message : explanation || pick.message;
-            // Said once above the answers when every one of them does the same.
-            const effect = sharedEffect === null ? pick.outsideEffect : null;
-            const effectId =
-              sharedEffect === null
-                ? `${pickIds}-${pick.action.kind}-${pick.action.index}-effect`
-                : sharedEffectId;
-            return (
-              <li
-                key={`${pick.action.kind}:${pick.action.index}`}
-                className={cn(
-                  "flex min-w-0 flex-col rounded-xl border bg-foreground/[0.025] transition-colors hover:border-primary/50 hover:bg-primary/5",
-                  pick.recommended ? "border-primary/40" : "border-border",
-                )}
-              >
-                <div className="flex min-w-0 items-start">
-                  <Button
-                    size="multiline"
-                    variant="ghost"
-                    className="min-w-0 flex-1 items-start justify-start"
-                    disabled={disabled}
-                    aria-keyshortcuts={hint?.aria}
-                    aria-describedby={pick.outsideEffect === null ? undefined : effectId}
-                    onClick={() => props.onPick(pick)}
-                  >
-                    {hint === null ? null : (
-                      <Kbd aria-hidden variant="outline">
-                        {hint.text}
-                      </Kbd>
-                    )}
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-                      <span className="flex flex-wrap items-baseline gap-x-2 text-base font-semibold">
-                        {pick.label}
-                        {pick.recommended ? (
-                          <span className="text-xs font-medium text-primary" aria-hidden>
-                            <T>Recommended</T>
-                          </span>
-                        ) : null}
-                      </span>
-                      {!detail || detail === pick.label || detail === pick.outsideEffect ? null : (
-                        <span
-                          className={cn(
-                            "text-sm font-normal text-muted-foreground",
-                            expanded || explanation ? "whitespace-pre-wrap" : "truncate",
-                          )}
-                          data-ceo-option-message
-                        >
-                          {detail}
-                        </span>
-                      )}
-                    </span>
-                  </Button>
-                  {pick.message === null ? null : (
-                    <Button
-                      size="icon-sm"
-                      variant="ghost-muted"
-                      className="me-2 mt-2"
-                      aria-expanded={expanded}
-                      aria-label={gt`Message for ${{ label: pick.label }}`}
-                      onClick={() => toggleMessage(expandKey)}
-                    >
-                      <ChevronDownIcon
-                        className={cn("transition-transform", expanded && "rotate-180")}
-                      />
-                    </Button>
-                  )}
-                </div>
-                {/* Always in view: what the pick does in the user's name beyond the thread. */}
-                {effect === null ? null : <OutsideEffect id={effectId}>{effect}</OutsideEffect>}
-              </li>
-            );
-          })}
-        </ol>
-      ) : null}
+      <CeoPickList
+        cardKey={ceoCardKey(card)}
+        picks={props.picks}
+        keybindings={keybindings}
+        disabled={disabled}
+        onPick={props.onPick}
+        explanationOf={(pick) =>
+          pick.action.kind === "option" ? brief?.options[pick.action.index]?.explanation : null
+        }
+      />
 
       {!props.replyOpen ? (
         <form
@@ -821,52 +774,20 @@ function CeoCardPanel({
       </div>
 
       {props.replyOpen ? (
-        <form
-          className="flex flex-col gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            props.onSendReply();
-          }}
-        >
-          <Textarea
-            autoFocus
-            size="sm"
-            aria-label={gt`Reply to ${{ title: card.title }}`}
-            placeholder={
-              question?.answeredBy === "message" ||
-              (question?.answeredBy === "card" && question.acceptsTypedAnswer)
-                ? gt`Type the answer to its question`
-                : gt`Type a message for the thread`
-            }
-            value={props.replyText}
-            disabled={disabled}
-            onChange={(event) => props.onReplyTextChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                props.onCloseReply();
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                props.onSendReply();
-              }
-            }}
-          />
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" size="xs" variant="ghost-muted" onClick={props.onCloseReply}>
-              <T>Cancel</T>
-            </Button>
-            <Button
-              type="submit"
-              size="xs"
-              disabled={disabled || props.replyText.trim().length === 0}
-            >
-              <SendIcon />
-              <T context="verb">Send</T>
-            </Button>
-          </div>
-        </form>
+        <CeoReplyForm
+          label={gt`Reply to ${{ title: card.title }}`}
+          placeholder={
+            question?.answeredBy === "message" ||
+            (question?.answeredBy === "card" && question.acceptsTypedAnswer)
+              ? gt`Type the answer to its question`
+              : gt`Type a message for the thread`
+          }
+          text={props.replyText}
+          disabled={disabled}
+          onTextChange={props.onReplyTextChange}
+          onSend={props.onSendReply}
+          onClose={props.onCloseReply}
+        />
       ) : null}
 
       {!props.canAct ? (
@@ -976,20 +897,6 @@ function CeoBriefBody({ card }: { readonly card: CeoCard }) {
       );
     }
   }
-}
-
-/** What answers do outside the thread in the user's name, marked so it can't pass for thread work. */
-function OutsideEffect(props: { readonly id: string; readonly children: ReactNode }) {
-  return (
-    <p
-      id={props.id}
-      className="flex min-w-0 items-start gap-2 px-3 pb-3 text-sm text-warning-foreground sm:px-4"
-      data-ceo-outside-effect
-    >
-      <GlobeIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 whitespace-pre-wrap">{props.children}</span>
-    </p>
-  );
 }
 
 /** What the thread leaves open, the ones nobody owns or that cost money first. */
