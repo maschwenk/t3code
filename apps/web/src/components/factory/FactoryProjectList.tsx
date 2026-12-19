@@ -226,7 +226,7 @@ const FactoryProjectSection = memo(function FactoryProjectSection(props: {
           {m(FACTORY_PROJECT_STATE_LABELS[project.state])}
         </Badge>
         <div className="min-w-0 flex-1" />
-        {project.leadThreadId === null ? null : (
+        {project.leadThreadId === null || project.leadStartedAt === null ? null : (
           <ThreadLink
             environmentId={props.environmentId}
             threadId={project.leadThreadId}

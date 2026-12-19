@@ -378,6 +378,11 @@ class FakeCeoServer {
     };
   }
 
+  /** The factory's cards change, as when an ask or its project moves on. */
+  setFactory(factory: ReadonlyArray<CeoFactoryCard>) {
+    this.change(() => ({ factory: [...factory] }));
+  }
+
   /** A thread finishes and its card goes in front. */
   arrive(arrived: CeoCard) {
     this.change((now) => ({ cards: [arrived, ...now.cards] }));
@@ -417,6 +422,8 @@ function Harness(props: {
   readonly voiceActions?: ReadonlyArray<CeoVoiceAction>;
   readonly chime?: () => void;
   readonly onOpenThread?: (card: CeoCard) => void;
+  /** Open on a factory card, which shows its project's lead thread. */
+  readonly onOpenLead?: (card: CeoFactoryCard) => void;
   readonly onWorkStarted?: (started: CeoWorkStarted) => void;
   /** Voice is on: Space is the mic. */
   readonly onMicToggle?: () => void;
@@ -450,7 +457,8 @@ function Harness(props: {
         actFactory={props.server.actFactory}
         undo={props.server.undo}
         onOpenThread={(card) => {
-          if (!isCeoFactoryCard(card)) props.onOpenThread?.(card);
+          if (isCeoFactoryCard(card)) props.onOpenLead?.(card);
+          else props.onOpenThread?.(card);
         }}
         onWorkStarted={props.onWorkStarted ?? (() => undefined)}
         onAnswered={props.onAnswered ?? (() => undefined)}
@@ -1722,6 +1730,36 @@ describe("CeoCardView factory cards", () => {
     expect(shown?.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
     expect(shown?.querySelectorAll("a")).toHaveLength(0);
     expect(Reflect.get(window, "__factoryBodyRan")).toBeUndefined();
+  });
+
+  it("offers the lead's thread only once it has started", async () => {
+    const waiting = factoryCard({
+      askId: FactoryAskId.make("ask-planner"),
+      kind: "decision",
+      cardKey: "ask-planner|1",
+      leadStarted: false,
+      title: "No planner model is set for Billing revamp",
+      body: "Pick a planner model in the agent factory settings, then Retry.",
+      options: [
+        { key: "retry", label: "Retry", outsideEffect: null },
+        { key: "cancel", label: "Cancel", outsideEffect: null },
+      ],
+      recommended: "retry",
+      tasks: [],
+    });
+    const server = new FakeCeoServer(line([], { factory: [waiting], toGo: 1 }));
+    const onOpenLead = vi.fn<(card: CeoFactoryCard) => void>();
+    await using screen = await render(<Harness server={server} onOpenLead={onOpenLead} />);
+
+    await expect.element(shownCardTitle()).toHaveTextContent("Billing revamp");
+    await expect.element(screen.getByRole("button", { name: /View lead/ })).not.toBeInTheDocument();
+    await userEvent.keyboard("o");
+    expect(onOpenLead).not.toHaveBeenCalled();
+
+    server.setFactory([{ ...waiting, cardKey: "ask-planner|2", leadStarted: true }]);
+    await userEvent.click(screen.getByRole("button", { name: /View lead/ }));
+    expect(onOpenLead).toHaveBeenCalledTimes(1);
+    expect(onOpenLead.mock.calls[0]?.[0].askId).toBe("ask-planner");
   });
 
   it("sends typed notes on a split approval as a redo for the lead", async () => {

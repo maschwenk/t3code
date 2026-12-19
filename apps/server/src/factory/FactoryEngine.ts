@@ -404,6 +404,7 @@ const make = Effect.gen(function* () {
       workspace: { kind: "checkout" },
       prompt: leadPrompt(bound, yield* playbook("lead", current)),
     });
+    yield* factory.markLeadStarted(project.id, threadId);
   });
 
   const launchWorker = Effect.fn("FactoryEngine.launchWorker")(function* (

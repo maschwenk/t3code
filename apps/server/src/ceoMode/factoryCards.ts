@@ -66,6 +66,7 @@ export function factoryCardOf(input: {
     projectTitle: project.title,
     projectId: project.projectId,
     leadThreadId: project.leadThreadId,
+    leadStarted: project.leadStartedAt !== null,
     taskId: ask.taskId,
     taskTitle: task?.title ?? null,
     title: ask.title,

@@ -279,6 +279,8 @@ export const CeoFactoryCard = Schema.Struct({
   projectId: ProjectId,
   /** The factory project's lead thread, which Open shows. */
   leadThreadId: ThreadId,
+  /** False while that thread has not started, so there is nothing to open. */
+  leadStarted: Schema.optionalKey(Schema.Boolean),
   taskId: Schema.NullOr(FactoryTaskId),
   taskTitle: Schema.NullOr(Schema.String),
   /** The ask, one line. */
@@ -360,6 +362,10 @@ export type CeoLine = typeof CeoLine.Type;
 export type CeoAnyCard = CeoCard | CeoFactoryCard;
 
 export const isCeoFactoryCard = (card: CeoAnyCard): card is CeoFactoryCard => "askId" in card;
+
+/** Whether Open has a thread to show: a factory card's lead may not have started yet. */
+export const ceoCardOpens = (card: CeoAnyCard): boolean =>
+  !isCeoFactoryCard(card) || card.leadStarted !== false;
 
 /** What identifies a card across lines: its thread, or its factory ask. */
 export const ceoCardId = (card: CeoAnyCard): string =>

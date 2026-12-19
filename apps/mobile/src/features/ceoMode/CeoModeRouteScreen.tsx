@@ -13,6 +13,7 @@ import {
   ceoFactoryActionOf,
   ceoLineCards,
   EnvironmentId,
+  ceoCardOpens,
   isCeoFactoryCard,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -315,6 +316,7 @@ function CeoModeScreen(props: {
   };
   /** Opens the card's thread; a factory card's is its project's lead thread. */
   const openThread = (card: CeoAnyCard) => {
+    if (!ceoCardOpens(card)) return;
     // Only a thread card's open is recorded, so the next-step model learns from it; a device that
     // may only watch opens it without recording.
     if (canAct && !isCeoFactoryCard(card) && !runAction(card, { kind: "open" }, "tap")) return;
@@ -541,6 +543,7 @@ function CeoModeScreen(props: {
           )}
           <CeoFixedActions
             factory={isCeoFactoryCard(current)}
+            opens={ceoCardOpens(current)}
             settleLabel={settleLabel}
             replying={replying}
             allows={allows}

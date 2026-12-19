@@ -126,6 +126,11 @@ export class Factory extends Context.Service<
       projectId: FactoryProjectId,
       threadId: ThreadId | null,
     ) => Effect.Effect<FactoryProject, FactoryError>;
+    /** The lead's thread is running; until then nothing links to it. */
+    readonly markLeadStarted: (
+      projectId: FactoryProjectId,
+      threadId: ThreadId,
+    ) => Effect.Effect<FactoryProject, FactoryError>;
     readonly transitionProject: (
       projectId: FactoryProjectId,
       to: FactoryProjectState,

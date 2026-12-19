@@ -202,6 +202,11 @@ export const FactoryProject = Schema.Struct({
   /** Chosen on the split approval; `full_send` until then. */
   mergeMode: FactoryMergeMode,
   leadThreadId: Schema.NullOr(ThreadId),
+  /**
+   * When the lead's thread started. Null while it has not (no planner model, or its start failed),
+   * so nothing links to a thread that does not exist yet. Older rows have none and had started.
+   */
+  leadStartedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   splitApprovedAt: Schema.NullOr(IsoDateTime),
   /** The lead's summary of its latest split, shown above the tasks on the split approval. */
   splitSummary: Schema.optionalKey(Schema.NullOr(Schema.String)),

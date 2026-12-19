@@ -14,6 +14,7 @@ import {
   type CeoPendingAction,
   type CeoUndoResult,
   CEO_QUESTION_UNREAD_REASON,
+  ceoCardOpens,
   isCeoFactoryCard,
   type ResolvedKeybindingsConfig,
   type ThreadId,
@@ -277,6 +278,7 @@ export function CeoCardView(props: CeoCardViewProps) {
 
   const open = (target: CeoAnyCard, via: CeoActVia) => {
     props.onGesture();
+    if (!ceoCardOpens(target)) return;
     // Only recorded, so the next-step model learns from it; the thread opens either way.
     if (canAct && !isCeoFactoryCard(target)) void props.act(target, { kind: "open" }, via);
     props.onOpenThread(target);

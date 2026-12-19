@@ -1,8 +1,9 @@
-import type {
-  CeoFactoryCard,
-  CeoFactoryCardKind,
-  FactoryTaskKind,
-  ResolvedKeybindingsConfig,
+import {
+  type CeoFactoryCard,
+  type CeoFactoryCardKind,
+  ceoCardOpens,
+  type FactoryTaskKind,
+  type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -188,19 +189,21 @@ export function CeoFactoryCardPanel({
               <T context="a card the user skipped earlier">skipped once</T>
             </span>
           ) : null}
-          <Button
-            className="ms-auto"
-            size="sm"
-            variant="outline"
-            aria-keyshortcuts={openHint?.aria}
-            aria-haspopup="dialog"
-            data-ceo-action="ceo.open"
-            onClick={props.onOpen}
-          >
-            <MessagesSquareIcon />
-            {gt`View lead`}
-            {openHint === null ? null : <Kbd aria-hidden>{openHint.text}</Kbd>}
-          </Button>
+          {ceoCardOpens(card) ? (
+            <Button
+              className="ms-auto"
+              size="sm"
+              variant="outline"
+              aria-keyshortcuts={openHint?.aria}
+              aria-haspopup="dialog"
+              data-ceo-action="ceo.open"
+              onClick={props.onOpen}
+            >
+              <MessagesSquareIcon />
+              {gt`View lead`}
+              {openHint === null ? null : <Kbd aria-hidden>{openHint.text}</Kbd>}
+            </Button>
+          ) : null}
         </div>
         <h2 className="line-clamp-2 text-sm font-medium text-muted-foreground">
           {ceoFactoryHeading(card)}

@@ -1103,6 +1103,9 @@ describe("FactoryEngine lead", () => {
         expect(ask.title).toContain("No planner model");
         const card = factoryCardOf({ ask, project, tasks: new Map(), skipped: new Map() });
         expect(card?.options.map((option) => option.key)).toEqual(["retry", "cancel"]);
+        // The lead's thread does not exist yet, so neither the card nor the board links to it.
+        expect(card?.leadStarted).toBe(false);
+        expect(project.leadStartedAt).toBeNull();
 
         yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
           factory: { plannerModel: astra },
@@ -1111,9 +1114,45 @@ describe("FactoryEngine lead", () => {
         yield* pass();
         expect(agents.startCalls).toEqual([project.leadThreadId]);
         expect(agents.thread(project.leadThreadId).model).toEqual(astra);
+        const started = yield* factory.getProject(created.id);
+        expect(started.leadStartedAt).not.toBeNull();
+        expect(
+          factoryCardOf({
+            ask: { ...ask, status: "open" },
+            project: started,
+            tasks: new Map(),
+            skipped: new Map(),
+          })?.leadStarted,
+        ).toBe(true);
       }).pipe(Effect.provide(layerFor(agents, { settings: { plannerModel: null } })));
     },
   );
+
+  it.effect("links the lead only after a lead that failed to start does start", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      agents.brokenModels.add(astra.model);
+      const created = yield* factory.createProject({
+        document: { kind: "url", location: "https://docs.example.test/design" },
+        projectId: REPO,
+      });
+      yield* pass();
+      const ask = (yield* openAsks(created.id)).find((each) => each.taskId === null);
+      assert.isDefined(ask);
+      expect(ask.title).toContain("Couldn't start");
+      const project = yield* factory.getProject(created.id);
+      expect(project.leadThreadId).not.toBeNull();
+      expect(project.leadStartedAt).toBeNull();
+
+      agents.brokenModels.delete(astra.model);
+      yield* factory.answerAsk({ askId: ask.id, optionKey: "retry" });
+      yield* pass();
+      const started = yield* factory.getProject(created.id);
+      expect(agents.startCalls).toEqual([started.leadThreadId]);
+      expect(started.leadStartedAt).not.toBeNull();
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
 
   it.effect("offers the lead a fresh proof after the user asks to investigate a failed one", () => {
     const agents = makeFakeAgents();

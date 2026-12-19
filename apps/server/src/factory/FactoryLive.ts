@@ -770,6 +770,7 @@ const make = Effect.gen(function* () {
             state: "splitting",
             mergeMode: "full_send",
             leadThreadId: null,
+            leadStartedAt: null,
             splitApprovedAt: null,
             createdAt: at,
             updatedAt: at,
@@ -1047,8 +1048,19 @@ const make = Effect.gen(function* () {
         return yield* saveProject(out, {
           ...project,
           leadThreadId: threadId,
+          ...(threadId === project.leadThreadId ? {} : { leadStartedAt: null }),
           updatedAt: yield* now,
         });
+      }),
+    );
+
+  const markLeadStarted: Factory["Service"]["markLeadStarted"] = (projectId, threadId) =>
+    write((out) =>
+      Effect.gen(function* () {
+        const project = yield* getProjectRow(projectId);
+        if (project.leadThreadId !== threadId || project.leadStartedAt !== null) return project;
+        const at = yield* now;
+        return yield* saveProject(out, { ...project, leadStartedAt: at, updatedAt: at });
       }),
     );
 
@@ -1663,6 +1675,7 @@ const make = Effect.gen(function* () {
     getProject,
     listTasks,
     setLeadThread,
+    markLeadStarted,
     transitionProject,
     transitionTask,
     recordMerge,

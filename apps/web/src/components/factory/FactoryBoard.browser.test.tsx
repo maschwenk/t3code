@@ -257,6 +257,25 @@ describe("factory board", () => {
     expect(onProjectAction).toHaveBeenCalledWith(view.projects.keys().next().value, "pause");
   });
 
+  it("links a project's lead only once its thread has started", async () => {
+    const view = factoryView({
+      projects: [
+        factoryProject("Checkout rewrite", "splitting", { leadStartedAt: null }),
+        factoryProject("Gift cards", "splitting", { leadStartedAt: "2026-12-18T20:05:00.000Z" }),
+      ],
+    });
+    const { element } = body("tasks", view);
+    await using screen = await render(element);
+
+    await expect
+      .element(screen.getByRole("link", { name: "Open the lead's thread for Gift cards" }))
+      .toBeVisible();
+    await expect.element(screen.getByText("Checkout rewrite")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Open the lead's thread for Checkout rewrite" }).elements(),
+    ).toHaveLength(0);
+  });
+
   it("offers no changes to a client that may only read", async () => {
     const view = factoryView({
       projects: [factoryProject("Checkout rewrite", "running")],

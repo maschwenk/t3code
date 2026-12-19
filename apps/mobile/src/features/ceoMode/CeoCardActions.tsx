@@ -16,6 +16,8 @@ import type { CeoCardAllows } from "./ceoCardLogic";
 export function CeoFixedActions(props: {
   /** A factory card, which has no thread to settle or snooze. */
   readonly factory?: boolean;
+  /** False while a factory card's lead has not started, so there is no thread to open. */
+  readonly opens: boolean;
   readonly settleLabel: string;
   readonly replying: boolean;
   readonly allows: CeoCardAllows;
@@ -80,10 +82,13 @@ export function CeoFixedActions(props: {
       <FixedAction
         icon="arrow.up.right"
         label={gt({ context: "verb, open a thread" })`Open`}
+        disabled={!props.opens}
         hint={
-          props.factory === true
-            ? gt`Leaves CTO mode and opens the project's lead thread.`
-            : gt`Leaves CTO mode and opens the thread.`
+          !props.opens
+            ? gt`The project's lead hasn't started yet.`
+            : props.factory === true
+              ? gt`Leaves CTO mode and opens the project's lead thread.`
+              : gt`Leaves CTO mode and opens the thread.`
         }
         onPress={props.onOpen}
       />
