@@ -77,6 +77,7 @@ export interface SettingsSearchItem {
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
   readonly ceoModeOnly?: boolean;
+  readonly factoryOnly?: boolean;
   readonly nextStepPillsOnly?: boolean;
   readonly promptSuggestionsOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
@@ -99,6 +100,7 @@ export interface SettingsSearchAvailability {
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
   readonly hasCeoModeEnvironment?: boolean;
+  readonly hasFactoryEnvironment?: boolean;
   readonly hasNextStepPillsEnvironment?: boolean;
   readonly hasPromptSuggestionsEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
@@ -692,6 +694,17 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg(
         "beta stalled threads one card at a time brief decide settle snooze skip waiting finished fleet",
       ),
+    ],
+  },
+  {
+    id: "agent-factory",
+    title: msg("Agent factory"),
+    fork: true,
+    factoryOnly: true,
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("beta factory design document lead workers reviewer tasks split projects floor"),
     ],
   },
   {
@@ -2084,6 +2097,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.nextStepPillsOnly || availability.hasNextStepPillsEnvironment === true) &&
       (!item.promptSuggestionsOnly || availability.hasPromptSuggestionsEnvironment === true) &&
       (!item.ceoModeOnly || availability.hasCeoModeEnvironment === true) &&
+      (!item.factoryOnly || availability.hasFactoryEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
       (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),

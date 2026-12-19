@@ -1193,6 +1193,49 @@ describe("direct push through the publish pipeline", () => {
     }),
   );
 
+  it.effect("alerts for a factory thread only when it waits on the user", () =>
+    Effect.gen(function* () {
+      const factoryThread = ThreadId.make("factory-task:export:worker:1");
+      const runId = RunId.make("run:factory-turn");
+      const asked: Array<RunId> = [];
+      const { relay, currentShell, directPush, secrets, apnsRequests } = yield* makeTestRelay({
+        linked: false,
+        triage: (asking) => Effect.sync(() => void asked.push(asking)).pipe(Effect.as(true)),
+      });
+      yield* storeApnsKey(secrets);
+      yield* directPush.registerDevice(PHONE);
+      const lineage = {
+        rootThreadId: factoryThread,
+        parentThreadId: null,
+        relationshipToParent: null,
+      };
+      yield* Ref.set(currentShell, shell({ id: factoryThread, lineage }));
+      yield* relay.publishThread(factoryThread);
+      yield* Ref.set(
+        currentShell,
+        shell({ id: factoryThread, lineage, status: "completed", latestRunId: runId }),
+      );
+      yield* relay.publishThread(factoryThread);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      // The factory raises its own cards for a finished turn: no buzz and no triage model call.
+      assert.equal(apnsRequests.length, 0);
+      assert.deepStrictEqual(asked, []);
+
+      const pendingRuntimeRequest = {
+        id: RuntimeRequestId.make("request-factory"),
+        kind: "command" as const,
+        createdAt: DateTime.makeUnsafe(NOW),
+      };
+      yield* Ref.set(currentShell, shell({ id: factoryThread, lineage, pendingRuntimeRequest }));
+      yield* relay.publishThread(factoryThread);
+      assert.deepStrictEqual(
+        sentAlerts(apnsRequests).map((alert) => alert.body),
+        ["Approval: Project"],
+      );
+    }),
+  );
+
   it.effect("sends no alert for a muted thread, and alerts again once it is unmuted", () =>
     Effect.gen(function* () {
       const { relay, currentShell, directPush, secrets, apnsRequests } = yield* makeTestRelay({

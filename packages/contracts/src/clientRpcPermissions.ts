@@ -116,9 +116,16 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // A card action sends a message, answers a question, settles or snoozes, as quick replies do.
   [WS_METHODS.ceoAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.ceoUndo]: AuthOrchestrationOperateScope,
+  [WS_METHODS.ceoFactoryAct]: AuthOrchestrationOperateScope,
   // Voice acts on cards through Claude, so it needs what a card action needs.
   [WS_METHODS.ceoVoiceConnect]: AuthOrchestrationOperateScope,
   [WS_METHODS.ceoVoiceSend]: AuthOrchestrationOperateScope,
+  // Factory changes start and stop agent threads, as delegating a task does.
+  [WS_METHODS.factoryCreateProject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.factorySetProjectState]: AuthOrchestrationOperateScope,
+  [WS_METHODS.factorySetTaskState]: AuthOrchestrationOperateScope,
+  [WS_METHODS.factoryAnswerAsk]: AuthOrchestrationOperateScope,
+  [WS_METHODS.factoryReopenAsk]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

@@ -139,6 +139,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   ceoMode: Schema.optionalKey(Schema.Boolean),
   /** Serves `ceo.voice.connect` and `ceo.voice.send`; hide CEO mode's voice where absent. */
   ceoVoice: Schema.optionalKey(Schema.Boolean),
+  /** Serves the `factory.*` methods and honors the `factory` settings; hide the factory where absent. */
+  factory: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlementScope: Schema.optionalKey(Schema.Boolean),
   threadRestartContinuation: Schema.optionalKey(Schema.Boolean),
   projectSettingsOverrides: Schema.optionalKey(Schema.Boolean),

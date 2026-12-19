@@ -1,3 +1,4 @@
+import { isFactoryThreadId } from "@t3tools/contracts";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
@@ -16,6 +17,18 @@ export interface ThreadNotificationObservation {
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
+}
+
+/**
+ * The factory raises its own cards for its threads, so one alerts only while a prompt waits on
+ * the user; a finished, failed or limited turn stays quiet.
+ */
+export function factoryThreadStaysQuiet(
+  threadId: string,
+  kind: ThreadNotificationKind,
+  requestId: string | null,
+): boolean {
+  return isFactoryThreadId(threadId) && (kind === "completion" || requestId === null);
 }
 
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */

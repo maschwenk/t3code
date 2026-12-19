@@ -44,13 +44,15 @@ export function CeoSwipeCard(props: {
   readonly settleLabel: string;
   readonly canSettle: boolean;
   readonly canSnooze: boolean;
+  /** False on a device that may only watch this machine. */
+  readonly canSkip: boolean;
   /** Runs as a drag commits, before the card flies out, so nothing else acts on it meanwhile. */
   readonly onRelease: (direction: CeoSwipeDirection) => void;
   /** Runs once the card has left the screen, so the next card takes its place. */
   readonly onSwipe: (direction: CeoSwipeDirection) => void;
 }) {
   const gt = useGT();
-  const { onRelease, onSwipe, canSettle, canSnooze } = props;
+  const { onRelease, onSwipe, canSettle, canSnooze, canSkip } = props;
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const scrolls = viewportHeight > 0 && contentHeight > viewportHeight + 1;
@@ -87,7 +89,8 @@ export function CeoSwipeCard(props: {
             { width: width.value, height: height.value },
           );
       const blocked =
-        direction !== null && ceoSwipeBlocked(direction, { settle: canSettle, snooze: canSnooze });
+        direction !== null &&
+        ceoSwipeBlocked(direction, { settle: canSettle, snooze: canSnooze, skip: canSkip });
       if (direction === null || blocked) {
         if (blocked) runOnJS(blockedFeedback)();
         x.set(withSpring(0, BACK_SPRING));
@@ -160,7 +163,9 @@ export function CeoSwipeCard(props: {
             at="left"
           />
         ) : null}
-        <SwipeHint style={skipHint} icon="arrow.uturn.forward" label={gt`Skip`} at="right" />
+        {canSkip ? (
+          <SwipeHint style={skipHint} icon="arrow.uturn.forward" label={gt`Skip`} at="right" />
+        ) : null}
         {canSnooze ? (
           <SwipeHint style={snoozeHint} icon="moon" label={gt`Snooze to 8 AM`} at="bottom" />
         ) : null}

@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FactoryAskId } from "./factory.ts";
 
 /**
  * CTO mode's voice. The server holds one realtime voice session per client and relays audio over
@@ -71,16 +72,22 @@ export const CeoVoiceServerEvent = Schema.Union([
     via: Schema.Literals(["voice", "typed"]),
     text: Schema.String,
   }),
-  /** The card the voice is on. Actions the user speaks apply to it. */
+  /**
+   * The card the voice is on. Actions the user speaks apply to it. A factory card names its ask,
+   * with its project's lead thread and its `cardKey` in `threadId` and `briefKey`.
+   */
   Schema.Struct({
     type: Schema.Literal("card"),
     threadId: Schema.NullOr(ThreadId),
     briefKey: Schema.NullOr(Schema.String),
+    askId: Schema.optionalKey(FactoryAskId),
   }),
   /** An action Claude took for the user; pending ones can be undone with `ceo.undo`. */
   Schema.Struct({
     type: Schema.Literal("action"),
     threadId: ThreadId,
+    /** Set when it answered a factory card; `threadId` is then its project's lead thread. */
+    askId: Schema.optionalKey(FactoryAskId),
     title: Schema.String,
     outcome: Schema.Literals(["pending", "done", "stale"]),
     summary: Schema.String,

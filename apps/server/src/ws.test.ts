@@ -122,6 +122,7 @@ import * as CompletionNotificationTriage from "./orchestration-v2/CompletionNoti
 import * as NextStepPills from "./orchestration-v2/NextStepPills.ts";
 import * as CeoMode from "./ceoMode/CeoMode.ts";
 import * as CeoVoice from "./ceoMode/voice/CeoVoice.ts";
+import * as Factory from "./factory/Factory.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
@@ -1631,6 +1632,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(NextStepPills.NextStepPills)({}),
   Layer.mock(CeoMode.CeoMode)({}),
   Layer.mock(CeoVoice.CeoVoice)({}),
+  Layer.mock(Factory.Factory)({}),
   Layer.mock(AnalyticsService.AnalyticsService)({}),
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: "/unused",

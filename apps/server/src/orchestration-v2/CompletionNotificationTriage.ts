@@ -1,9 +1,10 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import type {
-  CompletionNotificationTriageInput,
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2Run,
-  RunId,
+import {
+  type CompletionNotificationTriageInput,
+  isFactoryThreadId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type RunId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -154,6 +155,9 @@ const make = Effect.gen(function* () {
 
   const decide = Effect.fn("CompletionNotificationTriage.decide")(
     function* (input: CompletionNotificationTriageInput) {
+      // The agent factory reports on its own threads through its cards: none of their runs buzzes
+      // or costs a model call.
+      if (isFactoryThreadId(input.threadId)) return SILENT;
       const settings = yield* serverSettings.getSettings;
       if (!settings.notificationTriage) return ALERT;
       const { thread, runs } = yield* threads.getThreadRecords(input.threadId, ["runs"]);

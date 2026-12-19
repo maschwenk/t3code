@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
+  FactoryIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -22,6 +23,7 @@ import {
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { FACTORY_PATH, useFactoryEnvironmentId } from "../../state/factory";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -242,6 +244,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   });
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
+  const factoryOn = useFactoryEnvironmentId() !== null;
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -266,6 +269,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleScheduledClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/scheduled" });
+  };
+  const handleFactoryClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: FACTORY_PATH });
   };
 
   const handleUsageClick = () => {
@@ -317,6 +324,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt({ context: "sidebar link to the list of scheduled tasks" })`Scheduled`}
             onClick={handleScheduledClick}
           />
+          {factoryOn ? (
+            <SidebarUtilityItem
+              icon={<FactoryIcon />}
+              label={gt({ context: "sidebar link to the agent factory page" })`Agent factory`}
+              onClick={handleFactoryClick}
+            />
+          ) : null}
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}

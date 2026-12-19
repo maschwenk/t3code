@@ -8,6 +8,7 @@ import {
   type CeoVoiceMode,
   type CeoVoiceSendInput,
   type CeoVoiceServerEvent,
+  type FactoryAskId,
   type ThreadId,
 } from "@t3tools/contracts";
 
@@ -81,6 +82,8 @@ export interface CeoVoiceBubble {
 export interface CeoVoiceAction {
   readonly key: string;
   readonly threadId: ThreadId;
+  /** Set when it answered a factory card; `threadId` is then its project's lead thread. */
+  readonly askId?: FactoryAskId;
   readonly title: string;
   readonly outcome: "pending" | "done" | "stale";
   readonly summary: string;
@@ -121,7 +124,12 @@ export interface CeoVoiceView {
   readonly textFallback: boolean;
   readonly bubbles: ReadonlyArray<CeoVoiceBubble>;
   /** The card spoken requests act on. */
-  readonly card: { readonly threadId: ThreadId; readonly briefKey: string | null } | null;
+  readonly card: {
+    readonly threadId: ThreadId;
+    readonly briefKey: string | null;
+    /** Set on a factory card, whose `threadId` is its project's lead thread. */
+    readonly askId?: FactoryAskId;
+  } | null;
   /** Newest last. */
   readonly actions: ReadonlyArray<CeoVoiceAction>;
   readonly usage: CeoVoiceUsage | null;
@@ -471,7 +479,13 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       case "card":
         setView({
           card:
-            event.threadId === null ? null : { threadId: event.threadId, briefKey: event.briefKey },
+            event.threadId === null
+              ? null
+              : {
+                  threadId: event.threadId,
+                  briefKey: event.briefKey,
+                  ...(event.askId === undefined ? {} : { askId: event.askId }),
+                },
         });
         return;
       case "action": {
@@ -481,6 +495,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
         const action: CeoVoiceAction = {
           key: `${event.actionId ?? event.threadId}:${actionCount}`,
           threadId: event.threadId,
+          ...(event.askId === undefined ? {} : { askId: event.askId }),
           title: event.title,
           outcome: event.outcome,
           summary: event.summary,

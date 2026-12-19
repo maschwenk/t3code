@@ -465,6 +465,10 @@
       "types": "./src/state/ceoMode.ts",
       "default": "./src/state/ceoMode.ts"
     },
+    "./state/factory": {
+      "types": "./src/state/factory.ts",
+      "default": "./src/state/factory.ts"
+    },
     "./state/outdatedServerUpdate": {
       "types": "./src/state/outdatedServerUpdate.ts",
       "default": "./src/state/outdatedServerUpdate.ts"

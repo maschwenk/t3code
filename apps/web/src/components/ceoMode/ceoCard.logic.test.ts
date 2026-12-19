@@ -2,9 +2,13 @@ import {
   type CeoBriefOption,
   type CeoBriefState,
   type CeoCard,
+  ceoFactoryActionOf,
+  type CeoFactoryCard,
   type CeoLine,
   type CeoLooseEnd,
   type CeoPendingQuestion,
+  FactoryAskId,
+  FactoryProjectId,
   ProjectId,
   RunId,
   RuntimeRequestId,
@@ -16,6 +20,7 @@ import {
   ceoAnswerStartsWork,
   ceoCardAllows,
   ceoCardKey,
+  ceoPendingCardId,
   ceoCardPicks,
   ceoLooseEndsFirst,
   type CeoPick,
@@ -399,7 +404,7 @@ describe("ceoShownCard", () => {
     const undoing: CeoShown = {
       key: ceoCardKey(next),
       done: null,
-      returnTo: { threadId: read.threadId, actionId: "action-1" },
+      returnTo: { cardId: read.threadId, actionId: "action-1" },
     };
     expect(ceoShownCard(lineOf([next], [undone]), undoing)).toEqual({
       card: next,
@@ -442,7 +447,7 @@ describe("ceoShownCard while voice is on", () => {
     const undoing: CeoShown = {
       key: ceoCardKey(next),
       done: null,
-      returnTo: { threadId: read.threadId, actionId: undone.actionId },
+      returnTo: { cardId: read.threadId, actionId: undone.actionId },
     };
     expect(ceoShownCard(lineOf([next], [undone]), undoing, next.threadId).card).toBe(next);
     // The undo landed: the line has the card again, but voice still reads the other one.
@@ -531,6 +536,33 @@ describe("what the voice did, in the session's count", () => {
     expect(ceoVoiceTallyKey(voiceDid("Run it in production"), null)).toBeNull();
   });
 
+  it("counts a spoken factory answer as sent, never by what its lead thread's card offers", () => {
+    // The factory card's lead thread is `acted`, whose own "Call it done" option would settle.
+    const askId = FactoryAskId.make("ask-merge");
+    const factoryDid = { ...voiceDid("Call it done", "action-9"), askId };
+    expect(ceoVoiceTallyKey(factoryDid, acted)).toBe("sent");
+
+    const tally = createCeoSessionTally();
+    tally.seeLine(lineOf([acted]));
+    tally.countVoice(factoryDid);
+    tally.seeLine({
+      ...lineOf([acted]),
+      notes: [
+        {
+          id: "note-9",
+          actionId: "action-9",
+          title: "Billing revamp · Export invoices as CSV",
+          threadId: acted.threadId,
+          askId,
+          at: acted.since,
+          kind: "sent" as const,
+          text: "Call it done",
+        },
+      ],
+    });
+    expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 0, snoozed: 0 });
+  });
+
   it("counts each spoken action once, against a card the line already dropped, and takes an undone one back", () => {
     const tally = createCeoSessionTally();
     tally.seeLine(lineOf([acted]));
@@ -554,5 +586,74 @@ describe("what the voice did, in the session's count", () => {
     expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 1, snoozed: 1 });
     tally.undone("action-1");
     expect(tally.getSnapshot()).toEqual({ sent: 0, settled: 1, snoozed: 1 });
+  });
+});
+
+describe("ceoShownCard with factory cards", () => {
+  const [read, next] = [lineCard("read"), lineCard("next")];
+  const split: CeoFactoryCard = {
+    askId: FactoryAskId.make("ask-split"),
+    kind: "split_approval",
+    cardKey: "ask-split|1",
+    factoryProjectId: FactoryProjectId.make("factory-billing"),
+    projectTitle: "Billing revamp",
+    projectId: read.projectId,
+    leadThreadId: ThreadId.make("thread-lead"),
+    taskId: null,
+    taskTitle: null,
+    title: "Start Billing revamp? 2 tasks",
+    body: "",
+    pullRequestUrl: null,
+    options: [{ key: "start", label: "Start", outsideEffect: null }],
+    recommended: "start",
+    acceptsText: true,
+    tasks: [],
+    since: "2026-12-11T15:00:00.000Z",
+    skipped: false,
+    position: 1,
+  };
+  const withSplit = (cards: ReadonlyArray<CeoCard>, pending: CeoLine["pending"] = []) => ({
+    ...lineOf(cards, pending),
+    factory: [split],
+  });
+
+  it("puts a factory card at its place in the line and follows the voice to it by its ask", () => {
+    const view = ceoShownCard(withSplit([read, next]), NOTHING_SHOWN);
+    expect(view.card).toBe(read);
+    expect(ceoShownCard(withSplit([read, next]), view.shown, split.askId).card).toBe(split);
+  });
+
+  it("brings an undone factory answer back by its ask, not its lead thread", () => {
+    const undone = {
+      actionId: "action-split",
+      threadId: split.leadThreadId,
+      askId: split.askId,
+      title: "Billing revamp",
+      summary: "Start",
+      commitsAt: "2026-12-11T15:00:05.000Z",
+    };
+    const undoing: CeoShown = {
+      key: ceoCardKey(read),
+      done: ceoCardKey(read),
+      returnTo: { cardId: ceoPendingCardId(undone), actionId: undone.actionId },
+    };
+    expect(ceoShownCard(withSplit([next]), undoing).card).toBe(split);
+  });
+
+  it("maps the card's numbered answers, typed notes and skip onto the factory's calls", () => {
+    expect(ceoFactoryActionOf(split, { kind: "option", index: 0 })).toEqual({
+      kind: "option",
+      key: "start",
+    });
+    expect(ceoFactoryActionOf(split, { kind: "option", index: 3 })).toBeNull();
+    expect(ceoFactoryActionOf(split, { kind: "reply", text: "Fewer tasks" })).toEqual({
+      kind: "reply",
+      text: "Fewer tasks",
+    });
+    expect(
+      ceoFactoryActionOf({ ...split, acceptsText: false }, { kind: "reply", text: "x" }),
+    ).toBeNull();
+    expect(ceoFactoryActionOf(split, { kind: "settle" })).toBeNull();
+    expect(ceoFactoryActionOf(split, { kind: "skip" })).toEqual({ kind: "skip" });
   });
 });

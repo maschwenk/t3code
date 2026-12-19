@@ -1,11 +1,19 @@
-import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
+  CompletionNotificationTriage,
   completionTriageSubject,
   earlierTriageRunIds,
+  layer,
   triageVerdict,
 } from "./CompletionNotificationTriage.ts";
+import * as ProjectStore from "./ProjectStore.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 const REQUEST_ID = MessageId.make("message:request");
 const RUN_ID = RunId.make("run:current");
@@ -129,6 +137,47 @@ describe("completionTriageSubject", () => {
       ]),
     );
   });
+});
+
+/** A service whose every call fails, for dependencies a test expects to go unused. */
+const unusedService = <T extends object>(name: string): T =>
+  new Proxy({} as T, {
+    get: (_, property) => () => Effect.die(`unexpected ${name}.${String(property)} call`),
+  });
+
+describe("CompletionNotificationTriage", () => {
+  // Reading the thread or asking the model would fail, and a failed verdict alerts.
+  const unread = layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ServerSettings.layerTest({ notificationTriage: true }),
+        Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          unusedService<ThreadManagementService.ThreadManagementService["Service"]>("threads"),
+        ),
+        Layer.succeed(
+          ProjectStore.ProjectStoreV2,
+          unusedService<ProjectStore.ProjectStoreV2["Service"]>("projects"),
+        ),
+        Layer.succeed(
+          TextGeneration.TextGeneration,
+          unusedService<TextGeneration.TextGeneration["Service"]>("textGeneration"),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("decides an agent factory thread's run without reading it or asking the model", () =>
+    Effect.gen(function* () {
+      const triage = yield* CompletionNotificationTriage;
+      const verdict = yield* triage.judge({
+        threadId: ThreadId.make("factory-task:export:worker:1"),
+        runId: RUN_ID,
+      });
+      // No buzz, and the run stays in view as it was.
+      assert.deepStrictEqual(verdict, { notify: false, quiet: false });
+    }).pipe(Effect.provide(unread)),
+  );
 });
 
 describe("triageVerdict", () => {

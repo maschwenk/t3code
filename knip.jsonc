@@ -124,12 +124,14 @@
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
       // CEO mode's card views mount the motivators; they land in separate pull requests.
+      // The dev server alone serves the factory floor's demo page (factory-floor-demo.html).
       "entry": [
         "src/epubPreviewMain.tsx!",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
         "src/components/ceoMode/motivators/CeoMotivators.tsx!",
         "src/components/ceoMode/motivators/ceoFleetLaunch.ts!",
+        "src/components/factoryFloor/factoryFloorDemoMain.tsx",
       ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still

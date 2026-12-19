@@ -116,6 +116,9 @@ import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts"
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as FactoryEngine from "./factory/FactoryEngine.ts";
+import * as FactoryEngineLive from "./factory/FactoryEngineLive.ts";
+import * as FactoryLive from "./factory/FactoryLive.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -782,6 +785,8 @@ const layerCeoMode = CeoMode.layer.pipe(
   Layer.provide(CeoThreadSource.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   Layer.provide(CeoStore.layer),
   Layer.provide(NextStepOffers.layer),
+  // The same factory value as the one merged below, so the cards follow the scheduler's writes.
+  Layer.provide(FactoryLive.layerWithStore),
 );
 
 // The same CEO mode value as the WebSocket's, so voice acts on the line every client sees.
@@ -792,6 +797,19 @@ const layerCeoVoice = CeoVoice.layer.pipe(
   Layer.provide(LiveVoiceLink.layer),
   Layer.provide(ProjectionStoreV2.layer),
   Layer.provide(SecretResolver.layer),
+);
+
+// The same factory value as the WebSocket's and the agent tools', so the engine sees their writes.
+const layerFactory = FactoryEngine.layerLoop.pipe(
+  Layer.provideMerge(FactoryEngine.layer),
+  Layer.provideMerge(FactoryLive.layerWithStore),
+  Layer.provide(
+    FactoryEngineLive.layer.pipe(
+      Layer.provide(layerPullRequestService),
+      Layer.provide(RuntimeLayer.layerProjectService),
+      Layer.provide(GitVcsDriver.layer),
+    ),
+  ),
 );
 
 const layerNextStepProfileWorker = Layer.effectDiscard(
@@ -873,6 +891,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   layerCeoMode,
   layerCeoVoice,
+  layerFactory,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
