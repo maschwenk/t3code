@@ -494,6 +494,26 @@ const make = Effect.gen(function* () {
       case "RelaunchWorker": {
         const model = action.attempt.workerModel ?? action.task.modelRoute;
         if (action.attempt.workerThreadId === null || model === null) return;
+        // Its thread never ran. On another model it is a new attempt, so the attempt names the
+        // model that works on it and the reviewer is picked by that model's family.
+        if (action.model !== null && !sameModel(action.model, model)) {
+          yield* factory.transitionTask(action.task.id, "queued", {
+            reason: "Its worker never started.",
+          });
+          const threadId = ThreadId.make(`${action.task.id}:worker:${action.task.attempts + 1}`);
+          const started = yield* factory.startAttempt(action.task.id, {
+            threadId,
+            model: action.model,
+          });
+          return yield* launchWorker(
+            project,
+            started.task,
+            { threadId, model: action.model },
+            action.continuation,
+            null,
+            current,
+          ).pipe(failedToStart(project, started.task, `the worker for ${action.task.title}`));
+        }
         return yield* launchWorker(
           project,
           action.task,

@@ -95,6 +95,8 @@ export type EngineAction =
       readonly _tag: "RelaunchWorker";
       readonly task: FactoryTask;
       readonly attempt: FactoryAttempt;
+      /** The worker model the settings name now; the user may have fixed the one that failed. */
+      readonly model: ModelSelection | null;
       readonly continuation: WorkerContinuation | null;
     }
   | {
@@ -348,23 +350,24 @@ export const planProject = (
   function planSplit() {
     if (!quiet(lead) || project.leadThreadId === null) return;
     if (stoppedByPause(project.leadThreadId, lead)) return;
-    // Each redo or retry starts the reminders over.
+    // Each redo or retry starts the reminders over. On the engine's own card any answer but
+    // Cancel is a retry: a typed one carries a note for the lead.
     const restart = latestBy(
       asks.filter(
         (ask) =>
           ask.status === "answered" &&
           ((ask.kind === "split_approval" && ask.answer?.optionKey === "redo") ||
-            (isServerAsk(ask) && ask.taskId === null && ask.answer?.optionKey === "retry")),
+            (isServerAsk(ask) && ask.taskId === null && ask.answer?.optionKey !== "cancel")),
       ),
     );
     const prefix = `split:${project.id}:${restart?.id ?? "start"}:`;
     if (countSent(prefix) < SPLIT_NUDGES) {
-      const redo = restart?.kind === "split_approval" ? restart : undefined;
+      const said = restart?.answer?.text ?? null;
       item(
         `${prefix}${lead.latestRunId}`,
-        redo === undefined
-          ? "The project still has no split. Read the design document and propose the tasks with `factory_propose_tasks`."
-          : `The user asked for a new split${redo.answer?.text ? `: ${redo.answer.text}` : "."} Propose the tasks again with \`factory_propose_tasks\`.`,
+        restart?.kind === "split_approval"
+          ? `The user asked for a new split${said ? `: ${said}` : "."} Propose the tasks again with \`factory_propose_tasks\`.`
+          : `The project still has no split.${said ? ` The user says:\n${said}\n` : " "}Read the design document and propose the tasks with \`factory_propose_tasks\`.`,
       );
     } else if (!openServerAsk(null)) {
       actions.push({
@@ -492,6 +495,7 @@ export const planProject = (
             _tag: "RelaunchWorker",
             task,
             attempt,
+            model: route,
             continuation: attempt.number > 1 ? continueFrom(attempts.at(-2)) : null,
           });
           return;

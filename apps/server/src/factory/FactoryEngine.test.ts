@@ -641,7 +641,8 @@ describe("FactoryEngine recovery", () => {
       const card = (yield* openAsks(projectId)).find((ask) => ask.taskId === task.id);
       assert.isDefined(card);
       expect(card.title).toContain("stopped without a verdict");
-      yield* factory.answerAsk({ askId: card.id, optionKey: "retry" });
+      // A typed answer counts as Retry, as on every card the engine raises.
+      yield* factory.answerAsk({ askId: card.id, text: "Try once more." });
       yield* pass();
       task = yield* taskByKey(projectId, "a");
       expect(task.state).toBe("in_review");
@@ -808,6 +809,71 @@ describe("FactoryEngine recovery", () => {
       yield* factory.answerAsk({ askId: card.id, optionKey: "retry" });
       yield* pass();
       expect(yield* engine.wakeLead(created.id)).toHaveLength(1);
+      expect(yield* openAsks(created.id)).toEqual([]);
+    }).pipe(Effect.provide(layerFor(agents)));
+  });
+
+  it.effect(
+    "starts a worker that failed to start on the model set now, once the user retries",
+    () => {
+      const agents = makeFakeAgents();
+      return Effect.gen(function* () {
+        const factory = yield* Factory;
+        agents.brokenModels.add(flash.model);
+        const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+        let task = yield* taskByKey(projectId, "a");
+        expect(task.state).toBe("needs_you");
+        const card = (yield* openAsks(projectId)).find((ask) => ask.taskId === task.id);
+        assert.isDefined(card);
+        expect(card.title).toContain("Couldn't start");
+
+        // The user points the workers at a model that runs, then taps Retry.
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          factory: { workerModel: opus },
+        });
+        yield* factory.answerAsk({ askId: card.id, optionKey: "retry" });
+        yield* pass();
+        yield* pass();
+        task = yield* taskByKey(projectId, "a");
+        expect(task.state).toBe("working");
+        expect(agents.thread(task.workerThreadId).model).toEqual(opus);
+        // The attempt names the model that works, so the reviewer comes from another family.
+        const attempts = (yield* factory.getTask({ taskId: task.id })).attempts;
+        expect(attempts.map((attempt) => attempt.workerModel?.model)).toEqual([
+          flash.model,
+          opus.model,
+        ]);
+      }).pipe(Effect.provide(layerFor(agents)));
+    },
+  );
+
+  it.effect("takes a typed answer to the stalled-lead card as a retry and passes it on", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const engine = yield* FactoryEngine.FactoryEngine;
+      const created = yield* factory.createProject({
+        document: { kind: "url", location: "https://docs.example.test/design" },
+        projectId: REPO,
+      });
+      yield* pass();
+      const lead = (yield* factory.getProject(created.id)).leadThreadId;
+      for (let turn = 0; turn < 3; turn += 1) {
+        agents.endTurn(lead);
+        yield* pass();
+        yield* engine.wakeLead(created.id);
+      }
+      agents.endTurn(lead);
+      yield* pass();
+      const card = (yield* openAsks(created.id)).find((ask) => ask.taskId === null);
+      assert.isDefined(card);
+      // CTO mode lets the user type on any decision card; that arrives with no option key.
+      yield* factory.answerAsk({ askId: card.id, text: "Use the v2 document instead." });
+      yield* pass();
+      const delivered = yield* engine.wakeLead(created.id);
+      expect(delivered.map((entry) => entry.text).join("\n")).toContain(
+        "Use the v2 document instead.",
+      );
       expect(yield* openAsks(created.id)).toEqual([]);
     }).pipe(Effect.provide(layerFor(agents)));
   });

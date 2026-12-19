@@ -42,6 +42,8 @@ export const makeFakeAgents = () => {
   const pullRequestReads: Array<string> = [];
   const pullRequests = new Map<string, FactoryPullRequestStatus>();
   const limitedModels = new Set<string>();
+  /** Model ids whose threads fail to start, as a disabled provider or a wrong id would. */
+  const brokenModels = new Set<string>();
   const idleWaiters = new Map<string, Deferred.Deferred<void>>();
   const messageWaiters: Array<{
     readonly threadId: string;
@@ -67,26 +69,28 @@ export const makeFakeAgents = () => {
       FactoryThreads,
       FactoryThreads.of({
         start: (input) =>
-          Effect.sync(() => {
-            startCalls.push(input.threadId);
-            if (threads.has(input.threadId)) return;
-            threads.set(input.threadId, {
-              id: input.threadId,
-              projectId: input.projectId,
-              title: input.title,
-              model: input.model,
-              workspace: input.workspace,
-              prompt: input.prompt,
-              messages: [],
-              running: true,
-              runs: 1,
-              deleted: false,
-              usageLimited: false,
-              branch: input.workspace.kind === "checkout" ? null : `branch/${input.threadId}`,
-              retired: false,
-              branchDeleted: false,
-            });
-          }),
+          brokenModels.has(input.model.model)
+            ? Effect.fail(new FactoryEngineError({ reason: `${input.model.model} did not start.` }))
+            : Effect.sync(() => {
+                startCalls.push(input.threadId);
+                if (threads.has(input.threadId)) return;
+                threads.set(input.threadId, {
+                  id: input.threadId,
+                  projectId: input.projectId,
+                  title: input.title,
+                  model: input.model,
+                  workspace: input.workspace,
+                  prompt: input.prompt,
+                  messages: [],
+                  running: true,
+                  runs: 1,
+                  deleted: false,
+                  usageLimited: false,
+                  branch: input.workspace.kind === "checkout" ? null : `branch/${input.threadId}`,
+                  retired: false,
+                  branchDeleted: false,
+                });
+              }),
         send: Effect.fn("FakeFactoryThreads.send")(function* (input) {
           const found = threads.get(input.threadId);
           if (found === undefined || found.deleted) {
@@ -164,6 +168,7 @@ export const makeFakeAgents = () => {
     retired,
     pullRequestReads,
     limitedModels,
+    brokenModels,
     thread,
     /** The thread's turn ends; it waits for its next message. */
     endTurn: (threadId: ThreadId | string | null | undefined) => {
