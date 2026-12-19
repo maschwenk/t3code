@@ -8,7 +8,7 @@ import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { relativeTime } from "../../lib/time";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
-import { inertAskMarkdown, isAskBodyLink } from "./askMarkdown";
+import { askBodyMarkdownProps } from "./askMarkdown";
 import { Choice, DecorativeIcon, OutsideEffect } from "./CeoCardContent";
 import {
   type CeoCardChoice,
@@ -92,6 +92,15 @@ export function useCeoFactoryOptionText(): CeoFactoryOptionText {
   };
 }
 
+const ASK_BODY_VIEW = {
+  altText: (alt: string) => (
+    <AppText textRole="body" className="text-foreground-muted">
+      {alt}
+    </AppText>
+  ),
+  openWebLink: (href: string) => void tryOpenWebLink(href, "external-link"),
+};
+
 function useKindLabel(): (kind: CeoFactoryCardKind) => string {
   const gt = useGT();
   return (kind) =>
@@ -161,11 +170,8 @@ export function CeoFactoryCardContent(props: {
       </AppText>
       {card.body.trim() === "" ? null : (
         <SelectableMarkdownText
-          markdown={inertAskMarkdown(card.body)}
+          {...askBodyMarkdownProps(card.body, ASK_BODY_VIEW)}
           textStyle={markdownStyles.nativeTextStyle}
-          onLinkPress={(href) => {
-            if (isAskBodyLink(href)) void tryOpenWebLink(href, "external-link");
-          }}
         />
       )}
       {card.tasks.length === 0 ? null : (
