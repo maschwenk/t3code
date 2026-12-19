@@ -64,10 +64,15 @@ export function factoryTaskActions(
 
 /**
  * The merge card the user held for a task still waiting for its merge. Holding answers the ask,
- * so CTO mode drops it; `factory.reopenAsk` brings it back.
+ * so CTO mode drops it; `factory.reopenAsk` brings it back, which the server takes only while
+ * the project runs.
  */
-export function heldMergeAsk(task: FactoryTask, asks: Iterable<FactoryAsk>): FactoryAsk | null {
-  if (task.state !== "awaiting_merge") return null;
+export function heldMergeAsk(
+  task: FactoryTask,
+  asks: Iterable<FactoryAsk>,
+  projectState: FactoryProjectState,
+): FactoryAsk | null {
+  if (task.state !== "awaiting_merge" || projectState !== "running") return null;
   let latest: FactoryAsk | null = null;
   for (const ask of asks) {
     if (ask.taskId !== task.id || ask.kind !== "merge") continue;

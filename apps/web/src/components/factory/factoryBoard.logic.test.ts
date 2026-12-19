@@ -106,7 +106,10 @@ describe("factoryFloorState", () => {
     });
     expect(ids(heldFloor.shipping)).toEqual(["shop:merge"]);
     expect(heldFloor.needsYou).toEqual([]);
-    expect(heldMergeAsk(task, [held])).toBe(held);
+    expect(heldMergeAsk(task, [held], "running")).toBe(held);
+    // The server brings a held card back only while the project runs.
+    expect(heldMergeAsk(task, [held], "paused")).toBeNull();
+    expect(heldMergeAsk(task, [held], "cancelled")).toBeNull();
 
     const reopened = { ...held, status: "open" as const, answer: null };
     const reopenedFloor = factoryFloorState(
@@ -114,7 +117,7 @@ describe("factoryFloorState", () => {
       { maxWorkers: 0, freeSeatTitle: "free" },
     );
     expect(ids(reopenedFloor.needsYou)).toEqual(["shop:merge"]);
-    expect(heldMergeAsk(task, [reopened])).toBeNull();
+    expect(heldMergeAsk(task, [reopened], "running")).toBeNull();
   });
 });
 

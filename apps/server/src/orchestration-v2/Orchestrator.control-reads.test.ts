@@ -2771,6 +2771,77 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
   }).pipe(Effect.provide(makeTestLayer())),
 );
 
+it.effect("spends no triage model call on a run of a thread the agent factory started", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const judged: Array<string> = [];
+    const recorder = yield* QuietRunRecorder.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest({ notificationTriage: true }),
+          Layer.mock(CompletionNotificationTriage.CompletionNotificationTriage)({
+            judge: ({ threadId }) =>
+              Effect.sync(() => {
+                judged.push(threadId);
+                return { notify: true, quiet: false };
+              }),
+          }),
+        ),
+      ),
+    );
+    const finish = Effect.fn(function* (threadId: ThreadId) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create-${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:factory-triage"),
+        title: "Export",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`message-${threadId}`),
+        threadId,
+        messageId: MessageId.make(`message-${threadId}`),
+        text: "Add the CSV export.",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs.reduce(
+        (latest, candidate) => (candidate.ordinal > latest.ordinal ? candidate : latest),
+      );
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:finished-${threadId}`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      yield* recorder.afterRun(threadId, run.id, "completed");
+    });
+
+    yield* finish(ThreadId.make("factory-task:export:worker:1"));
+    yield* finish(ThreadId.make("thread:agent-export"));
+    // Only the ordinary thread's run is judged; the factory's cards speak for its own threads.
+    assert.deepEqual(judged, ["thread:agent-export"]);
+  }).pipe(Effect.provide(makeTestLayer())),
+);
+
 it("reads which run outcomes can change a thread from the event stream", () => {
   const threadId = ThreadId.make("thread:run-outcomes");
   const runId = RunId.make("run:run-outcomes");

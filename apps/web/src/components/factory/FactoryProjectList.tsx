@@ -384,7 +384,7 @@ function FactoryTaskTable(props: {
             environmentId={props.environmentId}
             task={task}
             projectState={props.project.state}
-            heldAsk={heldMergeAsk(task, asks)}
+            heldAsk={heldMergeAsk(task, asks, props.project.state)}
             expanded={expanded === task.id}
             onToggle={onToggle}
             canChangeTasks={props.canChangeTasks}

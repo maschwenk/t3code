@@ -44,6 +44,13 @@ export const makeFakeAgents = () => {
   const limitedModels = new Set<string>();
   /** Model ids whose threads fail to start, as a disabled provider or a wrong id would. */
   const brokenModels = new Set<string>();
+  /** `id=value` options a provider refuses, so a thread started with one fails to start. */
+  const brokenOptions = new Set<string>();
+  const failsToStart = (model: ModelSelection) =>
+    brokenModels.has(model.model) ||
+    (model.options ?? []).some((option) =>
+      brokenOptions.has(`${option.id}=${String(option.value)}`),
+    );
   const idleWaiters = new Map<string, Deferred.Deferred<void>>();
   const messageWaiters: Array<{
     readonly threadId: string;
@@ -69,7 +76,7 @@ export const makeFakeAgents = () => {
       FactoryThreads,
       FactoryThreads.of({
         start: (input) =>
-          brokenModels.has(input.model.model)
+          failsToStart(input.model)
             ? Effect.fail(new FactoryEngineError({ reason: `${input.model.model} did not start.` }))
             : Effect.sync(() => {
                 startCalls.push(input.threadId);
@@ -169,6 +176,7 @@ export const makeFakeAgents = () => {
     pullRequestReads,
     limitedModels,
     brokenModels,
+    brokenOptions,
     thread,
     /** The thread's turn ends; it waits for its next message. */
     endTurn: (threadId: ThreadId | string | null | undefined) => {

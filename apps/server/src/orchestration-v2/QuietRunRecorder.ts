@@ -1,6 +1,7 @@
 import {
   CommandId,
   isDelegatedAppThread,
+  isFactoryThreadId,
   type OrchestrationV2DomainEvent,
   type RunId,
   type ThreadId,
@@ -74,10 +75,13 @@ export const make = Effect.gen(function* () {
           return;
         }
       }
-      // Delegated threads alert through their parent, so they are not worth a model call. Their
-      // own agent can still mark a run quiet.
+      // Delegated threads alert through their parent, and the agent factory's threads through its
+      // cards, so neither is worth a model call. Their own agent can still mark a run quiet.
       const judged =
-        outcome === "completed" && settings.notificationTriage && !isDelegatedAppThread(thread);
+        outcome === "completed" &&
+        settings.notificationTriage &&
+        !isDelegatedAppThread(thread) &&
+        !isFactoryThreadId(threadId);
       const quiet =
         outcome === "completed" &&
         (thread.quietRun?.runId === runId ||

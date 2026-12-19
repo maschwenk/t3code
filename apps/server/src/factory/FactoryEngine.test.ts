@@ -847,6 +847,35 @@ describe("FactoryEngine recovery", () => {
     },
   );
 
+  it.effect(
+    "starts a worker that failed to start with the options set now, when only an option changed",
+    () => {
+      const agents = makeFakeAgents();
+      const refused = { ...flash, options: [{ id: "effort", value: "extreme" }] };
+      const fixed = { ...flash, options: [{ id: "effort", value: "high" }] };
+      return Effect.gen(function* () {
+        const factory = yield* Factory;
+        agents.brokenOptions.add("effort=extreme");
+        const { projectId } = yield* approvedProject(agents, [{ key: "a" }]);
+        let task = yield* taskByKey(projectId, "a");
+        const card = (yield* openAsks(projectId)).find((ask) => ask.taskId === task.id);
+        assert.isDefined(card);
+        expect(card.title).toContain("Couldn't start");
+
+        // The user fixes only the option, then taps Retry.
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          factory: { workerModel: fixed },
+        });
+        yield* factory.answerAsk({ askId: card.id, optionKey: "retry" });
+        yield* pass();
+        yield* pass();
+        task = yield* taskByKey(projectId, "a");
+        expect(task.state).toBe("working");
+        expect(agents.thread(task.workerThreadId).model).toEqual(fixed);
+      }).pipe(Effect.provide(layerFor(agents, { settings: { workerModel: refused } })));
+    },
+  );
+
   it.effect("takes a typed answer to the stalled-lead card as a retry and passes it on", () => {
     const agents = makeFakeAgents();
     return Effect.gen(function* () {
