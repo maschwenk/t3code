@@ -124,18 +124,26 @@ describe("the moves a project or task offers", () => {
     ["awaiting_split_approval", ["cancel"]],
     ["running", ["pause", "cancel"]],
     ["paused", ["resume", "cancel"]],
-    ["done", ["reopen"]],
+    ["done", []],
     ["cancelled", ["reopen"]],
   ] as const)("a %s project offers %j", (state, actions) => {
     expect(factoryProjectActions(state)).toEqual(actions);
   });
 
-  it("reopens a failed or cancelled task only after the split was approved", () => {
+  it("offers task moves only where the server takes them", () => {
     const failed = factoryTask("shop", "a", "failed");
-    expect(factoryTaskActions(failed, true)).toEqual(["reopen"]);
-    expect(factoryTaskActions(failed, false)).toEqual([]);
-    expect(factoryTaskActions(factoryTask("shop", "b", "proposed"), false)).toEqual(["cancel"]);
-    expect(factoryTaskActions(factoryTask("shop", "c", "done"), true)).toEqual([]);
+    const working = factoryTask("shop", "w", "working");
+    expect(factoryTaskActions(failed, "running")).toEqual(["reopen"]);
+    expect(factoryTaskActions(failed, "paused")).toEqual(["reopen"]);
+    expect(factoryTaskActions(failed, "awaiting_split_approval")).toEqual([]);
+    expect(factoryTaskActions(factoryTask("shop", "b", "proposed"), "splitting")).toEqual([
+      "cancel",
+    ]);
+    expect(factoryTaskActions(factoryTask("shop", "c", "done"), "running")).toEqual([]);
+    // A done or cancelled project takes no task moves; reopen a cancelled project first.
+    expect(factoryTaskActions(failed, "done")).toEqual([]);
+    expect(factoryTaskActions(failed, "cancelled")).toEqual([]);
+    expect(factoryTaskActions(working, "cancelled")).toEqual([]);
   });
 });
 

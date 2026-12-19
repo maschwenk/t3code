@@ -47,7 +47,8 @@ export const FACTORY_PROJECT_TRANSITIONS: Readonly<
   awaiting_split_approval: ["running", "splitting", "cancelled"],
   running: ["paused", "done", "cancelled"],
   paused: ["running", "cancelled"],
-  done: ["running"],
+  // Finished stays finished: the engine would finish it again at once. New work is a new project.
+  done: [],
   // Reopening returns to `splitting` before the split was approved, else to `running`.
   cancelled: ["splitting", "running"],
 };

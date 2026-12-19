@@ -302,6 +302,40 @@ describe("Factory transitions", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("reopens only a cancelled project, and moves tasks only in a live one", () =>
+    Effect.gen(function* () {
+      const factory = yield* Factory;
+      const finished = yield* runningProject([{ key: "a" }]);
+      const [finishedTask] = finished.taskIds;
+      assert.isDefined(finishedTask);
+      yield* factory.setTaskState({ taskId: finishedTask, action: "cancel" });
+      yield* factory.transitionProject(finished.projectId, "done");
+      // The engine would finish a reopened done project again at once; new work is a new project.
+      const reopenDone = yield* Effect.exit(
+        factory.setProjectState({ projectId: finished.projectId, action: "reopen" }),
+      );
+      assert.strictEqual(failureReason(reopenDone), "invalid_transition");
+      const reopenTaskOfDone = yield* Effect.exit(
+        factory.setTaskState({ taskId: finishedTask, action: "reopen" }),
+      );
+      assert.strictEqual(failureReason(reopenTaskOfDone), "invalid_transition");
+
+      const stopped = yield* runningProject([{ key: "b" }]);
+      const [openTask] = stopped.taskIds;
+      assert.isDefined(openTask);
+      yield* factory.setProjectState({ projectId: stopped.projectId, action: "cancel" });
+      const cancelInCancelled = yield* Effect.exit(
+        factory.setTaskState({ taskId: openTask, action: "cancel" }),
+      );
+      assert.strictEqual(failureReason(cancelInCancelled), "invalid_transition");
+      yield* factory.setProjectState({ projectId: stopped.projectId, action: "reopen" });
+      assert.strictEqual(
+        (yield* factory.setTaskState({ taskId: openTask, action: "cancel" })).state,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("reopens a cancelled task to the queue and a cancelled split to splitting", () =>
     Effect.gen(function* () {
       const factory = yield* Factory;

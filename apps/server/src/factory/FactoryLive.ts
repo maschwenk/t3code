@@ -282,6 +282,12 @@ const make = Effect.gen(function* () {
       Option.isSome(found) ? Effect.succeed(found.value) : fail("not_found", `Ask ${id}.`),
     );
 
+  const LIVE_PROJECT_STATES: ReadonlyArray<FactoryProjectState> = [
+    "splitting",
+    "awaiting_split_approval",
+    "running",
+    "paused",
+  ];
   const requireProjectIn = (project: FactoryProject, allowed: ReadonlyArray<FactoryProjectState>) =>
     allowed.includes(project.state)
       ? Effect.void
@@ -789,7 +795,7 @@ const make = Effect.gen(function* () {
           case "cancel":
             return yield* moveProject(out, project, "cancelled");
           case "reopen":
-            yield* requireProjectIn(project, ["cancelled", "done"]);
+            yield* requireProjectIn(project, ["cancelled"]);
             return yield* moveProject(
               out,
               project,
@@ -806,6 +812,8 @@ const make = Effect.gen(function* () {
       return yield* write((out) =>
         Effect.gen(function* () {
           const task = yield* getTaskRow(input.taskId);
+          // Reopen a cancelled project before changing its tasks; a done one stays as it is.
+          yield* requireProjectIn(yield* getProjectRow(task.projectId), LIVE_PROJECT_STATES);
           if (input.action === "cancel") {
             return yield* moveTask(out, task, "cancelled", { reason: "Cancelled by the user." });
           }

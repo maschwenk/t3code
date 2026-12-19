@@ -41,18 +41,23 @@ export function factoryProjectActions(
     case "paused":
       return ["resume", "cancel"];
     case "done":
+      return [];
     case "cancelled":
       return ["reopen"];
   }
 }
 
-/** Reopening needs an approved split: before it, the lead's next split replaces the task. */
+/**
+ * The server takes task moves only in a live project, and reopens a task only once the split
+ * was approved (running or paused): before it, the lead's next split replaces the task.
+ */
 export function factoryTaskActions(
   task: FactoryTask,
-  splitApproved: boolean,
+  projectState: FactoryProjectState,
 ): ReadonlyArray<FactoryTaskAction> {
+  if (projectState === "done" || projectState === "cancelled") return [];
   if (task.state === "failed" || task.state === "cancelled") {
-    return splitApproved ? ["reopen"] : [];
+    return projectState === "running" || projectState === "paused" ? ["reopen"] : [];
   }
   return task.state === "done" ? [] : ["cancel"];
 }

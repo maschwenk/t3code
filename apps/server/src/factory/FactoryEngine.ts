@@ -825,6 +825,13 @@ export const makeLoop = (
         Stream.runForEach(() => poke),
         Effect.forkScoped,
       );
+      // Switched back on, the factory picks up what waited at once, not at the next tick.
+      yield* (yield* ServerSettings.ServerSettingsService).streamChanges.pipe(
+        Stream.map((settings) => settings.factory.enabled),
+        Stream.changes,
+        Stream.runForEach(() => Ref.set(pullRequestsDue, true).pipe(Effect.andThen(poke))),
+        Effect.forkScoped,
+      );
       yield* Ref.set(pullRequestsDue, true).pipe(
         Effect.andThen(poke),
         Effect.repeat(Schedule.spaced(pullRequestInterval)),

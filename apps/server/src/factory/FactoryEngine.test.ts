@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type PullRequestCheck,
+  type ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -18,7 +19,9 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { factoryCardOf } from "../ceoMode/factoryCards.ts";
@@ -52,6 +55,26 @@ const SETTINGS = {
   reviewers: { claude: neon, gemini: opus, gpt: opus, deepseek: opus, other: opus },
 };
 
+/** Test settings whose changes stream out, as the real service's do. */
+const layerSettings = (factory: Partial<FactorySettings>) =>
+  Layer.effect(
+    ServerSettings.ServerSettingsService,
+    Effect.gen(function* () {
+      const base = yield* ServerSettings.ServerSettingsService;
+      const changes = yield* PubSub.unbounded<ServerSettingsValue>();
+      return ServerSettings.ServerSettingsService.of({
+        ...base,
+        updateSettings: (patch) =>
+          base.updateSettings(patch).pipe(Effect.tap((next) => PubSub.publish(changes, next))),
+        streamChanges: Stream.fromPubSub(changes),
+      });
+    }),
+  ).pipe(
+    Layer.provide(
+      ServerSettings.ServerSettingsService.layerTest({ factory: { ...SETTINGS, ...factory } }),
+    ),
+  );
+
 const layerFor = (
   agents: FakeAgents,
   options: {
@@ -65,9 +88,7 @@ const layerFor = (
     Layer.provideMerge(
       Layer.mergeAll(
         agents.layer,
-        ServerSettings.ServerSettingsService.layerTest({
-          factory: { ...SETTINGS, ...options.settings },
-        }),
+        layerSettings(options.settings ?? {}),
         NodeCrypto.layerSecureRandom,
         NodeServices.layer,
       ),
@@ -89,6 +110,11 @@ const taskByKey = Effect.fn("test.taskByKey")(function* (projectId: FactoryProje
 const pass = Effect.fn("test.pass")(function* (pullRequests = false) {
   yield* TestClock.adjust("1 second");
   return yield* (yield* FactoryEngine.FactoryEngine).pass({ pullRequests });
+});
+
+/** Lets the engine's loop run a little test time at a time, until `done` holds or 2 s pass. */
+const until = Effect.fn("test.until")(function* (done: () => boolean) {
+  for (let step = 0; step < 200 && !done(); step += 1) yield* TestClock.adjust("10 millis");
 });
 
 /** A project whose lead proposed `tasks` and whose split the user answered with `answer`. */
@@ -462,6 +488,39 @@ describe("FactoryEngine", () => {
       expect(leadThread.messages.length).toBe(before + 1);
       expect(leadThread.messages.at(-1)?.text).toContain("Question from a?");
       expect(leadThread.messages.at(-1)?.text).toContain("Question from b?");
+    }).pipe(
+      Effect.provide(
+        FactoryEngine.makeLoop({
+          batchWindow: Duration.zero,
+          pullRequestInterval: Duration.hours(1),
+        }).pipe(Layer.provideMerge(layerFor(agents)), Layer.provide(agents.layer)),
+      ),
+    );
+  });
+
+  it.effect("picks up waiting work as soon as the factory is switched back on", () => {
+    const agents = makeFakeAgents();
+    return Effect.gen(function* () {
+      const factory = yield* Factory;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const created = yield* factory.createProject({
+        document: { kind: "url", location: "https://docs.example.test/design" },
+        projectId: REPO,
+      });
+      yield* until(() => agents.startCalls.length === 1);
+      const lead = (yield* factory.getProject(created.id)).leadThreadId;
+      assert.isNotNull(lead);
+
+      // Switched off, the factory starts nothing; here the lead's thread goes missing meanwhile.
+      yield* settings.updateSettings({ factory: { enabled: false } });
+      agents.threads.delete(lead);
+      yield* until(() => agents.startCalls.length > 1);
+      expect(agents.startCalls).toEqual([lead]);
+
+      // Switched on, it starts the lead again right away, not at the next hourly read.
+      yield* settings.updateSettings({ factory: { enabled: true } });
+      yield* until(() => agents.startCalls.length > 1);
+      expect(agents.startCalls).toEqual([lead, lead]);
     }).pipe(
       Effect.provide(
         FactoryEngine.makeLoop({

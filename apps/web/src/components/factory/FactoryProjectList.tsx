@@ -7,6 +7,7 @@ import type {
   FactoryProject,
   FactoryProjectAction,
   FactoryProjectId,
+  FactoryProjectState,
   FactoryTask,
   FactoryTaskAction,
   FactoryTaskId,
@@ -344,7 +345,6 @@ function FactoryTaskTable(props: {
   const onToggle = (taskId: FactoryTaskId) =>
     setExpanded((current) => (current === taskId ? null : taskId));
   const asks = [...props.asks.values()];
-  const splitApproved = props.project.splitApprovedAt !== null;
   return (
     <Table aria-label={gt`Tasks in ${{ project: props.project.title }}`}>
       <TableHeader>
@@ -383,7 +383,7 @@ function FactoryTaskTable(props: {
             key={task.id}
             environmentId={props.environmentId}
             task={task}
-            splitApproved={splitApproved}
+            projectState={props.project.state}
             heldAsk={heldMergeAsk(task, asks)}
             expanded={expanded === task.id}
             onToggle={onToggle}
@@ -401,7 +401,7 @@ function FactoryTaskTable(props: {
 const FactoryTaskRows = memo(function FactoryTaskRows(props: {
   readonly environmentId: EnvironmentId;
   readonly task: FactoryTask;
-  readonly splitApproved: boolean;
+  readonly projectState: FactoryProjectState;
   /** The merge card the user held, which the menu can bring back. */
   readonly heldAsk: FactoryAsk | null;
   readonly expanded: boolean;
@@ -424,7 +424,7 @@ const FactoryTaskRows = memo(function FactoryTaskRows(props: {
     (task.state === "working" ? (task.lastProgress?.text ?? null) : null);
   const reasoned =
     review?.kind === "changes_requested" || review?.kind === "inconclusive" ? review : null;
-  const actions = props.canChangeTasks ? factoryTaskActions(task, props.splitApproved) : [];
+  const actions = props.canChangeTasks ? factoryTaskActions(task, props.projectState) : [];
   const canBringBack = heldAsk !== null && props.canReopenAsks;
   const pullRequest = task.result?.kind === "pull_request" ? task.result : null;
   const pullRequestUrl = pullRequest === null ? null : httpUrlOrNull(pullRequest.pullRequestUrl);
