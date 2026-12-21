@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { Done } from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -322,7 +323,7 @@ describe("CloudManagedEndpointRuntime", () => {
   ) {
     const spawned: Array<ChildProcess.StandardCommand> = [];
     const killed: Array<number> = [];
-    const outputs: Array<Queue.Queue<Uint8Array>> = [];
+    const outputs: Array<Queue.Queue<Uint8Array, Done>> = [];
     const exits: Array<Deferred.Deferred<ChildProcessSpawner.ExitCode>> = [];
     const started = yield* Queue.unbounded<number>();
     const spawner = ChildProcessSpawner.make((command) =>
@@ -340,14 +341,15 @@ describe("CloudManagedEndpointRuntime", () => {
             description: "cloudflared temporarily unavailable",
           });
         }
-        const output = yield* Queue.unbounded<Uint8Array>();
+        const output = yield* Queue.unbounded<Uint8Array, Done>();
         const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
         outputs[index] = output;
         exits[index] = exit;
         const handle = ChildProcessSpawner.makeHandle({
           ...makeHandle({
             pid: 800 + index,
-            exitCode: Deferred.await(exit),
+            // A real pipe ends when the process exits; end the stream with the exit.
+            exitCode: Deferred.await(exit).pipe(Effect.tap(() => Queue.end(output))),
             output: Stream.fromQueue(output),
             onKill: () => {
               killed.push(800 + index);
@@ -1347,6 +1349,91 @@ describe("CloudManagedEndpointRuntime", () => {
         expect(yield* Queue.take(fixture.started)).toBe(2);
         expect(fixture.spawned[2]!.args).not.toContain("--edge");
         expect(fixture.spawned[2]!.args).not.toContain("--dns-resolver-addrs");
+      }),
+  );
+
+  it.effect(
+    "uses the DNS fallback when cloudflared exits right after printing the edge lookup failure",
+    () =>
+      Effect.gen(function* () {
+        const httpClient = makeDohHttpClient({
+          aRecords: {
+            "region1.v2.argotunnel.com": ["198.41.192.7"],
+            "region2.v2.argotunnel.com": ["198.41.200.13"],
+          },
+        });
+        const fixture = yield* makeTransportSpawner();
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          layerRelayClientAvailable,
+          httpClient,
+        );
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+
+        // Queue the failure line and exit immediately, with no yield in between: the exit can
+        // reach the supervisor before the output observer reads the line.
+        yield* Effect.all(
+          [
+            fixture.emit(0, edgeDnsFailureLine),
+            Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1)),
+          ],
+          { concurrency: "unbounded", discard: true },
+        );
+
+        expect(yield* Queue.take(fixture.started)).toBe(1);
+        expect(fixture.spawned[1]!.args).toContain("--edge");
+      }),
+  );
+
+  it.effect(
+    "drops saved fallback edges when a DNS-fallback restart cannot find the relay client",
+    () =>
+      Effect.gen(function* () {
+        const available = {
+          status: "available" as const,
+          executablePath: "cloudflared",
+          source: "path" as const,
+          version: RelayClient.CLOUDFLARED_VERSION,
+        };
+        let resolveStatus: RelayClient.RelayClientStatus = available;
+        const relayClientLayer = Layer.succeed(
+          RelayClient.RelayClient,
+          RelayClient.RelayClient.of({
+            resolve: Effect.sync(() => resolveStatus),
+            install: Effect.die("unused"),
+            installWithProgress: () => Effect.die("unused"),
+            pruneManagedVersions: Effect.void,
+          }),
+        );
+        const httpClient = makeDohHttpClient({
+          aRecords: {
+            "region1.v2.argotunnel.com": ["198.41.192.7"],
+            "region2.v2.argotunnel.com": ["198.41.200.13"],
+          },
+        });
+        const fixture = yield* makeTransportSpawner();
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          relayClientLayer,
+          httpClient,
+        );
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+
+        yield* fixture.emit(0, edgeDnsFailureLine);
+        yield* Effect.yieldNow;
+        // The client binary disappears before the fallback restart resolves it.
+        resolveStatus = { status: "missing", version: RelayClient.CLOUDFLARED_VERSION };
+        yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+        yield* TestClock.adjust(Duration.minutes(1));
+
+        // The next start, after DNS is healthy again and the client is back, uses dynamic discovery.
+        resolveStatus = available;
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(1);
+        expect(fixture.spawned[1]!.args).not.toContain("--edge");
+        expect(fixture.spawned[1]!.args).not.toContain("--dns-resolver-addrs");
       }),
   );
 

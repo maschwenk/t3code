@@ -102,6 +102,8 @@ interface ActiveConnector {
   readonly metricsAddress: Deferred.Deferred<string>;
   readonly protocol: Ref.Ref<string | null>;
   readonly dnsDiscoveryFailed: Ref.Ref<boolean>;
+  // Completed once the output stream ends, so exit handling sees the final stderr lines.
+  readonly outputDrained: Deferred.Deferred<void>;
 }
 
 // An instantly failing relay client otherwise respawns ~100 times/sec and exhausts V8 via tracing.
@@ -162,6 +164,7 @@ const EDGE_DISCOVERY_DOH_ENDPOINTS = [
 const EDGE_DISCOVERY_DOH_TIMEOUT = Duration.seconds(5);
 const EDGE_DISCOVERY_FALLBACK_RESOLVERS = ["1.1.1.1:53", "1.0.0.1:53"] as const;
 const EDGE_DISCOVERY_MAX_ADDRS = 20;
+const OUTPUT_DRAIN_TIMEOUT = Duration.seconds(1);
 const DNS_RECORD_TYPE_A = 1;
 const DNS_RECORD_TYPE_AAAA = 28;
 const DNS_RECORD_TYPE_SRV = 33;
@@ -544,6 +547,15 @@ export const make = Effect.gen(function* () {
   const superviseConnector = Effect.fnUntraced(
     function* (connector: ActiveConnector) {
       const result = yield* Effect.result(connector.child.exitCode);
+      // cloudflared logs its edge-discovery failure just before exiting; wait for the output
+      // observer to read the tail instead of racing it with a single scheduler turn.
+      yield* Deferred.await(connector.outputDrained).pipe(
+        Effect.timeoutOrElse({
+          duration: OUTPUT_DRAIN_TIMEOUT,
+          orElse: () => Effect.void,
+        }),
+        Effect.ignore,
+      );
       const activeAtExit = yield* Ref.get(activeRef);
       if (
         activeAtExit?.child.pid !== connector.child.pid ||
@@ -577,9 +589,6 @@ export const make = Effect.gen(function* () {
           tunnelName: connector.config.tunnelName,
         });
         yield* Effect.sleep(Duration.millis(restartDelayMillis));
-      } else {
-        // Give the output observer fiber a turn to process final stderr lines emitted right before exit.
-        yield* Effect.yieldNow;
       }
       const stillActive = (yield* Ref.get(activeRef))?.child.pid === connector.child.pid;
       const needsDnsFallback =
@@ -951,6 +960,7 @@ export const make = Effect.gen(function* () {
           tunnelName: connector.config.tunnelName,
         }),
       ),
+      Effect.ensuring(Deferred.succeed(connector.outputDrained, undefined).pipe(Effect.ignore)),
     );
   };
 
@@ -978,6 +988,9 @@ export const make = Effect.gen(function* () {
     }
 
     yield* stopActive;
+    // Consume the one-shot DNS fallback edges before any early return, so a restart that cannot
+    // spawn (missing or unsupported relay client) never leaves stale edge IPs for a later start.
+    const fallbackEdgeAddrs = yield* Ref.getAndSet(fallbackEdgeAddrsRef, []);
 
     const executable = yield* relayClient.resolve;
     if (needsPinnedRelayClient(executable)) {
@@ -999,7 +1012,6 @@ export const make = Effect.gen(function* () {
     }
 
     const http2 = yield* Ref.get(http2Ref);
-    const fallbackEdgeAddrs = yield* Ref.getAndSet(fallbackEdgeAddrsRef, []);
     // Only pass static --dns-resolver-addrs during DNS fallback: in cloudflared it disables the
     // WARP Virtual DNS refresh loop (stopping periodic [::1]:53 failures) while --edge bypasses
     // edge-discovery DNS. Normal spawns stay untouched when local DNS works.
@@ -1101,6 +1113,7 @@ export const make = Effect.gen(function* () {
             metricsAddress: yield* Deferred.make<string>(),
             protocol: yield* Ref.make<string | null>(null),
             dnsDiscoveryFailed: yield* Ref.make(false),
+            outputDrained: yield* Deferred.make<void>(),
           } satisfies ActiveConnector;
           yield* Ref.set(activeRef, connector);
           yield* Effect.forkIn(restore(observeConnectorOutput(connector)), connectorScope);
