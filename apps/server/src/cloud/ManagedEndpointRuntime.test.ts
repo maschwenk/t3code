@@ -319,6 +319,7 @@ describe("CloudManagedEndpointRuntime", () => {
       transport?: string;
       failSpawn?: number;
       isRunning?: Effect.Effect<boolean>;
+      endOutputOnExit?: boolean;
     } = {},
   ) {
     const spawned: Array<ChildProcess.StandardCommand> = [];
@@ -349,7 +350,11 @@ describe("CloudManagedEndpointRuntime", () => {
           ...makeHandle({
             pid: 800 + index,
             // A real pipe ends when the process exits; end the stream with the exit.
-            exitCode: Deferred.await(exit).pipe(Effect.tap(() => Queue.end(output))),
+            exitCode: Deferred.await(exit).pipe(
+              Effect.tap(() =>
+                options.endOutputOnExit === false ? Effect.void : Queue.end(output),
+              ),
+            ),
             output: Stream.fromQueue(output),
             onKill: () => {
               killed.push(800 + index);
@@ -365,6 +370,7 @@ describe("CloudManagedEndpointRuntime", () => {
     );
     const emit = (index: number, lines: string) =>
       Queue.offer(outputs[index]!, new TextEncoder().encode(lines));
+    const endOutput = (index: number) => Queue.end(outputs[index]!);
     const observe = (
       runtime: ManagedEndpointRuntime.CloudManagedEndpointRuntime["Service"],
       index: number,
@@ -376,7 +382,7 @@ describe("CloudManagedEndpointRuntime", () => {
       ).pipe(Effect.andThen(Stream.runHead(runtime.tunnelConnected)));
     const env: Record<string, string> =
       options.transport === undefined ? {} : { TUNNEL_TRANSPORT_PROTOCOL: options.transport };
-    return { spawner, env, spawned, killed, exits, started, emit, observe };
+    return { spawner, env, spawned, killed, exits, started, emit, endOutput, observe };
   });
 
   it.effect("restarts only the inspected connector and supervises its replacement", () =>
@@ -1362,7 +1368,8 @@ describe("CloudManagedEndpointRuntime", () => {
             "region2.v2.argotunnel.com": ["198.41.200.13"],
           },
         });
-        const fixture = yield* makeTransportSpawner();
+        // The pipe still holds the last stderr line after exit: it closes only once the line is read.
+        const fixture = yield* makeTransportSpawner({ endOutputOnExit: false });
         const runtime = yield* buildCloudManagedEndpointRuntime(
           fixture.spawner,
           layerRelayClientAvailable,
@@ -1371,15 +1378,13 @@ describe("CloudManagedEndpointRuntime", () => {
         yield* runtime.applyConfig(tunnelConfig);
         expect(yield* Queue.take(fixture.started)).toBe(0);
 
-        // Queue the failure line and exit immediately, with no yield in between: the exit can
-        // reach the supervisor before the output observer reads the line.
-        yield* Effect.all(
-          [
-            fixture.emit(0, edgeDnsFailureLine),
-            Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1)),
-          ],
-          { concurrency: "unbounded", discard: true },
-        );
+        // The exit is observed before the process's last stderr line is read: a real pipe can
+        // deliver it after exit. A supervisor that only yields one turn restarts during these
+        // fixed scheduler turns, before the failure line arrives; the drain wait holds the restart.
+        yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+        yield* Effect.replicateEffect(Effect.yieldNow, 20);
+        yield* fixture.emit(0, edgeDnsFailureLine);
+        yield* fixture.endOutput(0);
 
         expect(yield* Queue.take(fixture.started)).toBe(1);
         expect(fixture.spawned[1]!.args).toContain("--edge");
