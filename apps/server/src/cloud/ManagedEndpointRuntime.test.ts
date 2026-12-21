@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { Done } from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -318,11 +319,12 @@ describe("CloudManagedEndpointRuntime", () => {
       transport?: string;
       failSpawn?: number;
       isRunning?: Effect.Effect<boolean>;
+      endOutputOnExit?: boolean;
     } = {},
   ) {
     const spawned: Array<ChildProcess.StandardCommand> = [];
     const killed: Array<number> = [];
-    const outputs: Array<Queue.Queue<Uint8Array>> = [];
+    const outputs: Array<Queue.Queue<Uint8Array, Done>> = [];
     const exits: Array<Deferred.Deferred<ChildProcessSpawner.ExitCode>> = [];
     const started = yield* Queue.unbounded<number>();
     const spawner = ChildProcessSpawner.make((command) =>
@@ -340,14 +342,19 @@ describe("CloudManagedEndpointRuntime", () => {
             description: "cloudflared temporarily unavailable",
           });
         }
-        const output = yield* Queue.unbounded<Uint8Array>();
+        const output = yield* Queue.unbounded<Uint8Array, Done>();
         const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
         outputs[index] = output;
         exits[index] = exit;
         const handle = ChildProcessSpawner.makeHandle({
           ...makeHandle({
             pid: 800 + index,
-            exitCode: Deferred.await(exit),
+            // A real pipe ends when the process exits; end the stream with the exit.
+            exitCode: Deferred.await(exit).pipe(
+              Effect.tap(() =>
+                options.endOutputOnExit === false ? Effect.void : Queue.end(output),
+              ),
+            ),
             output: Stream.fromQueue(output),
             onKill: () => {
               killed.push(800 + index);
@@ -363,6 +370,7 @@ describe("CloudManagedEndpointRuntime", () => {
     );
     const emit = (index: number, lines: string) =>
       Queue.offer(outputs[index]!, new TextEncoder().encode(lines));
+    const endOutput = (index: number) => Queue.end(outputs[index]!);
     const observe = (
       runtime: ManagedEndpointRuntime.CloudManagedEndpointRuntime["Service"],
       index: number,
@@ -374,7 +382,7 @@ describe("CloudManagedEndpointRuntime", () => {
       ).pipe(Effect.andThen(Stream.runHead(runtime.tunnelConnected)));
     const env: Record<string, string> =
       options.transport === undefined ? {} : { TUNNEL_TRANSPORT_PROTOCOL: options.transport };
-    return { spawner, env, spawned, killed, exits, started, emit, observe };
+    return { spawner, env, spawned, killed, exits, started, emit, endOutput, observe };
   });
 
   it.effect("restarts only the inspected connector and supervises its replacement", () =>
@@ -1165,5 +1173,385 @@ describe("CloudManagedEndpointRuntime", () => {
       expect(yield* runtime.applyConfig(config)).toMatchObject({ status: "running", pid: 6 });
       expect(olderKilled).toBe(false);
     }),
+  );
+
+  it("recognizes edge-discovery DNS failures and interleaves parsed SRV edge records", () => {
+    expect(
+      ManagedEndpointRuntime.isEdgeDiscoveryDnsFailureOutput(
+        '2026-12-20T11:30:01Z ERR edge discovery: error looking up Cloudflare edge IPs: the DNS query failed error="lookup _v2-origintunneld._tcp.argotunnel.com on [::1]:53: read udp [::1]:58266->[::1]:53: read: connection refused"',
+      ),
+    ).toBe(true);
+    expect(
+      ManagedEndpointRuntime.isEdgeDiscoveryDnsFailureOutput(
+        '2026-12-20T11:30:01Z ERR Initiating shutdown error="Could not lookup srv records on _v2-origintunneld._tcp.argotunnel.com: lookup _v2-origintunneld._tcp.argotunnel.com on [::1]:53: read: connection refused"',
+      ),
+    ).toBe(true);
+    expect(
+      ManagedEndpointRuntime.isEdgeDiscoveryDnsFailureOutput(
+        '2026-12-20T11:30:01Z ERR Initiating shutdown error="Couldn\'t resolve SRV record &{region1.v2.argotunnel.com. 7844 1 1}: lookup region1.v2.argotunnel.com on [::1]:53: connection refused"',
+      ),
+    ).toBe(true);
+    expect(
+      ManagedEndpointRuntime.isEdgeDiscoveryDnsFailureOutput(
+        '2026-12-20T10:44:36Z ERR Failed to refresh DNS local resolver error="lookup region1.v2.argotunnel.com on [::1]:53: read: connection refused"',
+      ),
+    ).toBe(false);
+    expect(
+      ManagedEndpointRuntime.isEdgeDiscoveryDnsFailureOutput(
+        '2026-12-20T19:45:24Z WRN Serve tunnel error error="connection with edge closed" connIndex=1',
+      ),
+    ).toBe(false);
+
+    const srv = ManagedEndpointRuntime.parseEdgeSrvAnswers([
+      { type: 33, data: "2 1 7844 region2.v2.argotunnel.com." },
+      { type: 33, data: "1 1 7844 REGION1.v2.argotunnel.com" },
+      { type: 33, data: "1 1 7844 evil.example.com" },
+      { type: 33, data: "1 1 99999 region1.v2.argotunnel.com" },
+      { type: 1, data: "198.41.192.7" },
+    ]);
+    expect(srv).toEqual([
+      { target: "region1.v2.argotunnel.com", port: 7844 },
+      { target: "region2.v2.argotunnel.com", port: 7844 },
+    ]);
+    expect(
+      ManagedEndpointRuntime.interleaveEdgeAddrs([
+        ["198.41.192.7:7844", "198.41.192.27:7844"],
+        ["198.41.200.13:7844", "198.41.200.23:7844"],
+      ]),
+    ).toEqual([
+      "198.41.192.7:7844",
+      "198.41.200.13:7844",
+      "198.41.192.27:7844",
+      "198.41.200.23:7844",
+    ]);
+  });
+
+  const edgeDnsFailureLine =
+    '2026-12-20T11:30:01Z ERR edge discovery: error looking up Cloudflare edge IPs: the DNS query failed error="lookup _v2-origintunneld._tcp.argotunnel.com on [::1]:53: read: connection refused"\n';
+
+  const makeDohHttpClient = (options: {
+    readonly failHosts?: ReadonlySet<string>;
+    readonly aRecords?: Readonly<Record<string, ReadonlyArray<string>>>;
+    readonly aaaaRecords?: Readonly<Record<string, ReadonlyArray<string>>>;
+    readonly requests?: Array<string>;
+  }) =>
+    HttpClient.make((request) => {
+      const url = new URL(request.url);
+      const params = new URLSearchParams(url.search);
+      for (const [key, value] of request.urlParams) {
+        if (typeof value === "string") {
+          params.append(key, value);
+        }
+      }
+      options.requests?.push(`${url.origin}${url.pathname}?${params.toString()}`);
+      if (options.failHosts?.has(url.host)) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response("unavailable", { status: 503 })),
+        );
+      }
+      const name = params.get("name") ?? "";
+      const type = params.get("type") ?? "";
+      if (type === "SRV" && name === "_v2-origintunneld._tcp.argotunnel.com") {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              Status: 0,
+              Answer: [
+                { type: 33, data: "2 1 7844 region2.v2.argotunnel.com" },
+                { type: 33, data: "1 1 7844 region1.v2.argotunnel.com" },
+              ],
+            }),
+          ),
+        );
+      }
+      if (type === "A") {
+        const ips = options.aRecords?.[name] ?? [];
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              Status: 0,
+              Answer: ips.map((data) => ({ type: 1, data })),
+            }),
+          ),
+        );
+      }
+      if (type === "AAAA") {
+        const ips = options.aaaaRecords?.[name] ?? [];
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              Status: 0,
+              Answer: ips.map((data) => ({ type: 28, data })),
+            }),
+          ),
+        );
+      }
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ Status: 3 })));
+    });
+
+  it.effect(
+    "restarts with DoH-resolved edge addresses after an edge DNS crash, then returns to normal discovery",
+    () =>
+      Effect.gen(function* () {
+        const dohRequests: Array<string> = [];
+        const httpClient = makeDohHttpClient({
+          requests: dohRequests,
+          aRecords: {
+            "region1.v2.argotunnel.com": ["198.41.192.7", "198.41.192.27"],
+            "region2.v2.argotunnel.com": ["198.41.200.13", "198.41.200.23"],
+          },
+        });
+        const fixture = yield* makeTransportSpawner();
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          layerRelayClientAvailable,
+          httpClient,
+        );
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+        expect(fixture.spawned[0]!.args).not.toContain("--edge");
+        expect(fixture.spawned[0]!.args).not.toContain("--dns-resolver-addrs");
+
+        // Emit the edge DNS failure, then exit 1 as cloudflared does.
+        yield* fixture.emit(0, edgeDnsFailureLine);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+
+        expect(yield* Queue.take(fixture.started)).toBe(1);
+        expect(fixture.spawned[1]!.args).toEqual([
+          "tunnel",
+          "--no-autoupdate",
+          "--loglevel",
+          "info",
+          "--output",
+          "default",
+          "--metrics",
+          "127.0.0.1:0",
+          "--post-quantum",
+          "--edge",
+          "198.41.192.7:7844",
+          "--edge",
+          "198.41.200.13:7844",
+          "--edge",
+          "198.41.192.27:7844",
+          "--edge",
+          "198.41.200.23:7844",
+          "run",
+          "--dns-resolver-addrs",
+          "1.1.1.1:53",
+          "--dns-resolver-addrs",
+          "1.0.0.1:53",
+        ]);
+        expect(dohRequests.every((url) => url.startsWith("https://1.1.1.1/dns-query"))).toBe(true);
+
+        // Once the fallback connector connects and later exits normally, revert to dynamic discovery.
+        yield* fixture.observe(runtime, 1);
+        yield* TestClock.adjust(Duration.seconds(35));
+        yield* Deferred.succeed(fixture.exits[1]!, ChildProcessSpawner.ExitCode(0));
+
+        expect(yield* Queue.take(fixture.started)).toBe(2);
+        expect(fixture.spawned[2]!.args).not.toContain("--edge");
+        expect(fixture.spawned[2]!.args).not.toContain("--dns-resolver-addrs");
+      }),
+  );
+
+  it.effect(
+    "uses the DNS fallback when cloudflared exits right after printing the edge lookup failure",
+    () =>
+      Effect.gen(function* () {
+        const httpClient = makeDohHttpClient({
+          aRecords: {
+            "region1.v2.argotunnel.com": ["198.41.192.7"],
+            "region2.v2.argotunnel.com": ["198.41.200.13"],
+          },
+        });
+        // The pipe still holds the last stderr line after exit: it closes only once the line is read.
+        const fixture = yield* makeTransportSpawner({ endOutputOnExit: false });
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          layerRelayClientAvailable,
+          httpClient,
+        );
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+
+        // The exit is observed before the process's last stderr line is read: a real pipe can
+        // deliver it after exit. A supervisor that only yields one turn restarts during these
+        // fixed scheduler turns, before the failure line arrives; the drain wait holds the restart.
+        yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+        yield* Effect.replicateEffect(Effect.yieldNow, 20);
+        yield* fixture.emit(0, edgeDnsFailureLine);
+        yield* fixture.endOutput(0);
+
+        expect(yield* Queue.take(fixture.started)).toBe(1);
+        expect(fixture.spawned[1]!.args).toContain("--edge");
+      }),
+  );
+
+  it.effect(
+    "drops saved fallback edges when a DNS-fallback restart cannot find the relay client",
+    () =>
+      Effect.gen(function* () {
+        const available = {
+          status: "available" as const,
+          executablePath: "cloudflared",
+          source: "path" as const,
+          version: RelayClient.CLOUDFLARED_VERSION,
+        };
+        let resolveStatus: RelayClient.RelayClientStatus = available;
+        const relayClientLayer = Layer.succeed(
+          RelayClient.RelayClient,
+          RelayClient.RelayClient.of({
+            resolve: Effect.sync(() => resolveStatus),
+            install: Effect.die("unused"),
+            installWithProgress: () => Effect.die("unused"),
+            pruneManagedVersions: Effect.void,
+          }),
+        );
+        const httpClient = makeDohHttpClient({
+          aRecords: {
+            "region1.v2.argotunnel.com": ["198.41.192.7"],
+            "region2.v2.argotunnel.com": ["198.41.200.13"],
+          },
+        });
+        const fixture = yield* makeTransportSpawner();
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          relayClientLayer,
+          httpClient,
+        );
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+
+        yield* fixture.emit(0, edgeDnsFailureLine);
+        yield* Effect.yieldNow;
+        // The client binary disappears before the fallback restart resolves it.
+        resolveStatus = { status: "missing", version: RelayClient.CLOUDFLARED_VERSION };
+        yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+        yield* TestClock.adjust(Duration.minutes(1));
+
+        // The next start, after DNS is healthy again and the client is back, uses dynamic discovery.
+        resolveStatus = available;
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(1);
+        expect(fixture.spawned[1]!.args).not.toContain("--edge");
+        expect(fixture.spawned[1]!.args).not.toContain("--dns-resolver-addrs");
+      }),
+  );
+
+  it.effect(
+    "falls back to 1.0.0.1 DoH with IPv6 when configured, and restarts normally when DoH is unreachable",
+    () =>
+      Effect.gen(function* () {
+        // Primary 1.1.1.1 fails -> secondary 1.0.0.1 succeeds with AAAA records.
+        const ipv6Client = makeDohHttpClient({
+          failHosts: new Set(["1.1.1.1"]),
+          aaaaRecords: {
+            "region1.v2.argotunnel.com": ["2606:4700:a0::1"],
+            "region2.v2.argotunnel.com": ["2606:4700:a8::1"],
+          },
+        });
+        yield* Effect.gen(function* () {
+          const fixture = yield* makeTransportSpawner();
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            fixture.spawner,
+            layerRelayClientAvailable,
+            ipv6Client,
+            emptySecretStoreLayer,
+            { TUNNEL_EDGE_IP_VERSION: "6" },
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(fixture.started)).toBe(0);
+          yield* fixture.emit(0, edgeDnsFailureLine);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+          expect(yield* Queue.take(fixture.started)).toBe(1);
+          expect(fixture.spawned[1]!.args).toContain("[2606:4700:a0::1]:7844");
+          expect(fixture.spawned[1]!.args).toContain("[2606:4700:a8::1]:7844");
+        }).pipe(Effect.scoped);
+
+        // Offline host: both DoH endpoints fail -> restarts normally without static edges.
+        const offlineClient = makeDohHttpClient({
+          failHosts: new Set(["1.1.1.1", "1.0.0.1"]),
+        });
+        yield* Effect.gen(function* () {
+          const fixture = yield* makeTransportSpawner();
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            fixture.spawner,
+            layerRelayClientAvailable,
+            offlineClient,
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(fixture.started)).toBe(0);
+          yield* fixture.emit(0, edgeDnsFailureLine);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+          expect(yield* Queue.take(fixture.started)).toBe(1);
+          expect(fixture.spawned[1]!.args).not.toContain("--edge");
+          expect(fixture.spawned[1]!.args).not.toContain("--dns-resolver-addrs");
+        }).pipe(Effect.scoped);
+      }),
+  );
+
+  it.effect(
+    "respects user TUNNEL_EDGE, TUNNEL_REGION, and TUNNEL_DNS_RESOLVER_ADDRS overrides",
+    () =>
+      Effect.gen(function* () {
+        for (const env of [{ TUNNEL_EDGE: "198.41.192.7:7844" }, { TUNNEL_REGION: "us" }]) {
+          const dohRequests: Array<string> = [];
+          const httpClient = makeDohHttpClient({
+            requests: dohRequests,
+            aRecords: { "region1.v2.argotunnel.com": ["198.41.192.7"] },
+          });
+          yield* Effect.gen(function* () {
+            const fixture = yield* makeTransportSpawner();
+            const runtime = yield* buildCloudManagedEndpointRuntime(
+              fixture.spawner,
+              layerRelayClientAvailable,
+              httpClient,
+              emptySecretStoreLayer,
+              env,
+            );
+            yield* runtime.applyConfig(tunnelConfig);
+            expect(yield* Queue.take(fixture.started)).toBe(0);
+            yield* fixture.emit(0, edgeDnsFailureLine);
+            yield* Effect.yieldNow;
+            yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+            expect(yield* Queue.take(fixture.started)).toBe(1);
+            expect(dohRequests).toEqual([]);
+            expect(fixture.spawned[1]!.args).not.toContain("--edge");
+            expect(fixture.spawned[1]!.args).not.toContain("--dns-resolver-addrs");
+          }).pipe(Effect.scoped);
+        }
+
+        // User chose custom DNS resolvers: still resolve --edge, do not override --dns-resolver-addrs.
+        const httpClient = makeDohHttpClient({
+          aRecords: {
+            "region1.v2.argotunnel.com": ["198.41.192.7"],
+            "region2.v2.argotunnel.com": ["198.41.200.13"],
+          },
+        });
+        yield* Effect.gen(function* () {
+          const fixture = yield* makeTransportSpawner();
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            fixture.spawner,
+            layerRelayClientAvailable,
+            httpClient,
+            emptySecretStoreLayer,
+            { TUNNEL_DNS_RESOLVER_ADDRS: "9.9.9.9:53" },
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(fixture.started)).toBe(0);
+          yield* fixture.emit(0, edgeDnsFailureLine);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+          expect(yield* Queue.take(fixture.started)).toBe(1);
+          expect(fixture.spawned[1]!.args).toContain("--edge");
+          expect(fixture.spawned[1]!.args).not.toContain("--dns-resolver-addrs");
+        }).pipe(Effect.scoped);
+      }),
   );
 });
