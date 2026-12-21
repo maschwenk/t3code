@@ -1,3 +1,4 @@
+import * as NodeNet from "node:net";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import { RotatingFileSink, RotatingFileSinkError } from "@t3tools/shared/logging";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -100,6 +101,7 @@ interface ActiveConnector {
   readonly registered: Deferred.Deferred<void>;
   readonly metricsAddress: Deferred.Deferred<string>;
   readonly protocol: Ref.Ref<string | null>;
+  readonly dnsDiscoveryFailed: Ref.Ref<boolean>;
 }
 
 // An instantly failing relay client otherwise respawns ~100 times/sec and exhausts V8 via tracing.
@@ -148,6 +150,29 @@ const HTTP2_FALLBACK_STATE = "cloud-endpoint-http2-fallback";
 const Http2Fallback = Schema.fromJsonString(Schema.Struct({ fellBackAt: Schema.Number }));
 const decodeHttp2Fallback = Schema.decodeUnknownOption(Http2Fallback);
 const encodeHttp2Fallback = Schema.encodeSync(Http2Fallback);
+// When local DNS refuses or drops SRV/A edge lookups (e.g. macOS empty /etc/resolv.conf
+// causing Go's pure-Go resolver to dial [::1]:53, combined with blocked DoT :853 or broken
+// A-record resolution), resolve Cloudflare edge IPs over HTTPS to IP literals so the next
+// spawn can bypass cloudflared's edge discovery via --edge.
+const EDGE_DISCOVERY_SRV_NAME = "_v2-origintunneld._tcp.argotunnel.com";
+const EDGE_DISCOVERY_DOH_ENDPOINTS = [
+  "https://1.1.1.1/dns-query",
+  "https://1.0.0.1/dns-query",
+] as const;
+const EDGE_DISCOVERY_DOH_TIMEOUT = Duration.seconds(5);
+const EDGE_DISCOVERY_FALLBACK_RESOLVERS = ["1.1.1.1:53", "1.0.0.1:53"] as const;
+const EDGE_DISCOVERY_MAX_ADDRS = 20;
+const DNS_RECORD_TYPE_A = 1;
+const DNS_RECORD_TYPE_AAAA = 28;
+const DNS_RECORD_TYPE_SRV = 33;
+const DnsJsonAnswer = Schema.Struct({
+  type: Schema.Number,
+  data: Schema.String,
+});
+const DnsJsonResponse = Schema.Struct({
+  Status: Schema.Number,
+  Answer: Schema.optional(Schema.Array(DnsJsonAnswer)),
+});
 // A failed background install of the pinned relay client is retried no sooner
 // than this, so a crash-looping connector or an offline host does not redownload
 // on every reconcile.
@@ -193,6 +218,85 @@ export function isRejectedRelayClientTunnelOutput(line: string): boolean {
       line,
     )
   );
+}
+
+/**
+ * Recognizes cloudflared startup errors caused by failing edge-discovery DNS lookups
+ * (SRV lookup or A/AAAA lookup of an SRV target).
+ */
+export function isEdgeDiscoveryDnsFailureOutput(line: string): boolean {
+  return (
+    /\bedge discovery: error looking up Cloudflare edge IPs\b/iu.test(line) ||
+    /\bCould not lookup srv records on\b/iu.test(line) ||
+    /\bCouldn't resolve SRV record\b/iu.test(line)
+  );
+}
+
+export interface EdgeSrvRecord {
+  readonly target: string;
+  readonly port: number;
+}
+
+export function parseEdgeSrvAnswers(
+  answers: ReadonlyArray<{ readonly type: number; readonly data: string }>,
+): ReadonlyArray<EdgeSrvRecord> {
+  const parsed: Array<{
+    readonly priority: number;
+    readonly target: string;
+    readonly port: number;
+  }> = [];
+  for (const answer of answers) {
+    if (answer.type !== DNS_RECORD_TYPE_SRV) continue;
+    const parts = answer.data.trim().split(/\s+/u);
+    if (parts.length !== 4) continue;
+    const priority = Number(parts[0]);
+    const port = Number(parts[2]);
+    const target = parts[3]!.replace(/\.$/u, "").toLowerCase();
+    if (
+      !Number.isInteger(priority) ||
+      priority < 0 ||
+      !Number.isInteger(port) ||
+      port < 1 ||
+      port > 65535 ||
+      !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.argotunnel\.com$/u.test(target)
+    ) {
+      continue;
+    }
+    parsed.push({ priority, target, port });
+  }
+  parsed.sort((left, right) => left.priority - right.priority);
+  const seen = new Set<string>();
+  const unique: Array<EdgeSrvRecord> = [];
+  for (const record of parsed) {
+    const key = `${record.target}:${record.port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push({ target: record.target, port: record.port });
+  }
+  return unique;
+}
+
+/**
+ * Interleaves addresses across SRV targets so cloudflared's StaticEdge/NewNoResolve
+ * (even indices -> region 1, odd indices -> region 2) preserves two-region HA.
+ */
+export function interleaveEdgeAddrs(
+  groups: ReadonlyArray<ReadonlyArray<string>>,
+  max = EDGE_DISCOVERY_MAX_ADDRS,
+): ReadonlyArray<string> {
+  const result: Array<string> = [];
+  const seen = new Set<string>();
+  const maxGroupLength = groups.reduce((acc, group) => Math.max(acc, group.length), 0);
+  for (let index = 0; index < maxGroupLength && result.length < max; index += 1) {
+    for (const group of groups) {
+      const addr = group[index];
+      if (!addr || seen.has(addr)) continue;
+      seen.add(addr);
+      result.push(addr);
+      if (result.length >= max) break;
+    }
+  }
+  return result;
 }
 
 export function isRetryableManagedEndpointRuntimeStatus(status: unknown): boolean {
@@ -265,11 +369,26 @@ export const make = Effect.gen(function* () {
         process.off("SIGTERM", onShutdownSignal);
       }),
   );
-  // An explicit cloudflared transport in the environment is the user's choice.
+  // An explicit cloudflared transport, edge, region, or DNS resolver in the environment is the user's choice.
   const env = yield* HostProcess.Environment;
-  const transportChosenByUser = Option.isSome(
-    yield* Config.String("TUNNEL_TRANSPORT_PROTOCOL").pipe(Config.option),
+  const nonEmptyConfig = (name: string) =>
+    Config.String(name).pipe(
+      Config.option,
+      Effect.map(Option.filter((value) => value.trim().length > 0)),
+    );
+  const transportChosenByUser = Option.isSome(yield* nonEmptyConfig("TUNNEL_TRANSPORT_PROTOCOL"));
+  const edgeChosenByUser =
+    Option.isSome(yield* nonEmptyConfig("TUNNEL_EDGE")) ||
+    Option.isSome(yield* nonEmptyConfig("TUNNEL_REGION"));
+  const dnsResolversChosenByUser = Option.isSome(
+    yield* nonEmptyConfig("TUNNEL_DNS_RESOLVER_ADDRS"),
   );
+  const edgeIpVersion = Option.getOrElse(
+    yield* nonEmptyConfig("TUNNEL_EDGE_IP_VERSION"),
+    () => "auto",
+  )
+    .trim()
+    .toLowerCase();
   const previousFallback = transportChosenByUser
     ? Option.none()
     : yield* secrets.get(HTTP2_FALLBACK_STATE).pipe(
@@ -283,6 +402,8 @@ export const make = Effect.gen(function* () {
       now - previousFallback.value.fellBackAt < HTTP2_FALLBACK_TTL_MS,
   );
   const quicStallsRef = yield* Ref.make<ReadonlyArray<number>>([]);
+  // One-shot fallback edge ip:port list populated after an edge-discovery DNS crash and consumed on the next spawn.
+  const fallbackEdgeAddrsRef = yield* Ref.make<ReadonlyArray<string>>([]);
   let reconcileConfig: CloudManagedEndpointRuntime["Service"]["applyConfig"];
 
   const { logsDir } = yield* ServerConfig.ServerConfig;
@@ -352,6 +473,73 @@ export const make = Effect.gen(function* () {
     yield* stopConnector(active);
   });
 
+  const queryDnsJson = Effect.fnUntraced(function* (
+    endpoint: string,
+    name: string,
+    type: "SRV" | "A" | "AAAA",
+  ) {
+    return yield* httpClient
+      .get(endpoint, {
+        urlParams: { name, type },
+        headers: { accept: "application/dns-json" },
+      })
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(DnsJsonResponse)),
+        Effect.scoped,
+        Effect.withTracerEnabled(false),
+        Effect.timeoutOption(EDGE_DISCOVERY_DOH_TIMEOUT),
+        Effect.map(Option.getOrNull),
+        Effect.orElseSucceed(() => null),
+      );
+  });
+
+  const resolveEdgeTargetAddrs = Effect.fnUntraced(function* (
+    endpoint: string,
+    record: EdgeSrvRecord,
+    recordType: "A" | "AAAA",
+  ) {
+    const response = yield* queryDnsJson(endpoint, record.target, recordType);
+    if (!response || response.Status !== 0 || !response.Answer) {
+      return [] as ReadonlyArray<string>;
+    }
+    const expectedType = recordType === "AAAA" ? DNS_RECORD_TYPE_AAAA : DNS_RECORD_TYPE_A;
+    const addrs: Array<string> = [];
+    for (const answer of response.Answer) {
+      if (answer.type !== expectedType) continue;
+      const ip = answer.data.trim();
+      if (recordType === "AAAA") {
+        if (NodeNet.isIPv6(ip)) addrs.push(`[${ip}]:${record.port}`);
+      } else if (NodeNet.isIPv4(ip)) {
+        addrs.push(`${ip}:${record.port}`);
+      }
+    }
+    return addrs;
+  });
+
+  const resolveFallbackEdgeAddresses = Effect.fnUntraced(function* () {
+    const recordTypes: ReadonlyArray<"A" | "AAAA"> =
+      edgeIpVersion === "6" ? ["AAAA"] : edgeIpVersion === "4" ? ["A"] : ["A", "AAAA"];
+    for (const endpoint of EDGE_DISCOVERY_DOH_ENDPOINTS) {
+      const srvResponse = yield* queryDnsJson(endpoint, EDGE_DISCOVERY_SRV_NAME, "SRV");
+      if (!srvResponse || srvResponse.Status !== 0 || !srvResponse.Answer) continue;
+      const srvRecords = parseEdgeSrvAnswers(srvResponse.Answer);
+      if (srvRecords.length === 0) continue;
+      for (const recordType of recordTypes) {
+        const groups = yield* Effect.forEach(
+          srvRecords,
+          (record) => resolveEdgeTargetAddrs(endpoint, record, recordType),
+          { concurrency: 2 },
+        );
+        const interleaved = interleaveEdgeAddrs(groups);
+        if (interleaved.length > 0) {
+          return interleaved;
+        }
+      }
+    }
+    return [] as ReadonlyArray<string>;
+  });
+
   // Lives until connector exit and starts replacements; avoid nested lifetime spans.
   const superviseConnector = Effect.fnUntraced(
     function* (connector: ActiveConnector) {
@@ -389,6 +577,28 @@ export const make = Effect.gen(function* () {
           tunnelName: connector.config.tunnelName,
         });
         yield* Effect.sleep(Duration.millis(restartDelayMillis));
+      } else {
+        // Give the output observer fiber a turn to process final stderr lines emitted right before exit.
+        yield* Effect.yieldNow;
+      }
+      const stillActive = (yield* Ref.get(activeRef))?.child.pid === connector.child.pid;
+      const needsDnsFallback =
+        stillActive &&
+        !shutdownSignalReceived &&
+        !edgeChosenByUser &&
+        !(yield* Deferred.isDone(connector.registered)) &&
+        (yield* Ref.get(connector.dnsDiscoveryFailed));
+      const fallbackEdgeAddrs = needsDnsFallback ? yield* resolveFallbackEdgeAddresses() : [];
+      if (fallbackEdgeAddrs.length > 0) {
+        yield* Effect.logWarning(
+          "Relay client edge DNS lookup failed; restarting with DoH-resolved edge addresses",
+          {
+            pid: Number(connector.child.pid),
+            edgeCount: fallbackEdgeAddrs.length,
+            tunnelId: connector.config.tunnelId,
+            tunnelName: connector.config.tunnelName,
+          },
+        );
       }
       yield* reconcileSemaphore.withPermits(1)(
         Effect.gen(function* () {
@@ -420,6 +630,7 @@ export const make = Effect.gen(function* () {
             tunnelId: connector.config.tunnelId,
             tunnelName: connector.config.tunnelName,
           });
+          yield* Ref.set(fallbackEdgeAddrsRef, fallbackEdgeAddrs);
           yield* Queue.offer(recoveryRequests, connector.config);
           yield* reconcileConfig(desiredConfig);
         }),
@@ -701,6 +912,13 @@ export const make = Effect.gen(function* () {
                 ),
               );
             }
+            if (isEdgeDiscoveryDnsFailureOutput(line)) {
+              return Ref.set(connector.dnsDiscoveryFailed, true).pipe(
+                Effect.andThen(
+                  Effect.logWarning("Relay client reported a transport warning", attributes),
+                ),
+              );
+            }
             if (isRejectedRelayClientTunnelOutput(line)) {
               rejectedRegistrations += 1;
               if (rejectedRegistrations >= TUNNEL_AUTHORIZATION_FAILURES_BEFORE_RECOVERY) {
@@ -781,6 +999,11 @@ export const make = Effect.gen(function* () {
     }
 
     const http2 = yield* Ref.get(http2Ref);
+    const fallbackEdgeAddrs = yield* Ref.getAndSet(fallbackEdgeAddrsRef, []);
+    // Only pass static --dns-resolver-addrs during DNS fallback: in cloudflared it disables the
+    // WARP Virtual DNS refresh loop (stopping periodic [::1]:53 failures) while --edge bypasses
+    // edge-discovery DNS. Normal spawns stay untouched when local DNS works.
+    const useDnsResolverFallback = fallbackEdgeAddrs.length > 0 && !dnsResolversChosenByUser;
     const connectorScope = yield* Scope.make("sequential");
     // Added before the spawn so it runs after the spawner's finalizer has stopped the client.
     let forgetRelayClient: Effect.Effect<void> = Effect.void;
@@ -805,7 +1028,11 @@ export const make = Effect.gen(function* () {
             // 2026.10.3+ (CLOUDFLARED_MIN_VERSION) to keep working on the HTTP/2 fallback.
             "--post-quantum",
             ...(http2 ? ["--protocol", "http2"] : []),
+            ...fallbackEdgeAddrs.flatMap((addr) => ["--edge", addr]),
             "run",
+            ...(useDnsResolverFallback
+              ? EDGE_DISCOVERY_FALLBACK_RESOLVERS.flatMap((addr) => ["--dns-resolver-addrs", addr])
+              : []),
           ],
           {
             detached: false,
@@ -828,6 +1055,9 @@ export const make = Effect.gen(function* () {
             source: executable.source,
             version: executable.version,
             protocol: http2 ? "http2" : "auto",
+            ...(fallbackEdgeAddrs.length > 0
+              ? { dnsFallbackEdgeCount: fallbackEdgeAddrs.length }
+              : {}),
             tunnelId: config.tunnelId,
             tunnelName: config.tunnelName,
           }),
@@ -870,6 +1100,7 @@ export const make = Effect.gen(function* () {
             registered: yield* Deferred.make<void>(),
             metricsAddress: yield* Deferred.make<string>(),
             protocol: yield* Ref.make<string | null>(null),
+            dnsDiscoveryFailed: yield* Ref.make(false),
           } satisfies ActiveConnector;
           yield* Ref.set(activeRef, connector);
           yield* Effect.forkIn(restore(observeConnectorOutput(connector)), connectorScope);
@@ -910,6 +1141,7 @@ export const make = Effect.gen(function* () {
             runtimeConfigKey(desired) === runtimeConfigKey(config);
           if (!unchanged) {
             yield* Ref.set(restartDelayRef, 0);
+            yield* Ref.set(fallbackEdgeAddrsRef, []);
           }
           yield* Ref.set(desiredConfigRef, config);
           return yield* reconcileConfig(config);
