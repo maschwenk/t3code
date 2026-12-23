@@ -22944,5 +22944,6 @@
   "60ecffe57cde70e2": "Nicht gehört:",
   "313f55936dc7b2f2": "Der Sprachmodus erreicht den Echtzeit-Sprachendpunkt gerade nicht.",
   "946e30a12b4a36bf": "Der Sprachmodus hat die Verbindung zu diesem Rechner verloren.",
-  "c3465514273194f2": "Der Rechner hat diese Sprachsitzung beendet."
+  "c3465514273194f2": "Der Rechner hat diese Sprachsitzung beendet.",
+  "8b9be68c9d29fe45": ["Standort: ", ["place"]]
 }

@@ -7118,6 +7118,7 @@
       }
     ]
   ],
+  "8b9be68c9d29fe45": ["Location: ", ["place"]],
   "2a4f4579de5fe8cc": [
     "This environment is managed by ",
     {
@@ -9141,6 +9142,7 @@
       "v": "v"
     }
   ],
+  "9f92be237b05e194": "Costs money",
   "a9c2bf00c9d301df": "More context",
   "f639053e38ba90fb": "A quick card from the run's summary; nothing was checked.",
   "9b20b0b34432a10a": "Loose ends",
@@ -9151,7 +9153,6 @@
       "v": "v"
     }
   ],
-  "9f92be237b05e194": "Costs money",
   "a0d21e8610f40e42": "Undo",
   "52bdb093e5c65ba2": "CEO mode breadcrumb",
   "d3edc56f71df546b": "The card action did not reach the machine.",

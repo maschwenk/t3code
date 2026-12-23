@@ -20,6 +20,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { withoutLocationContext } from "@t3tools/shared/locationContext";
 import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
@@ -223,9 +224,22 @@ const withoutFileText = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem
   const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
   return shown;
 };
-const rowWithoutFileText = <Row extends { readonly item: OrchestrationV2TurnItem }>(
-  row: Row,
-): Row => ({ ...row, item: withoutFileText(row.item) });
+const itemForGuest = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem =>
+  item.type === "user_message" ? withoutLocationContext(item) : withoutFileText(item);
+const rowForGuest = <Row extends { readonly item: OrchestrationV2TurnItem }>(row: Row): Row => ({
+  ...row,
+  item: itemForGuest(row.item),
+});
+const eventForGuest = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
+  switch (event.type) {
+    case "turn-item.updated":
+      return { ...event, payload: itemForGuest(event.payload) };
+    case "message.updated":
+      return { ...event, payload: withoutLocationContext(event.payload) };
+    default:
+      return event;
+  }
+};
 
 const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -577,10 +591,7 @@ const make = Effect.gen(function* () {
           if (item.kind !== "event") return [];
           if (endsShare(item.event)) return [ended];
           if (item.event.type === "turn-item.updated") rememberSent(share.id, [item.event.payload]);
-          const shown =
-            item.event.type === "turn-item.updated"
-              ? { ...item, event: { ...item.event, payload: withoutFileText(item.event.payload) } }
-              : item;
+          const shown = { ...item, event: eventForGuest(item.event) };
           const updated = threadOf(item.event);
           const view = updated === null ? null : viewOf(updated);
           return view === null
@@ -602,8 +613,9 @@ const make = Effect.gen(function* () {
       snapshotSequence: snapshot.snapshotSequence,
       projection: {
         ...snapshot.projection,
-        turnItems: snapshot.projection.turnItems.map(withoutFileText),
-        visibleTurnItems: snapshot.projection.visibleTurnItems.map(rowWithoutFileText),
+        messages: snapshot.projection.messages.map(withoutLocationContext),
+        turnItems: snapshot.projection.turnItems.map(itemForGuest),
+        visibleTurnItems: snapshot.projection.visibleTurnItems.map(rowForGuest),
       },
     });
     const opening: ReadonlyArray<GuestStreamEvent> = [
@@ -688,7 +700,7 @@ const make = Effect.gen(function* () {
 
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
     const { item } = yield* threadItem(session, itemId);
-    return { item: projectTurnItemForDetail(withoutFileText(item)) };
+    return { item: projectTurnItemForDetail(itemForGuest(item)) };
   });
 
   const history = Effect.fn("GuestShareService.history")(function* (
@@ -703,7 +715,7 @@ const make = Effect.gen(function* () {
       share.id,
       page.items.map((row) => row.item),
     );
-    return { ...page, items: page.items.map(rowWithoutFileText) };
+    return { ...page, items: page.items.map(rowForGuest) };
   });
 
   const commandOutput = Effect.fn("GuestShareService.commandOutput")(function* (

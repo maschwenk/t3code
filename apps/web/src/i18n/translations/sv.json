@@ -22740,5 +22740,6 @@
   "60ecffe57cde70e2": "Hördes inte:",
   "313f55936dc7b2f2": "Röstläget når inte röstslutpunkten i realtid just nu.",
   "946e30a12b4a36bf": "Röstläget tappade anslutningen till den här datorn.",
-  "c3465514273194f2": "Datorn avslutade den här röstsessionen."
+  "c3465514273194f2": "Datorn avslutade den här röstsessionen.",
+  "8b9be68c9d29fe45": ["Plats: ", ["place"]]
 }

@@ -14321,5 +14321,18 @@
     ["size"],
     " · Usuwa powtórzone słowa i wtrącenia typu „you know” po angielsku"
   ],
-  "a9cc81eee2157569": "Dotyczy każdego dyktowania, na tym urządzeniu lub ze środowiska. Wypowiedziana interpunkcja, listy i liczby stają się znakami, wierszami i cyframi. Model porządkowania pobiera się raz samodzielnie i działa na tym urządzeniu, tylko po angielsku."
+  "a9cc81eee2157569": "Dotyczy każdego dyktowania, na tym urządzeniu lub ze środowiska. Wypowiedziana interpunkcja, listy i liczby stają się znakami, wierszami i cyframi. Model porządkowania pobiera się raz samodzielnie i działa na tym urządzeniu, tylko po angielsku.",
+  "d1e35152ee978454": "Najbliższy adres",
+  "daf4b7d296ac515b": "Współrzędne",
+  "d29e8e26f9c9a760": "Dokładność",
+  "fe2f881f25b923d1": ["Z dokładnością do ", ["meters"], " m"],
+  "3f6cac9743a168dc": "Dostęp do lokalizacji jest wyłączony",
+  "faa153afaad4e5c3": "Włącz dostęp do lokalizacji dla tej aplikacji w Ustawieniach, aby udostępnić, gdzie jesteś.",
+  "56585635a1f23a21": "Nie udało się ustalić Twojej lokalizacji",
+  "add13682f17b6b1d": "Bieżąca lokalizacja",
+  "c9c8d589fa629357": "Dołączaj lokalizację",
+  "d27aa941a9f19b08": "Dodaje Twoją lokalizację do wątków rozpoczynanych na tym urządzeniu. Stuknij ją nad polem wiadomości, aby pominąć ją w jednym wątku.",
+  "d9d3ab8f1ca71ec0": "Bieżąca lokalizacja",
+  "13f632667b14d3cd": "Pomija Twoją lokalizację w tym wątku",
+  "8b9be68c9d29fe45": ["Lokalizacja: ", ["place"]]
 }

@@ -608,6 +608,38 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("titles a thread from what was asked, not the location its phone attached", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:location:create",
+          thread: "thread:title:location",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:location:message",
+          threadId,
+          text: "Suggest three lunch spots\n\n[Atlanta, GA](t3-context://v1/location/location_1)",
+        });
+        const requestId = yield* armRegeneration({ command: "command:title:location", threadId });
+        yield* service.execute({
+          threadId,
+          requestId,
+          kind: {
+            type: "initial",
+            messageId: MessageId.make("command:title:location:message:message"),
+          },
+        });
+
+        assert.equal(
+          harness.generateThreadTitle.mock.calls[0]?.[0]?.message,
+          "Suggest three lunch spots",
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("retries an initial title after a transient failure", () =>
     Effect.gen(function* () {
       const harness = makeHarness({

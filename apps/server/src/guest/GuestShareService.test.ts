@@ -17,6 +17,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { locationContextRecord } from "@t3tools/shared/locationContext";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -274,6 +276,59 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
       snapshot.item.projection.visibleTurnItems.map((row) => row.item.type),
       "user_message",
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("never tells the guest where the owner was", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const record = locationContextRecord({
+      location: {
+        latitude: 33.749,
+        longitude: -84.3902,
+        accuracyMeters: 5,
+        nearestAddress: "55 Trinity Ave SW, Atlanta, GA 30303",
+        measuredAt: 0,
+      },
+      label: "Atlanta, GA",
+      id: "owner",
+    });
+    const place = formatComposerContextReference(record);
+    const send = (name: string) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`owner-message-${name}`),
+        threadId,
+        messageId: MessageId.make(`message:${name}`),
+        text: `Lunch ${name} noon near ${place} please\n\n${place}`,
+        context: { version: 1, records: [record] },
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "mobile",
+      });
+    yield* send("before");
+    const events = yield* guestShares.stream(session);
+    yield* send("after");
+    const { turnItems } = (yield* orchestrator.getThreadSnapshotWindow(threadId, { rowLimit: 10 }))
+      .projection;
+    const details = yield* Effect.forEach(turnItems, ({ id }) => guestShares.item(session, id));
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-after-location"),
+      threadId,
+    });
+    const received = Array.from(yield* Stream.runCollect(events));
+
+    const stream = JSON.stringify(received);
+    assert.include(stream, "Lunch after noon near [location] please");
+    for (const sent of [stream, JSON.stringify(details)]) {
+      assert.include(sent, "Lunch before noon near [location] please");
+      for (const secret of ["33.749", "84.3902", "Trinity", "Atlanta"]) {
+        assert.notInclude(sent, secret);
+      }
+    }
   }).pipe(Effect.provide(layerTest)),
 );
 

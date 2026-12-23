@@ -13275,5 +13275,18 @@
     ["size"],
     " · Remove palavras repetidas e vícios de linguagem como “you know” em inglês"
   ],
-  "a9cc81eee2157569": "Vale para todo ditado, neste dispositivo ou de um ambiente. Pontuação, listas e números falados viram sinais, linhas e algarismos. O modelo de limpeza é baixado uma vez automaticamente e roda neste dispositivo, só em inglês."
+  "a9cc81eee2157569": "Vale para todo ditado, neste dispositivo ou de um ambiente. Pontuação, listas e números falados viram sinais, linhas e algarismos. O modelo de limpeza é baixado uma vez automaticamente e roda neste dispositivo, só em inglês.",
+  "d1e35152ee978454": "Endereço mais próximo",
+  "daf4b7d296ac515b": "Coordenadas",
+  "d29e8e26f9c9a760": "Precisão",
+  "fe2f881f25b923d1": ["Margem de ", ["meters"], " m"],
+  "3f6cac9743a168dc": "O acesso à localização está desativado",
+  "faa153afaad4e5c3": "Ative o acesso à localização para este app nos Ajustes para compartilhar onde você está.",
+  "56585635a1f23a21": "Não foi possível encontrar sua localização",
+  "add13682f17b6b1d": "Localização atual",
+  "c9c8d589fa629357": "Incluir localização",
+  "d27aa941a9f19b08": "Adiciona onde você está às threads iniciadas neste dispositivo. Toque nela acima do campo de mensagem para deixá-la fora de uma thread.",
+  "d9d3ab8f1ca71ec0": "Localização atual",
+  "13f632667b14d3cd": "Deixa sua localização fora desta thread",
+  "8b9be68c9d29fe45": ["Localização: ", ["place"]]
 }
