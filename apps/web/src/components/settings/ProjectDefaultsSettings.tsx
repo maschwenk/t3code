@@ -105,6 +105,17 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     fallbackSelection?.instanceId,
     fallbackSelection?.model,
   );
+  const mixedLimitFallback = useScopedSettingsMixed(["usageLimitFallbackModelSelection"]);
+  const limitFallbackSelection = settings.usageLimitFallbackModelSelection ?? selection;
+  const limitFallbackEntry = entries.find(
+    (entry) => entry.instanceId === limitFallbackSelection?.instanceId,
+  );
+  const limitFallbackModelOptions = getCustomModelOptionsByInstance(
+    settings,
+    providers,
+    limitFallbackSelection?.instanceId,
+    limitFallbackSelection?.model,
+  );
   const mixedPermissions = useScopedSettingsMixed(["defaultRuntimeMode"]);
   const PermissionIcon = runtimeModeConfig[settings.defaultRuntimeMode].icon;
   const mixedWorkspace = useScopedSettingsMixed(["defaultThreadEnvMode"]);
@@ -348,6 +359,89 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     />
   ) : null;
 
+  const limitFallbackRow = !isProjectScope ? (
+    <SettingsRow
+      serverScoped
+      settingKeys={["usageLimitFallbackModelSelection"]}
+      mixed={mixedLimitFallback}
+      {...searchableSetting("usage-limit-fallback-model")}
+      description={gt`When a turn hits its provider's usage limit, the thread switches to this model and continues.`}
+      resetAction={
+        mixedLimitFallback || settings.usageLimitFallbackModelSelection !== null ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset usage limit fallback to default`}
+            onClick={() => updateSettings({ usageLimitFallbackModelSelection: null })}
+          />
+        ) : null
+      }
+      control={
+        limitFallbackSelection ? (
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <ProviderModelPicker
+              environmentId={representative?.environmentId ?? null}
+              activeInstanceId={limitFallbackSelection.instanceId}
+              model={limitFallbackSelection.model}
+              lockedProvider={null}
+              instanceEntries={entries}
+              modelOptionsByInstance={limitFallbackModelOptions}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              triggerAriaLabel={gt`Usage limit fallback model`}
+              {...(mixedLimitFallback
+                ? { triggerLabel: gt({ context: "values differ across targets" })`Mixed` }
+                : settings.usageLimitFallbackModelSelection === null
+                  ? { triggerLabel: gt({ context: "no fallback model" })`None` }
+                  : {})}
+              getModelDisabledReason={modelDisabledReason}
+              onInstanceModelChange={(instanceId, model) => {
+                const reason = modelDisabledReason(instanceId, model);
+                if (reason) {
+                  toastManager.add({
+                    type: "error",
+                    title: gt`Usage limit fallback not saved`,
+                    description: reason,
+                  });
+                  return;
+                }
+                updateSettings({
+                  usageLimitFallbackModelSelection: pickModelSelection(
+                    mixedLimitFallback ? null : settings.usageLimitFallbackModelSelection,
+                    instanceId,
+                    model,
+                  ),
+                });
+              }}
+            />
+            {settings.usageLimitFallbackModelSelection !== null &&
+            limitFallbackEntry &&
+            !mixedLimitFallback ? (
+              <TraitsPicker
+                provider={limitFallbackEntry.driverKind}
+                models={limitFallbackEntry.models}
+                model={limitFallbackSelection.model}
+                modelOptions={limitFallbackSelection.options ?? []}
+                allowPromptInjectedEffort={false}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                onModelOptionsChange={(options) =>
+                  updateSettings({
+                    usageLimitFallbackModelSelection: createModelSelection(
+                      limitFallbackSelection.instanceId,
+                      limitFallbackSelection.model,
+                      options,
+                    ),
+                  })
+                }
+              />
+            ) : null}
+          </div>
+        ) : (
+          <span className="text-sm text-muted-foreground">
+            <T>No providers available</T>
+          </span>
+        )
+      }
+    />
+  ) : null;
+
   return (
     <SettingsSection
       id={category === "source-control" ? "source-control-defaults" : "project-defaults"}
@@ -357,12 +451,14 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         <>
           {modelRow}
           {fallbackRow}
+          {limitFallbackRow}
           {workspaceRow}
         </>
       ) : category === "general" ? (
         <>
           {modelRow}
           {fallbackRow}
+          {limitFallbackRow}
           <SettingsRow
             serverScoped
             settingKeys={["defaultRuntimeMode"]}
