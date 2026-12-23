@@ -22876,5 +22876,6 @@
   "60ecffe57cde70e2": "No se oyó:",
   "313f55936dc7b2f2": "El modo de voz no puede conectar ahora con el endpoint de voz en tiempo real.",
   "946e30a12b4a36bf": "El modo de voz perdió la conexión con esta máquina.",
-  "c3465514273194f2": "La máquina terminó esta sesión de voz."
+  "c3465514273194f2": "La máquina terminó esta sesión de voz.",
+  "8b9be68c9d29fe45": ["Ubicación: ", ["place"]]
 }

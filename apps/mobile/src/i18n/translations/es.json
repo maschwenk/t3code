@@ -13286,5 +13286,18 @@
     ["size"],
     " · Quita palabras repetidas y muletillas como «you know» en inglés"
   ],
-  "a9cc81eee2157569": "Se aplica a todo dictado, en este dispositivo o desde un entorno. La puntuación, las listas y los números dictados se convierten en signos, líneas y cifras. El modelo de limpieza se descarga una vez por sí solo y se ejecuta en este dispositivo, solo en inglés."
+  "a9cc81eee2157569": "Se aplica a todo dictado, en este dispositivo o desde un entorno. La puntuación, las listas y los números dictados se convierten en signos, líneas y cifras. El modelo de limpieza se descarga una vez por sí solo y se ejecuta en este dispositivo, solo en inglés.",
+  "d1e35152ee978454": "Dirección más cercana",
+  "daf4b7d296ac515b": "Coordenadas",
+  "d29e8e26f9c9a760": "Precisión",
+  "fe2f881f25b923d1": ["Margen de ", ["meters"], " m"],
+  "3f6cac9743a168dc": "El acceso a la ubicación está desactivado",
+  "faa153afaad4e5c3": "Activa el acceso a la ubicación para esta app en Ajustes para compartir dónde estás.",
+  "56585635a1f23a21": "No se pudo encontrar tu ubicación",
+  "add13682f17b6b1d": "Ubicación actual",
+  "c9c8d589fa629357": "Incluir ubicación",
+  "d27aa941a9f19b08": "Añade dónde estás a los hilos que empieces en este dispositivo. Tócala encima del cuadro de mensaje para omitirla en un hilo.",
+  "d9d3ab8f1ca71ec0": "Ubicación actual",
+  "13f632667b14d3cd": "Omite tu ubicación en este hilo",
+  "8b9be68c9d29fe45": ["Ubicación: ", ["place"]]
 }

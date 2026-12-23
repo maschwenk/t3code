@@ -13331,5 +13331,18 @@
     ["size"],
     " · Supprime les mots répétés et les mots de remplissage comme « you know » en anglais"
   ],
-  "a9cc81eee2157569": "S’applique à chaque dictée, sur cet appareil ou depuis un environnement. La ponctuation, les listes et les nombres dictés deviennent des signes, des lignes et des chiffres. Le modèle de nettoyage se télécharge une fois tout seul et s’exécute sur cet appareil, en anglais uniquement."
+  "a9cc81eee2157569": "S’applique à chaque dictée, sur cet appareil ou depuis un environnement. La ponctuation, les listes et les nombres dictés deviennent des signes, des lignes et des chiffres. Le modèle de nettoyage se télécharge une fois tout seul et s’exécute sur cet appareil, en anglais uniquement.",
+  "d1e35152ee978454": "Adresse la plus proche",
+  "daf4b7d296ac515b": "Coordonnées",
+  "d29e8e26f9c9a760": "Précision",
+  "fe2f881f25b923d1": ["À ", ["meters"], " m près"],
+  "3f6cac9743a168dc": "L’accès à la position est désactivé",
+  "faa153afaad4e5c3": "Activez l’accès à la position pour cette app dans Réglages afin d’indiquer où vous êtes.",
+  "56585635a1f23a21": "Impossible de trouver votre position",
+  "add13682f17b6b1d": "Position actuelle",
+  "c9c8d589fa629357": "Inclure la position",
+  "d27aa941a9f19b08": "Ajoute l’endroit où vous êtes aux fils que vous démarrez sur cet appareil. Touchez-la au-dessus de la zone de saisie pour l’omettre dans un fil.",
+  "d9d3ab8f1ca71ec0": "Position actuelle",
+  "13f632667b14d3cd": "N’inclut pas votre position dans ce fil",
+  "8b9be68c9d29fe45": ["Position : ", ["place"]]
 }

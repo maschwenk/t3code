@@ -13148,5 +13148,18 @@
     ["size"],
     " · Tar bort upprepade ord och utfyllnadsord som ”you know” på engelska"
   ],
-  "a9cc81eee2157569": "Gäller varje diktering, på den här enheten eller från en miljö. Uttalade skiljetecken, listor och tal blir tecken, rader och siffror. Rensningsmodellen laddas ned en gång av sig själv och körs på den här enheten, bara på engelska."
+  "a9cc81eee2157569": "Gäller varje diktering, på den här enheten eller från en miljö. Uttalade skiljetecken, listor och tal blir tecken, rader och siffror. Rensningsmodellen laddas ned en gång av sig själv och körs på den här enheten, bara på engelska.",
+  "d1e35152ee978454": "Närmaste adress",
+  "daf4b7d296ac515b": "Koordinater",
+  "d29e8e26f9c9a760": "Noggrannhet",
+  "fe2f881f25b923d1": ["Inom ", ["meters"], " m"],
+  "3f6cac9743a168dc": "Platsåtkomst är avstängd",
+  "faa153afaad4e5c3": "Slå på platsåtkomst för appen i Inställningar för att dela var du är.",
+  "56585635a1f23a21": "Det gick inte att hitta din plats",
+  "add13682f17b6b1d": "Nuvarande plats",
+  "c9c8d589fa629357": "Inkludera plats",
+  "d27aa941a9f19b08": "Lägger till var du är i trådar som du startar på den här enheten. Tryck på platsen ovanför meddelandefältet för att utelämna den i en tråd.",
+  "d9d3ab8f1ca71ec0": "Nuvarande plats",
+  "13f632667b14d3cd": "Utelämnar din plats i den här tråden",
+  "8b9be68c9d29fe45": ["Plats: ", ["place"]]
 }

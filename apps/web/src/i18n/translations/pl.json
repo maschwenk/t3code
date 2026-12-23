@@ -24486,5 +24486,6 @@
   "60ecffe57cde70e2": "Nie usłyszano:",
   "313f55936dc7b2f2": "Tryb głosowy nie może teraz połączyć się z punktem końcowym głosu w czasie rzeczywistym.",
   "946e30a12b4a36bf": "Tryb głosowy utracił połączenie z tym komputerem.",
-  "c3465514273194f2": "Komputer zakończył tę sesję głosową."
+  "c3465514273194f2": "Komputer zakończył tę sesję głosową.",
+  "8b9be68c9d29fe45": ["Lokalizacja: ", ["place"]]
 }

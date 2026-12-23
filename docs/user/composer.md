@@ -35,6 +35,15 @@ in place.
 
 See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
 
+## Share your location from mobile
+
+Threads you start in the mobile app include where you are, so an agent can answer questions such as "what's the closest pharmacy?". The place appears above the composer before you send; tap it to leave it out of that thread. Your location is read only while the app is open.
+
+- **Turn it off**: **Settings → Threads → Include location**, or the app's location access in your phone's settings.
+- **Reply with it**: In an existing thread, choose **Current Location** from the composer's **+** menu.
+
+Messages that start with a slash command are sent as typed, without a location.
+
 ## Send while the agent is working
 
 Choose your default follow-up behavior in **Settings → Chat → Follow-up behavior** (per client):

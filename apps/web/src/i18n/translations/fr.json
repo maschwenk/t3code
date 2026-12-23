@@ -22985,5 +22985,6 @@
   "60ecffe57cde70e2": "Non entendu :",
   "313f55936dc7b2f2": "Le mode vocal ne parvient pas à joindre le point de terminaison vocal en temps réel pour le moment.",
   "946e30a12b4a36bf": "Le mode vocal a perdu la connexion avec cette machine.",
-  "c3465514273194f2": "La machine a mis fin à cette session vocale."
+  "c3465514273194f2": "La machine a mis fin à cette session vocale.",
+  "8b9be68c9d29fe45": ["Position : ", ["place"]]
 }

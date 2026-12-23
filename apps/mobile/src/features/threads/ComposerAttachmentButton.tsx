@@ -10,6 +10,7 @@ const ATTACHMENT_MENU_ACTIONS: MenuAction[] = [
   { id: "photos", title: msg("Photo Library"), image: "photo" },
   { id: "camera", title: msg("Take Photo"), image: "camera" },
   { id: "files", title: msg("Choose Files"), image: "folder" },
+  { id: "location", title: msg("Current Location"), image: "location" },
 ];
 
 export function ComposerAttachmentButton(props: {
@@ -19,6 +20,8 @@ export function ComposerAttachmentButton(props: {
   readonly onPickMedia: () => Promise<void>;
   readonly onTakePhoto: () => Promise<void>;
   readonly onPickFiles: () => Promise<void>;
+  /** Absent where only files can be attached. */
+  readonly onAddLocation?: () => Promise<void>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -51,7 +54,9 @@ export function ComposerAttachmentButton(props: {
       accessibilityLabel={gt`Add attachment`}
       accessibilityRole="button"
       actions={ATTACHMENT_MENU_ACTIONS.filter(
-        (action) => props.supportsFiles || action.id !== "files",
+        (action) =>
+          (props.supportsFiles || action.id !== "files") &&
+          (props.onAddLocation !== undefined || action.id !== "location"),
       ).map((action) => ({ ...action, title: m(action.title) }))}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "photos") {
@@ -60,6 +65,8 @@ export function ComposerAttachmentButton(props: {
           void props.onTakePhoto();
         } else if (nativeEvent.event === "files") {
           void props.onPickFiles();
+        } else if (nativeEvent.event === "location") {
+          void props.onAddLocation?.();
         }
       }}
     >
