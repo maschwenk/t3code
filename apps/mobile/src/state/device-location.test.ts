@@ -83,3 +83,15 @@ it("forgets where the device was once access is turned off, without asking again
   expect(shown()).toBeNull();
   expect(native.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
 });
+
+it("asks for access once on its own, and again only for the user", async () => {
+  native.getForegroundPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: true });
+  native.requestForegroundPermissionsAsync.mockResolvedValue({ granted: false });
+
+  await expect(refreshDeviceLocation()).resolves.toBe("denied");
+  await expect(refreshDeviceLocation()).resolves.toBe("denied");
+  expect(native.requestForegroundPermissionsAsync).toHaveBeenCalledTimes(1);
+
+  await expect(refreshDeviceLocation({ byUser: true })).resolves.toBe("denied");
+  expect(native.requestForegroundPermissionsAsync).toHaveBeenCalledTimes(2);
+});

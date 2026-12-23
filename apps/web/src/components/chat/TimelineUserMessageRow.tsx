@@ -97,7 +97,10 @@ import {
   TimelineRowTimestamp,
 } from "./TimelineRowParts";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
-import { readLocationContext } from "@t3tools/shared/locationContext";
+import {
+  readLocationContext,
+  withoutTrailingLocationContext,
+} from "@t3tools/shared/locationContext";
 import { LocationContextChip } from "../LocationContextChip";
 import {
   resolvePreviewAnnotationImage,
@@ -661,7 +664,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     resolvedContext.text,
     (reference) => reference.label,
   );
-  const promptLink = promptLinkFor(plainText);
+  const promptLink = promptLinkFor(
+    replaceComposerContextReferences(
+      withoutTrailingLocationContext(resolvedContext.text),
+      (reference) => reference.label,
+    ),
+  );
   const foldSummary = folded
     ? composerFileLinksToPlainText(
         plainText

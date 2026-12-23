@@ -100,6 +100,7 @@ import {
   replaceComposerContextReferences,
   formatComposerContextReference,
 } from "@t3tools/shared/composerContextReferences";
+import { withoutTrailingLocationContext } from "@t3tools/shared/locationContext";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { ComposerContextSheet } from "../../components/ComposerContextSheet";
 import { writeComposerContextClipboard } from "../../lib/composerContextClipboard";
@@ -470,7 +471,10 @@ function UserMessageCopyButton(props: {
       iconSize={13}
     />
   );
-  const linkText = replaceComposerContextReferences(props.text, (reference) => reference.label);
+  const linkText = replaceComposerContextReferences(
+    withoutTrailingLocationContext(props.text),
+    (reference) => reference.label,
+  );
   if (
     linkText.length > PROMPT_LINK_MAX_PROMPT_LENGTH ||
     sanitizeLinkedPrompt(linkText).text.length === 0

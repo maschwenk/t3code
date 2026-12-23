@@ -1,10 +1,15 @@
-import type { ComposerContextRecord, UnknownContextRecord } from "@t3tools/contracts";
+import type {
+  ComposerContextRecord,
+  OrchestrationMessageContext,
+  UnknownContextRecord,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
   collectComposerContextReferences,
+  replaceComposerContextReferences,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
 } from "./composerContextReferences.ts";
@@ -35,6 +40,7 @@ const decodePayload = Schema.decodeUnknownOption(LocationContextPayload);
 export interface MeasuredLocation {
   readonly latitude: number;
   readonly longitude: number;
+  /** Phones report zero or less when they don't know. */
   readonly accuracyMeters: number | null;
   readonly nearestAddress: string | null;
   /** Epoch milliseconds. */
@@ -59,7 +65,9 @@ export function locationContextRecord(input: {
       latitude: Number(location.latitude.toFixed(6)),
       longitude: Number(location.longitude.toFixed(6)),
       accuracyMeters:
-        location.accuracyMeters === null ? null : Math.max(1, Math.round(location.accuracyMeters)),
+        location.accuracyMeters !== null && location.accuracyMeters > 0
+          ? Math.max(1, Math.round(location.accuracyMeters))
+          : null,
       nearestAddress: location.nearestAddress,
       measuredAt: DateTime.formatIso(DateTime.makeUnsafe(location.measuredAt)),
       ...(input.sentAt === undefined
@@ -88,6 +96,22 @@ export function withoutTrailingLocationContext(text: string): string {
   if (last?.kind !== LOCATION_CONTEXT_KIND || text.slice(last.end).trim() !== "") return text;
   const before = text.slice(0, last.start);
   return before === "" || before.endsWith("\n\n") ? before.trimEnd() : text;
+}
+
+/** The message as people other than its author may see it, with no trace of where they were. */
+export function withoutLocationContext<
+  Message extends {
+    readonly text: string;
+    readonly context?: OrchestrationMessageContext | undefined;
+  },
+>(message: Message): Message {
+  const text = replaceComposerContextReferences(
+    withoutTrailingLocationContext(message.text),
+    (reference) => (reference.kind === LOCATION_CONTEXT_KIND ? "[location]" : reference.source),
+  );
+  if (message.context === undefined) return { ...message, text };
+  const records = message.context.records.filter((record) => record.kind !== LOCATION_CONTEXT_KIND);
+  return { ...message, text, context: { ...message.context, records } };
 }
 
 export function hasLocationContext(text: string): boolean {

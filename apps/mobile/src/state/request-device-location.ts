@@ -12,7 +12,7 @@ const RECENT_READING_MS = 60_000;
 export async function requestDeviceLocation(): Promise<DeviceLocation | null> {
   const held = appAtomRegistry.get(deviceLocationAtom);
   if (held && Date.now() - held.measuredAt < RECENT_READING_MS) return held;
-  const access = await refreshDeviceLocation();
+  const access = await refreshDeviceLocation({ byUser: true });
   if (access === "denied") {
     Dialog.alert(
       m(msg("Location access is off")),

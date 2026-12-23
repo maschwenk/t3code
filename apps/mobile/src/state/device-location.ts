@@ -32,9 +32,15 @@ function within<T>(work: Promise<T>, timeoutMs: number): Promise<T | null> {
   return Promise.race([work.catch(() => null), timeout]).finally(() => clearTimeout(timer));
 }
 
-async function requestAccess(module: LocationModule): Promise<boolean> {
+let askedUnprompted = false;
+
+/** Android lets an app ask again after a refusal, so only the user's own request may repeat it. */
+async function requestAccess(module: LocationModule, byUser: boolean): Promise<boolean> {
   const current = await module.getForegroundPermissionsAsync();
-  if (current.granted || !current.canAskAgain) return current.granted;
+  if (current.granted || !current.canAskAgain || (askedUnprompted && !byUser)) {
+    return current.granted;
+  }
+  askedUnprompted = true;
   const endHandoff = beginForegroundHandoff();
   try {
     return (await module.requestForegroundPermissionsAsync()).granted;
@@ -59,10 +65,10 @@ async function locate(module: LocationModule, reading: LocationObject): Promise<
   };
 }
 
-async function readDeviceLocation(): Promise<DeviceLocationAccess> {
+async function readDeviceLocation(byUser: boolean): Promise<DeviceLocationAccess> {
   try {
     const module = await import("expo-location");
-    if (!(await requestAccess(module))) {
+    if (!(await requestAccess(module, byUser))) {
       appAtomRegistry.set(deviceLocationAtom, null);
       return "denied";
     }
@@ -77,7 +83,14 @@ async function readDeviceLocation(): Promise<DeviceLocationAccess> {
     };
     const [, current] = await Promise.all([
       showLastKnown(),
-      within(module.getCurrentPositionAsync({ accuracy: module.Accuracy.High }), FIX_TIMEOUT_MS),
+      within(
+        module.getCurrentPositionAsync({
+          accuracy: module.Accuracy.High,
+          // Closing Android's dialog resumes the app, which reads again and would reopen it.
+          mayShowUserSettingsDialog: false,
+        }),
+        FIX_TIMEOUT_MS,
+      ),
     ]);
     if (current) appAtomRegistry.set(deviceLocationAtom, await locate(module, current));
     return appAtomRegistry.get(deviceLocationAtom) ? "granted" : "unavailable";
@@ -89,8 +102,10 @@ async function readDeviceLocation(): Promise<DeviceLocationAccess> {
 let refreshing: Promise<DeviceLocationAccess> | null = null;
 
 /** Asks for access the first time. Callers never wait on this to send a message. */
-export function refreshDeviceLocation(): Promise<DeviceLocationAccess> {
-  refreshing ??= readDeviceLocation().finally(() => {
+export function refreshDeviceLocation(
+  options: { readonly byUser?: boolean } = {},
+): Promise<DeviceLocationAccess> {
+  refreshing ??= readDeviceLocation(options.byUser === true).finally(() => {
     refreshing = null;
   });
   return refreshing;
