@@ -24,6 +24,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { hasLocationContext } from "@t3tools/shared/locationContext";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -623,6 +624,8 @@ function stampRecoveryDraftProject(queuedMessage: QueuedThreadMessage, draftKey:
       projectId: queuedMessage.creation.projectId,
       createdAt: queuedMessage.createdAt,
     },
+    // Sent without a location, so sending it again must not add one.
+    ...(hasLocationContext(queuedMessage.text) ? {} : { excludeLocation: true }),
   });
 }
 

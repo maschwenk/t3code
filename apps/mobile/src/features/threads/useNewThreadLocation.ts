@@ -1,19 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { AppState } from "react-native";
 
 import { takesNewThreadLocation } from "../../lib/newThreadLocation";
 import { deviceLocationAtom, refreshDeviceLocation } from "../../state/device-location";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { updateComposerDraftSettings, useComposerDraft } from "../../state/use-composer-drafts";
 
 /** The location a new thread will carry, or null when it carries none. */
-export function useNewThreadLocation(draftText: string) {
+export function useNewThreadLocation(draftKey: string | null) {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const location = useAtomValue(deviceLocationAtom);
-  const [removed, setRemoved] = useState(false);
+  const draft = useComposerDraft(draftKey);
   const included =
-    !removed &&
+    draftKey !== null &&
+    draft.excludeLocation !== true &&
     AsyncResult.isSuccess(preferences) &&
     preferences.value.includeLocationInNewThreads !== false;
 
@@ -28,7 +30,9 @@ export function useNewThreadLocation(draftText: string) {
   }, [included]);
 
   return {
-    location: included && takesNewThreadLocation(draftText) ? location : null,
-    remove: () => setRemoved(true),
+    location: included && takesNewThreadLocation(draft.text) ? location : null,
+    remove: () => {
+      if (draftKey !== null) updateComposerDraftSettings(draftKey, { excludeLocation: true });
+    },
   };
 }

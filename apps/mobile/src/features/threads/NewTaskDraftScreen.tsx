@@ -182,7 +182,7 @@ export function NewTaskDraftScreen(props: {
   const flowKey = newTaskFlowKey(currentRoute);
   const { getShare, isLoading: isIncomingShareInboxLoading } = useIncomingShare();
   const { projectScopes, selectedProject, selectedProjectKey, setProject } = flow;
-  const { location, remove: removeLocation } = useNewThreadLocation(flow.prompt);
+  const { location, remove: removeLocation } = useNewThreadLocation(flow.draftKey);
   const locationLabel = location?.placeName ?? gt`Current location`;
   // selectedProject falls back to the environment's first project; remember only a chosen one.
   useRememberThreadProject(
