@@ -200,6 +200,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{
+            gap: 12,
             paddingBottom: Math.max(insets.bottom, 16) + 16,
             paddingHorizontal: 16,
             paddingTop: 16,

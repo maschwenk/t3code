@@ -16,6 +16,7 @@ import {
 } from "./state/projectGrouping.ts";
 
 const HOST_RESOURCES_FRESH_MS = 15_000;
+const HOST_RESOURCES_RETRY_MS = 5_000;
 
 /** Callers supply only connected machines hosting the project and selected provider. */
 export function chooseLoadBalancedEnvironment(
@@ -112,15 +113,26 @@ export function createHostResourcesAtom(server: {
           failed: result._tag === "Failure",
         };
       });
-      // Re-read when the next fresh snapshot ages out, so a frozen evaluatedAt never selects it.
-      const nextExpiry = Math.min(
-        ...resources
-          .map((resource) => resource.receivedAt + HOST_RESOURCES_FRESH_MS)
-          .filter((expiresAt) => expiresAt >= evaluatedAt),
+      // Nothing else re-reads a machine, so a draft no machine could take would wait forever: try a
+      // failed read again, and replace a snapshot before a frozen evaluatedAt can select it stale.
+      const settled = resources.filter((resource) => !resource.pending);
+      const nextReadAt = Math.min(
+        ...settled.map((resource) =>
+          resource.failed
+            ? evaluatedAt + HOST_RESOURCES_RETRY_MS
+            : resource.receivedAt + HOST_RESOURCES_FRESH_MS + 1,
+        ),
       );
-      if (Number.isFinite(nextExpiry)) {
+      if (Number.isFinite(nextReadAt)) {
         // @effect-diagnostics-next-line globalTimers:off - An atom read runs outside any Effect.
-        const timer = setTimeout(() => get.refreshSelf(), nextExpiry - evaluatedAt + 1);
+        const timer = setTimeout(
+          () => {
+            for (const { environmentId } of settled) {
+              get.refresh(server.hostResources({ environmentId, input: {} }));
+            }
+          },
+          Math.max(nextReadAt - evaluatedAt, 0),
+        );
         get.addFinalizer(() => clearTimeout(timer));
       }
       return { evaluatedAt, resources };

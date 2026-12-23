@@ -51,12 +51,16 @@ export function LoadBalancingSettings() {
           ? entries.map((entry) => {
               const environmentId = entry.target.environmentId;
               const selected = loadPreferenceForWeight(weights[environmentId]);
+              const preferenceLabel = m(
+                preferences.find((option) => option.value === selected)!.label,
+              );
               return (
                 <View key={environmentId}>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`${{ environment: entry.target.label }} load preference`}
                     accessibilityState={{ expanded: expanded === environmentId }}
+                    accessibilityValue={{ text: preferenceLabel }}
                     className="flex-row items-center gap-3 p-4"
                     onPress={() => setExpanded(expanded === environmentId ? null : environmentId)}
                   >
@@ -68,9 +72,7 @@ export function LoadBalancingSettings() {
                         {connectionCatalogDisplayUrl(entry) ?? "T3 Connect"}
                       </Text>
                     </View>
-                    <Text className="text-sm text-foreground-muted">
-                      {m(preferences.find((option) => option.value === selected)!.label)}
-                    </Text>
+                    <Text className="text-sm text-foreground-muted">{preferenceLabel}</Text>
                     <SymbolView
                       name={expanded === environmentId ? "chevron.up" : "chevron.down"}
                       size={12}
