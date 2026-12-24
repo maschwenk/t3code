@@ -658,8 +658,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     isRecordingDictation ||
     voiceInput.state.phase === "transcribing" ||
     voiceInput.state.phase === "post-processing";
-  // The dictation panel shows the level itself.
-  const showDictationLevel = dictating && !hasDictationPanel;
+  // The dictation panel shows the level itself. It reads the native recorder, which a raw audio
+  // recording does not use.
+  const usesDictationPanel = hasDictationPanel && !voiceInput.rawAudio;
+  const showDictationLevel = dictating && !usesDictationPanel;
   // The spoken message is the content, so Send takes the slot an empty draft gives to Stop or Resume.
   const dictationOwnsSend = isRecordingDictation || voiceInput.sendPending;
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
@@ -1101,7 +1103,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
       >
-        {voiceInput.isBusy && hasDictationPanel ? (
+        {voiceInput.isBusy && usesDictationPanel ? (
           <ComposerDictationPanel voice={voiceInput} statusLabel={voicePresentation.statusLabel} />
         ) : null}
         {props.draftControls}
