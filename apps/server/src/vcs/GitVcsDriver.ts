@@ -101,6 +101,8 @@ export interface ExecuteGitResult {
   readonly stderr: string;
   readonly stdoutTruncated: boolean;
   readonly stderrTruncated: boolean;
+  /** Set when `stdout` was decoded from another encoding, so its paths cannot be fed back to Git. */
+  readonly stdoutInvalidUtf8?: boolean;
 }
 
 export class GitNothingToCommitError extends Schema.TaggedError<GitNothingToCommitError>()(

@@ -6600,6 +6600,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
+        // Staged, so there are lines to count while diff-files lists only stale entries.
+        yield* writeTextFile(cwd, "README.md", "changed\n");
+        yield* git(cwd, ["add", "README.md"]);
         yield* fileSystem.utimes(path.join(cwd, "README.md"), 1_000_000_000, 1_000_000_000);
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
         const staleAtRead: string[] = [];
@@ -6625,6 +6628,141 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* driver.statusDetailsLocal(cwd);
 
         assert.deepStrictEqual(staleAtRead, ["", ""]);
+      }),
+    );
+
+    it.effect("counts lines only in the files that status or the branch's commits list", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* writeTextFile(cwd, "untouched.txt", "same\n");
+        yield* writeTextFile(cwd, "deleted.txt", "one\ntwo\n");
+        yield* writeTextFile(cwd, "old [1].txt", "one\ntwo\nthree\nfour\n");
+        yield* writeTextFile(cwd, "nested/edited.txt", "one\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "base"]);
+        yield* git(cwd, ["checkout", "-b", "feature/totals"]);
+        yield* writeTextFile(cwd, "committed.txt", "red\ngreen\nblue\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "committed"]);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const counted: string[][] = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command) && command.args.includes("--numstat")) {
+            counted.push(
+              command.args
+                .slice(command.args.indexOf("--") + 1)
+                .map((arg) => String(arg).replace(":(top,literal)", ""))
+                .toSorted(),
+            );
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        const clean = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.deepStrictEqual(clean.workingTree.files, []);
+        assert.deepStrictEqual(clean.branchChanges, {
+          baseRef: "main",
+          insertions: 3,
+          deletions: 0,
+        });
+        assert.deepStrictEqual(counted, [["committed.txt"]]);
+
+        counted.length = 0;
+        yield* git(cwd, ["mv", "old [1].txt", "new [1].txt"]);
+        yield* git(cwd, ["rm", "deleted.txt"]);
+        yield* writeTextFile(cwd, "nested/edited.txt", "one\ntwo\n");
+        yield* writeTextFile(cwd, "untracked.txt", "new\nfile\n");
+        // From a subdirectory, where relative pathspecs would match nothing.
+        const path = yield* Path.Path;
+        const changed = yield* driver.statusDetailsLocal(path.join(cwd, "nested"), {
+          includeBranchChanges: true,
+        });
+        const tracked = ["deleted.txt", "nested/edited.txt", "new [1].txt", "old [1].txt"];
+        assert.deepStrictEqual(counted, [
+          tracked,
+          ["committed.txt", ...tracked, "untracked.txt"].toSorted(),
+        ]);
+        assert.deepStrictEqual(
+          [changed.workingTree.insertions, changed.workingTree.deletions],
+          [1, 2],
+        );
+        assert.deepStrictEqual(changed.branchChanges, {
+          baseRef: "main",
+          insertions: 6,
+          deletions: 2,
+        });
+      }),
+    );
+
+    // Both go straight into the index: macOS cannot create the first, and the second need not exist.
+    it.effect.each([
+      // Latin-1, which also decodes as GB18030.
+      { kind: "is not UTF-8", name: Buffer.from("caf\xe9s.txt", "latin1") },
+      // macOS Git composes this in its arguments, so it cannot be named there.
+      { kind: "has a decomposed accent", name: Buffer.from("cafe\u0301s.txt") },
+    ])("counts every file when a changed name $kind", ({ name }) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* writeTextFile(cwd, "lines.txt", "one\ntwo\nthree\n");
+        const blob = yield* git(cwd, ["hash-object", "-w", "lines.txt"]);
+        yield* git(cwd, ["add", "."]);
+        const stage = (entry: string) =>
+          Effect.sync(() =>
+            NodeChildProcess.execFileSync("git", ["update-index", "--index-info"], {
+              cwd,
+              input: Buffer.concat([Buffer.from(`${entry}\t`), name, Buffer.from("\n")]),
+            }),
+          );
+        yield* stage(`100644 ${blob}`);
+        yield* git(cwd, ["commit", "-m", "odd name"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const missing = yield* driver.statusDetailsLocal(cwd);
+        assert.deepStrictEqual(
+          [missing.workingTree.insertions, missing.workingTree.deletions],
+          [0, 3],
+        );
+
+        yield* git(cwd, ["checkout", "-b", "feature/odd-name"]);
+        yield* stage(`0 ${"0".repeat(40)}`);
+        yield* git(cwd, ["commit", "-m", "remove odd name"]);
+        const removed = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.deepStrictEqual(removed.workingTree.files, []);
+        assert.deepStrictEqual(removed.branchChanges, {
+          baseRef: "main",
+          insertions: 0,
+          deletions: 3,
+        });
+      }),
+    );
+
+    it.effect("counts every file when too many changed to name", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const files = Array.from({ length: 129 }, (_, index) => `${index}.txt`);
+        const writeAll = (contents: string) =>
+          Effect.forEach(files, (file) => writeTextFile(cwd, file, contents), {
+            concurrency: 32,
+            discard: true,
+          });
+        yield* writeAll("one\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "files"]);
+        yield* writeAll("one\ntwo\n");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const status = yield* driver.statusDetailsLocal(cwd);
+
+        assert.lengthOf(status.workingTree.files, 129);
+        assert.strictEqual(status.workingTree.insertions, 129);
       }),
     );
 
@@ -6783,8 +6921,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* writeTextFile(cwd, "README.md", "changed\n");
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
         const refreshing = yield* Deferred.make<void>();
-        const reading = yield* Deferred.make<void>();
-        let readers = 0;
+        const readingStatus = yield* Deferred.make<void>();
+        const readingNumstat = yield* Deferred.make<void>();
         // Each command takes 20 seconds of its 30, as a slow clean filter makes it.
         const spawner = ChildProcessSpawner.make((command) => {
           if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
@@ -6802,7 +6940,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           if (!["status", "diff-index"].some((name) => command.args.includes(name))) {
             return delegate.spawn(command);
           }
-          return (++readers === 2 ? Deferred.succeed(reading, undefined) : Effect.void).pipe(
+          return Deferred.succeed(
+            command.args.includes("status") ? readingStatus : readingNumstat,
+            undefined,
+          ).pipe(
             Effect.andThen(Effect.sleep("20 seconds")),
             Effect.andThen(delegate.spawn(command)),
           );
@@ -6814,7 +6955,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const fiber = yield* driver.statusDetailsLocal(cwd).pipe(Effect.forkScoped);
         yield* Deferred.await(refreshing);
         yield* TestClock.adjust("20 seconds");
-        yield* Deferred.await(reading);
+        yield* Deferred.await(readingStatus);
+        yield* TestClock.adjust("20 seconds");
+        yield* Deferred.await(readingNumstat);
         yield* TestClock.adjust("20 seconds");
         const status = yield* Fiber.join(fiber);
 
@@ -7032,7 +7175,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             deletions: 0,
           });
           assert.deepStrictEqual(untrackedScanRoots, []);
-          assert.equal(numstatReads, 1, "the branch and worktree share the same base");
+          assert.equal(numstatReads, 0, "a clean worktree on its base has no lines to count");
           yield* Effect.forEach(
             Array.from({ length: 1_001 }, (_, index) => `bulk[1]/${index}.txt`),
             (file) => writeTextFile(cwd, file, "one\ntwo\n"),
