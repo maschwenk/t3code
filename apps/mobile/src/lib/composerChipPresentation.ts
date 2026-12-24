@@ -50,6 +50,7 @@ const CONTEXT_CHIP_PRESENTATIONS = {
   },
   // A machine: the record carries only its identity, so every machine wears one glyph.
   environment: { accent: "#3f9a4f", icon: "server" },
+  location: { accent: "#0090cd", icon: "map-pin" },
   // An earlier response the message replies to. Mobile shows it as a plain labelled chip.
   response: { accent: "#7f8793", icon: null },
 } as const satisfies Record<string, ContextChipPresentation>;

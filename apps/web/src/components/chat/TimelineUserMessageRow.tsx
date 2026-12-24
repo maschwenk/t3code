@@ -5,6 +5,7 @@ import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { findRevealRef } from "./markdownFindContext";
 import {
+  type ComposerContextId,
   type EnvironmentId,
   isThreadMoveMessage,
   type MessageId,
@@ -99,6 +100,11 @@ import {
   TimelineRowTimestamp,
 } from "./TimelineRowParts";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
+import {
+  readLocationContext,
+  withoutTrailingLocationContext,
+} from "@t3tools/shared/locationContext";
+import { LocationContextChip } from "../LocationContextChip";
 import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
@@ -727,7 +733,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     resolvedContext.text,
     (reference) => reference.label,
   );
-  const promptLink = promptLinkFor(plainText);
+  const promptLink = promptLinkFor(
+    replaceComposerContextReferences(
+      withoutTrailingLocationContext(resolvedContext.text),
+      (reference) => reference.label,
+    ),
+  );
   const foldSummary = folded
     ? composerFileLinksToPlainText(
         plainText
@@ -817,7 +828,24 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     event.clipboardData.setData(COMPOSER_CONTEXT_CLIPBOARD_MIME, fragment);
   };
   const renderContextReference = (reference: ChatMarkdownContextReference) => {
-    const record = asKnownContextRecord(resolvedContext.recordsById.get(reference.contextId));
+    const contextRecord = resolvedContext.recordsById.get(reference.contextId);
+    const location = readLocationContext(contextRecord);
+    if (location) {
+      return (
+        <span data-thread-find-ignore>
+          <LocationContextChip
+            label={reference.label}
+            location={location}
+            copyMarkdown={formatComposerContextReference({
+              kind: reference.kind,
+              contextId: reference.contextId as ComposerContextId,
+              label: reference.label,
+            })}
+          />
+        </span>
+      );
+    }
+    const record = asKnownContextRecord(contextRecord);
     if (record?.kind === "file" && userAudio.some((file) => file.id === record.attachmentId))
       return null;
     const annotationImage =

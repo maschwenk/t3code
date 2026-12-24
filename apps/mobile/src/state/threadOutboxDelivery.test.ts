@@ -411,6 +411,7 @@ describe("thread outbox recovery rollback", () => {
         text: message.text,
         attachments: message.attachments,
         modelSelection: message.modelSelection,
+        excludeLocation: true,
         project: {
           environmentId: message.environmentId,
           projectId: message.creation!.projectId,

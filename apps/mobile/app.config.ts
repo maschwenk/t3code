@@ -489,6 +489,18 @@ const config: ExpoConfig = {
       },
     ],
     [
+      "expo-location",
+      {
+        locationWhenInUsePermission:
+          "Allow T3 Code to add where you are to threads you start on this device.",
+        // Location is read only while the app is open, so iOS never offers "Always".
+        locationAlwaysAndWhenInUsePermission: false,
+        locationAlwaysPermission: false,
+        locationFullAccuracyPermission: false,
+        motionUsagePermission: false,
+      },
+    ],
+    [
       "expo-splash-screen",
       {
         backgroundColor: "#ffffff",

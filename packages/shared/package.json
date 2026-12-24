@@ -392,6 +392,10 @@
       "types": "./src/reviewCommentFormat.ts",
       "import": "./src/reviewCommentFormat.ts"
     },
+    "./locationContext": {
+      "types": "./src/locationContext.ts",
+      "import": "./src/locationContext.ts"
+    },
     "./composerContextLegacy": {
       "types": "./src/composerContextLegacy.ts",
       "import": "./src/composerContextLegacy.ts"

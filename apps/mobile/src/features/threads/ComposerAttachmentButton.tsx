@@ -14,6 +14,11 @@ const MEDIA_MENU_ACTIONS: MenuAction[] = [
   { id: "photos", title: msg("Photo Library"), image: "photo" },
 ];
 const FILES_MENU_ACTION: MenuAction = { id: "files", title: msg("Choose Files"), image: "folder" };
+const LOCATION_MENU_ACTION: MenuAction = {
+  id: "location",
+  title: msg("Current Location"),
+  image: "location",
+};
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -22,6 +27,8 @@ export function ComposerAttachmentButton(props: {
   readonly children?: ReactNode;
   readonly onPickMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickFiles?: () => Promise<void>;
+  /** Absent where only files can be attached. */
+  readonly onAddLocation?: () => Promise<void>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -46,10 +53,11 @@ export function ComposerAttachmentButton(props: {
     </Pressable>
   );
 
-  const actions =
-    props.supportsFiles && props.onPickFiles
-      ? [...MEDIA_MENU_ACTIONS, FILES_MENU_ACTION]
-      : MEDIA_MENU_ACTIONS;
+  const actions = [
+    ...MEDIA_MENU_ACTIONS,
+    ...(props.supportsFiles && props.onPickFiles ? [FILES_MENU_ACTION] : []),
+    ...(props.onAddLocation ? [LOCATION_MENU_ACTION] : []),
+  ];
 
   return (
     <>
@@ -69,6 +77,8 @@ export function ComposerAttachmentButton(props: {
               void props.onPickMedia("library");
             } else if (nativeEvent.event === "files") {
               void props.onPickFiles?.();
+            } else if (nativeEvent.event === "location") {
+              void props.onAddLocation?.();
             }
           }}
         >

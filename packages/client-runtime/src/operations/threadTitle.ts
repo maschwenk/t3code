@@ -3,6 +3,7 @@ import type { M } from "gt-i18n";
 import type { ChatAttachment } from "@t3tools/contracts";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { withoutTrailingLocationContext } from "@t3tools/shared/locationContext";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { truncate } from "@t3tools/shared/String";
 
@@ -35,13 +36,16 @@ function attachedImagesTitle(count: number, resolve: M): string {
 
 export function threadTitleTextFromPrompt(value: string, resolve: M = mFallback): string {
   const imageIds = new Set<string>();
-  const prose = replaceComposerContextReferences(value, (reference) => {
-    if (reference.kind === "image") {
-      imageIds.add(reference.contextId);
-      return "";
-    }
-    return reference.label;
-  });
+  const prose = replaceComposerContextReferences(
+    withoutTrailingLocationContext(value),
+    (reference) => {
+      if (reference.kind === "image") {
+        imageIds.add(reference.contextId);
+        return "";
+      }
+      return reference.label;
+    },
+  );
   return (
     normalizeTitleSeed(modelMentionsAsSlugs(composerFileLinksToPlainText(prose))) ||
     (imageIds.size > 0 ? attachedImagesTitle(imageIds.size, resolve) : "")

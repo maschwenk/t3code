@@ -22,6 +22,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useEnvironments } from "../../state/environments";
+import { requestDeviceLocation } from "../../state/request-device-location";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -362,6 +363,8 @@ export function NewThreadSettingsSection() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const useLastProject =
     AsyncResult.isSuccess(preferences) && preferences.value.useLastProjectForNewThreads !== false;
+  const includeLocation =
+    AsyncResult.isSuccess(preferences) && preferences.value.includeLocationInNewThreads !== false;
 
   return (
     <SettingsSection title={gt`New threads`}>
@@ -372,6 +375,16 @@ export function NewThreadSettingsSection() {
         value={useLastProject}
         onValueChange={(value) => {
           void savePreferences({ useLastProjectForNewThreads: value });
+        }}
+      />
+      <SettingsSwitchRow
+        icon="location"
+        label={gt`Include location`}
+        subtitle={gt`Add where you are to threads you start on this device. Tap it above the composer to leave it out of one thread.`}
+        value={includeLocation}
+        onValueChange={(value) => {
+          void savePreferences({ includeLocationInNewThreads: value });
+          if (value) void requestDeviceLocation();
         }}
       />
     </SettingsSection>

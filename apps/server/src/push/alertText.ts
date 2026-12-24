@@ -1,3 +1,4 @@
+import { withoutTrailingLocationContext } from "@t3tools/shared/locationContext";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type {
   OrchestrationV2TurnItem,
@@ -111,7 +112,9 @@ const make = Effect.gen(function* () {
       const reply = lastFinishedReply(messages, runId);
       const project = yield* projects.get(thread.projectId);
       if (reply === undefined || Option.isNone(project)) return undefined;
-      const request = messages.find((message) => message.id === run.userMessageId)?.text ?? "";
+      const request = withoutTrailingLocationContext(
+        messages.find((message) => message.id === run.userMessageId)?.text ?? "",
+      );
       const { summary } = yield* textGeneration
         .summarizeCompletion({
           cwd: thread.worktreePath ?? project.value.workspaceRoot,

@@ -58,6 +58,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
+import { withNewThreadLocation } from "../../lib/newThreadLocation";
 
 import {
   clearComposerDraftContent,
@@ -82,6 +83,7 @@ import {
   useRemoteEnvironmentRuntime,
 } from "../../state/use-remote-environment-registry";
 import { useNewTaskFlow } from "./new-task-flow-provider";
+import { useNewThreadLocation } from "./useNewThreadLocation";
 import {
   nextEnvironmentId,
   useHardwareKeyboardCommand,
@@ -180,6 +182,8 @@ export function NewTaskDraftScreen(props: {
   const flowKey = newTaskFlowKey(currentRoute);
   const { getShare, isLoading: isIncomingShareInboxLoading } = useIncomingShare();
   const { projectScopes, selectedProject, selectedProjectKey, setProject } = flow;
+  const { location, remove: removeLocation } = useNewThreadLocation(flow.draftKey);
+  const locationLabel = location?.placeName ?? gt`Current location`;
   // selectedProject falls back to the environment's first project; remember only a chosen one.
   useRememberThreadProject(
     selectedProject &&
@@ -698,12 +702,19 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
-    const message = flow.buildPendingTaskMessage(creationMetadata, {
+    const draftMessage = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
     });
-    if (!message) {
+    if (!draftMessage) {
       return null;
     }
+    const message = location
+      ? withNewThreadLocation(draftMessage, {
+          location,
+          label: locationLabel,
+          sentAt: Date.now(),
+        })
+      : draftMessage;
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
     flow.setSubmitting(true);
     const queued = await settlePromise(() => enqueueThreadOutboxMessage(message));
@@ -934,7 +945,7 @@ export function NewTaskDraftScreen(props: {
   const offersRepositoryChoice =
     startsNewWorktree && (flow.worktreeRepositoryChoices?.length ?? 0) > 0;
   const workspaceControls = (
-    <View className="flex-row flex-wrap items-center gap-x-1 px-2">
+    <>
       <ComposerInlineControl
         accessibilityHint={
           flow.workspaceMode === "local"
@@ -997,8 +1008,30 @@ export function NewTaskDraftScreen(props: {
           />
         </View>
       )}
-    </View>
+    </>
   );
+  const locationControl = location ? (
+    <View className="min-w-0 shrink">
+      <ComposerInlineControl
+        accessibilityHint={gt`Leaves your location out of this thread`}
+        accessibilityLabel={gt`Location: ${{ place: locationLabel }}`}
+        disabled={isComposerInteractionLocked}
+        icon="location"
+        label={locationLabel}
+        maxWidth="100%"
+        onPress={removeLocation}
+        showChevron={false}
+        suffix={
+          <SymbolView
+            name="xmark"
+            size={10}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        }
+      />
+    </View>
+  ) : null;
 
   const draftControls = (viewportHeight: number) => (
     <View className="pb-1">
@@ -1027,7 +1060,12 @@ export function NewTaskDraftScreen(props: {
         </View>
       ) : null}
       {viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? contextControls : null}
-      {flow.canChooseWorkspace ? workspaceControls : null}
+      {flow.canChooseWorkspace || locationControl ? (
+        <View className="flex-row flex-wrap items-center gap-x-1 px-2">
+          {flow.canChooseWorkspace ? workspaceControls : null}
+          {locationControl}
+        </View>
+      ) : null}
     </View>
   );
 

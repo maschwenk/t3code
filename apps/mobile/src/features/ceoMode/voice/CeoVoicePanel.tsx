@@ -93,7 +93,8 @@ export function CeoVoicePanel(props: {
           {gt`The voice is still on: ${{ title: props.voiceCardTitle }}`}
         </AppText>
       )}
-      {action === null ? null : (
+      {action === null ||
+      (action.actionId !== null && !props.undoableIds.has(action.actionId)) ? null : (
         <CeoVoiceActionRow
           key={action.key}
           action={action}

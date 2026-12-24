@@ -5,6 +5,7 @@ import * as Dialog from "./ui/Dialog";
 import { useOpenPullRequest } from "../native/useOpenPullRequest";
 import { SourceFileSurface } from "../features/files/SourceFileSurface";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
+import { readLocationContext } from "@t3tools/shared/locationContext";
 import type {
   ComposerContextRecord,
   ElementContextSource,
@@ -214,6 +215,7 @@ export function ComposerContextSheet(props: {
     ).changeRequest,
   );
   const terminal = record?.kind === "terminal" && !("payload" in record) ? record : null;
+  const location = readLocationContext(record);
   return (
     <Sheet title={terminal?.terminalLabel ?? props.label} onClose={props.onClose}>
       <ScrollView
@@ -241,6 +243,23 @@ export function ComposerContextSheet(props: {
               the original message or remove it.
             </T>
           </Text>
+        ) : location ? (
+          <>
+            <ContextField label={gt`Nearest address`} value={location.nearestAddress} />
+            <ContextField
+              label={gt({ context: "latitude and longitude" })`Coordinates`}
+              value={`${location.latitude}, ${location.longitude}`}
+              code
+            />
+            <ContextField
+              label={gt({ context: "how exact a location is" })`Accuracy`}
+              value={
+                location.accuracyMeters === null
+                  ? null
+                  : gt`Within ${{ meters: location.accuracyMeters }} m`
+              }
+            />
+          </>
         ) : "payload" in record ? (
           <Text className="text-foreground">
             <T>

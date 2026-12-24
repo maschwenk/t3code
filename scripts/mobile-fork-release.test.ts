@@ -26,12 +26,16 @@ it("builds and publishes from the release file, not the shell's app-config varia
   });
 });
 
-it("retries a failed phone build of the same commit hourly, three times in all", () => {
+it("stops after three failed phone builds unless prebuild made no workspace", () => {
   const failed = (count: number) => ({ commit: "abc", count, lastAt: "2026-12-01T03:00:00.000Z" });
   expect(shouldBuild(undefined, "abc", Date.parse("2026-12-01T03:01:00Z"))).toBe(true);
   expect(shouldBuild(failed(1), "abc", Date.parse("2026-12-01T03:30:00Z"))).toBe(false);
   expect(shouldBuild(failed(1), "abc", Date.parse("2026-12-01T04:00:00Z"))).toBe(true);
   expect(shouldBuild(failed(3), "abc", Date.parse("2026-12-02T03:00:00Z"))).toBe(false);
+  // A repaired Mac can recover without a new commit if Xcode never got a workspace.
+  const missingWorkspace = { ...failed(3), missingWorkspace: true };
+  expect(shouldBuild(missingWorkspace, "abc", Date.parse("2026-12-02T02:59:59Z"))).toBe(false);
+  expect(shouldBuild(missingWorkspace, "abc", Date.parse("2026-12-02T03:00:00Z"))).toBe(true);
   // A new commit on main starts over.
   expect(shouldBuild(failed(3), "def", Date.parse("2026-12-01T03:01:00Z"))).toBe(true);
 });

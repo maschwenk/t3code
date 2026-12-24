@@ -67,6 +67,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
+import { insertDraftLocation } from "../../state/draft-location";
 import {
   ComposerAttachmentStrip,
   ComposerAttachmentThumbnail,
@@ -1031,6 +1032,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 supportsFiles={props.serverConfig !== null}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                onAddLocation={() => insertDraftLocation(composerDraftKey)}
               />
               <Animated.View
                 className="min-w-0 flex-1"

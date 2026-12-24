@@ -573,6 +573,73 @@ export const make = Effect.gen(function* () {
     return [] as ReadonlyArray<string>;
   });
 
+  const queryDnsJson = Effect.fnUntraced(function* (
+    endpoint: string,
+    name: string,
+    type: "SRV" | "A" | "AAAA",
+  ) {
+    return yield* httpClient
+      .get(endpoint, {
+        urlParams: { name, type },
+        headers: { accept: "application/dns-json" },
+      })
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(DnsJsonResponse)),
+        Effect.scoped,
+        Effect.withTracerEnabled(false),
+        Effect.timeoutOption(EDGE_DISCOVERY_DOH_TIMEOUT),
+        Effect.map(Option.getOrNull),
+        Effect.orElseSucceed(() => null),
+      );
+  });
+
+  const resolveEdgeTargetAddrs = Effect.fnUntraced(function* (
+    endpoint: string,
+    record: EdgeSrvRecord,
+    recordType: "A" | "AAAA",
+  ) {
+    const response = yield* queryDnsJson(endpoint, record.target, recordType);
+    if (!response || response.Status !== 0 || !response.Answer) {
+      return [] as ReadonlyArray<string>;
+    }
+    const expectedType = recordType === "AAAA" ? DNS_RECORD_TYPE_AAAA : DNS_RECORD_TYPE_A;
+    const addrs: Array<string> = [];
+    for (const answer of response.Answer) {
+      if (answer.type !== expectedType) continue;
+      const ip = answer.data.trim();
+      if (recordType === "AAAA") {
+        if (NodeNet.isIPv6(ip)) addrs.push(`[${ip}]:${record.port}`);
+      } else if (NodeNet.isIPv4(ip)) {
+        addrs.push(`${ip}:${record.port}`);
+      }
+    }
+    return addrs;
+  });
+
+  const resolveFallbackEdgeAddresses = Effect.fnUntraced(function* () {
+    const recordTypes: ReadonlyArray<"A" | "AAAA"> =
+      edgeIpVersion === "6" ? ["AAAA"] : edgeIpVersion === "4" ? ["A"] : ["A", "AAAA"];
+    for (const endpoint of EDGE_DISCOVERY_DOH_ENDPOINTS) {
+      const srvResponse = yield* queryDnsJson(endpoint, EDGE_DISCOVERY_SRV_NAME, "SRV");
+      if (!srvResponse || srvResponse.Status !== 0 || !srvResponse.Answer) continue;
+      const srvRecords = parseEdgeSrvAnswers(srvResponse.Answer);
+      if (srvRecords.length === 0) continue;
+      for (const recordType of recordTypes) {
+        const groups = yield* Effect.forEach(
+          srvRecords,
+          (record) => resolveEdgeTargetAddrs(endpoint, record, recordType),
+          { concurrency: 2 },
+        );
+        const interleaved = interleaveEdgeAddrs(groups);
+        if (interleaved.length > 0) {
+          return interleaved;
+        }
+      }
+    }
+    return [] as ReadonlyArray<string>;
+  });
+
   // Lives until connector exit and starts replacements; avoid nested lifetime spans.
   const superviseConnector = Effect.fnUntraced(
     function* (connector: ActiveConnector) {
@@ -1070,6 +1137,13 @@ export const make = Effect.gen(function* () {
             }
             if (isQuicRegistrationTimeoutOutput(line)) {
               return noteQuicStartupFailure(connector).pipe(
+                Effect.andThen(
+                  Effect.logWarning("Relay client reported a transport warning", attributes),
+                ),
+              );
+            }
+            if (isEdgeDiscoveryDnsFailureOutput(line)) {
+              return Ref.set(connector.dnsDiscoveryFailed, true).pipe(
                 Effect.andThen(
                   Effect.logWarning("Relay client reported a transport warning", attributes),
                 ),

@@ -30,6 +30,7 @@ import IconBrain from "@tabler/icons-react-native/IconBrain";
 import IconCamera from "@tabler/icons-react-native/IconCamera";
 import IconCar from "@tabler/icons-react-native/IconCar";
 import IconChartBar from "@tabler/icons-react-native/IconChartBar";
+import IconCurrentLocation from "@tabler/icons-react-native/IconCurrentLocation";
 import IconCheck from "@tabler/icons-react-native/IconCheck";
 import IconCloud from "@tabler/icons-react-native/IconCloud";
 import IconChevronDown from "@tabler/icons-react-native/IconChevronDown";
@@ -191,6 +192,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   brain: IconBrain,
   "cable.connector": IconPlug,
   camera: IconCamera,
+  location: IconCurrentLocation,
   car: IconCar,
   "chart.bar.xaxis": IconChartBar,
   checkmark: IconCheck,

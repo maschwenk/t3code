@@ -1488,6 +1488,30 @@ describe("mobile composer drafts", () => {
     });
   });
 
+  it("keeps a location the user removed off the draft until it is sent", () => {
+    const key = createNewTaskDraft({
+      environmentId: EnvironmentId.make("environment-1"),
+      projectId: ProjectId.make("project-1"),
+    });
+    setComposerDraftText(key, "leave me out of it");
+    updateComposerDraftSettings(key, { excludeLocation: true, runtimeMode: "approval-required" });
+    retargetNewTaskDraft(key, {
+      environmentId: EnvironmentId.make("environment-2"),
+      projectId: ProjectId.make("project-2"),
+    });
+    const saved = JSON.parse(
+      JSON.stringify({ schemaVersion: 1, drafts: { [key]: getComposerDraftSnapshot(key) } }),
+    );
+    expect(decodePersistedComposerState(saved).drafts[key]?.excludeLocation).toBe(true);
+
+    clearComposerDraftContent(key);
+    expect(getComposerDraftSnapshot(key)).toEqual({
+      text: "",
+      attachments: [],
+      runtimeMode: "approval-required",
+    });
+  });
+
   it("flush waits for pending hydration instead of clobbering disk", async () => {
     vi.useFakeTimers();
     composerDraftFileMocks.setDocument({
