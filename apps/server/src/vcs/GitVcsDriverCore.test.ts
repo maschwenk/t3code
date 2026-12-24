@@ -6699,7 +6699,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("counts every file when a changed name is not UTF-8", () =>
+    // Both go straight into the index: macOS cannot create the first, and the second need not exist.
+    it.effect.each([
+      // Latin-1, which also decodes as GB18030.
+      { kind: "is not UTF-8", name: Buffer.from("caf\xe9s.txt", "latin1") },
+      // macOS Git composes this in its arguments, so it cannot be named there.
+      { kind: "has a decomposed accent", name: Buffer.from("cafe\u0301s.txt") },
+    ])("counts every file when a changed name $kind", ({ name }) =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
@@ -6707,17 +6713,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* writeTextFile(cwd, "lines.txt", "one\ntwo\nthree\n");
         const blob = yield* git(cwd, ["hash-object", "-w", "lines.txt"]);
         yield* git(cwd, ["add", "."]);
-        // "caf\xe9s.txt" is Latin-1, which also decodes as GB18030. It goes straight into the
-        // index because macOS cannot create the file.
         const stage = (entry: string) =>
           Effect.sync(() =>
             NodeChildProcess.execFileSync("git", ["update-index", "--index-info"], {
               cwd,
-              input: Buffer.from(`${entry}\tcaf\xe9s.txt\n`, "latin1"),
+              input: Buffer.concat([Buffer.from(`${entry}\t`), name, Buffer.from("\n")]),
             }),
           );
         yield* stage(`100644 ${blob}`);
-        yield* git(cwd, ["commit", "-m", "legacy name"]);
+        yield* git(cwd, ["commit", "-m", "odd name"]);
         const driver = yield* GitVcsDriver.GitVcsDriver;
 
         const missing = yield* driver.statusDetailsLocal(cwd);
@@ -6726,9 +6730,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           [0, 3],
         );
 
-        yield* git(cwd, ["checkout", "-b", "feature/legacy-name"]);
+        yield* git(cwd, ["checkout", "-b", "feature/odd-name"]);
         yield* stage(`0 ${"0".repeat(40)}`);
-        yield* git(cwd, ["commit", "-m", "remove legacy name"]);
+        yield* git(cwd, ["commit", "-m", "remove odd name"]);
         const removed = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
         assert.deepStrictEqual(removed.workingTree.files, []);
         assert.deepStrictEqual(removed.branchChanges, {

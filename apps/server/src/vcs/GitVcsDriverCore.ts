@@ -564,8 +564,9 @@ function changedTrackedPaths(
 }
 
 /**
- * Pathspecs matching exactly `paths` from the repository root, or undefined when there are too many:
- * this bounds matching work and stays below Windows' command-line limit.
+ * Pathspecs matching exactly `paths` from the repository root. Undefined when there are too many,
+ * which bounds matching work and stays below Windows' command-line limit, or when macOS Git would
+ * look for another name: it composes decomposed accents in its arguments, but not in the index.
  */
 function literalPathspecs(paths: Iterable<string>): ReadonlyArray<string> | undefined {
   const pathspecs: string[] = [];
@@ -573,6 +574,7 @@ function literalPathspecs(paths: Iterable<string>): ReadonlyArray<string> | unde
   for (const filePath of paths) {
     length += filePath.length + 16;
     if (pathspecs.length === 128 || length >= 8_000) return undefined;
+    if (filePath !== filePath.normalize("NFC")) return undefined;
     pathspecs.push(`:(top,literal)${filePath}`);
   }
   return pathspecs;
@@ -1590,7 +1592,7 @@ const collectOutput = Effect.fnUntraced(function* (
   return {
     text: decodeGitText(output, truncated),
     truncated,
-    invalidUtf8: !NodeBuffer.isUtf8(output),
+    invalidUtf8: !isUtf8Line(output, truncated),
   };
 });
 
