@@ -1839,8 +1839,8 @@ export const make = Effect.gen(function* () {
       }),
     ),
   );
-  const legacyHosts = yield* Cache.makeWith(
-    Effect.fn("GitHubPullRequestApi.detectLegacySchema")(function* (host: string) {
+  const enterpriseSchemas = yield* Cache.makeWith(
+    Effect.fn("GitHubPullRequestApi.detectEnterpriseSchema")(function* (host: string) {
       const version = yield* api.rest({ host, operation: "getGitHubVersion", path: "meta" }).pipe(
         Effect.map(
           ({ headers, body }) =>
@@ -1850,26 +1850,36 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const release = version?.trim().match(/^(\d+)\.(\d+)(?:\.|$)/);
-      if (release) return Number(release[1]) === 3 && Number(release[2]) < 12;
+      if (release) {
+        const [major, minor] = [Number(release[1]), Number(release[2])];
+        return {
+          legacy: major === 3 && minor < 12,
+          mergeRules: major > 3 || (major === 3 && minor >= 22),
+        };
+      }
 
       // A proxy may block /meta while allowing GraphQL.
       const schema = yield* client
         .PullRequestSchema({})
         .pipe(GitHubGraphQlClient.call({ host, operation: "getPullRequestSchema" }));
-      return schema.__type === null;
+      return { legacy: schema.__type === null, mergeRules: false };
     }),
     {
       capacity: 128,
       timeToLive: (exit) => (exit._tag === "Failure" ? 0 : "1 hour"),
     },
   );
-  const isLegacy = Effect.fn("GitHubPullRequestApi.isLegacy")(function* (host: string) {
-    if (isCloud(host)) return false;
+  const schemaOf = Effect.fn("GitHubPullRequestApi.schemaOf")(function* (host: string) {
+    if (isCloud(host)) return { legacy: false, mergeRules: true };
     // If both probes fail, preserve the existing modern behavior without caching that guess.
-    return yield* Cache.get(legacyHosts, normalizeHost(host)).pipe(
-      Effect.orElseSucceed(() => false),
+    return yield* Cache.get(enterpriseSchemas, normalizeHost(host)).pipe(
+      Effect.orElseSucceed(() => ({ legacy: false, mergeRules: false })),
     );
   });
+  const isLegacy = (host: string) => Effect.map(schemaOf(host), ({ legacy }) => legacy);
+  /** Whether the host says which checks are required and when a merge queue drops a PR. */
+  const reportsMergeRules = (host: string) =>
+    Effect.map(schemaOf(host), ({ mergeRules }) => mergeRules);
 
   const compareEnterpriseBase = Effect.fn("GitHubPullRequestApi.compareEnterpriseBase")(function* (
     input: {
@@ -1915,6 +1925,7 @@ export const make = Effect.gen(function* () {
     first: NonNullable<ReturnType<typeof toPullRequestCheckContextsPage>>,
   ) {
     const { owner, name } = parseRepositorySelector(input.repository);
+    const required = yield* reportsMergeRules(input.host);
     const contexts = [...first.contexts];
     let after = first.nextCursor;
     for (let page = 1; after !== null && page < CHECK_CONTEXT_PAGES; page++) {
@@ -1922,7 +1933,7 @@ export const make = Effect.gen(function* () {
         owner,
         name,
         number: input.number,
-        required: isCloud(input.host),
+        required,
         after,
       };
       const result = yield* legacy
@@ -2087,7 +2098,7 @@ export const make = Effect.gen(function* () {
       allowReserve: yield* SourceControlRateLimit.Interactive,
     };
     const githubDotCom = input.host.toLowerCase() === "github.com";
-    const legacy = yield* isLegacy(input.host);
+    const { legacy, mergeRules } = yield* schemaOf(input.host);
     const key = yield* refusalKey(input);
     const reviewerKey = `${key}\0${input.number}`;
     const readCore = Effect.fn("GitHubPullRequestApi.readCore")(function* (
@@ -2096,12 +2107,11 @@ export const make = Effect.gen(function* () {
     ) {
       const common = { owner, name, number: input.number, requestedReviewers, detailedChecks };
       if (legacy) return yield* client.PullRequestCoreLegacy(common);
-      const cloud = isCloud(input.host);
       const variables = {
         ...common,
         headRef: `refs/pull/${input.number}/head`,
-        required: cloud,
-        mergeQueue: cloud,
+        required: mergeRules,
+        mergeQueue: mergeRules,
       };
       return yield* githubDotCom
         ? client
@@ -2526,12 +2536,12 @@ export const make = Effect.gen(function* () {
     (input) => {
       const lookup = pullRequestLookup(input);
       if (lookup === null) return Effect.succeed(null);
-      return isLegacy(input.host).pipe(
-        Effect.flatMap((legacy) =>
+      return schemaOf(input.host).pipe(
+        Effect.flatMap(({ legacy, mergeRules }) =>
           legacy
             ? GraphQLResolver.request(lookup, legacyWatchFingerprintResolver)
             : GraphQLResolver.request(
-                { ...lookup, mergeQueue: isCloud(input.host) },
+                { ...lookup, mergeQueue: mergeRules },
                 watchFingerprintResolver,
               ),
         ),

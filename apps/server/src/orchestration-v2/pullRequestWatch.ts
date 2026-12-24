@@ -8,7 +8,10 @@ import type {
   PullRequestComment,
   PullRequestDetail,
 } from "@t3tools/contracts/pullRequest";
-import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
+import type {
+  ThreadPullRequestUntold,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts/threadPullRequest";
 import {
   threadPullRequestKeysEqual,
   threadPullRequestsOf,
@@ -87,6 +90,8 @@ export type PullRequestWatchChange =
 
 export interface PullRequestWatchReport {
   readonly changes: ReadonlyArray<PullRequestWatchChange>;
+  /** What earlier reads and this one kept quiet. A wake tells it, so `next` then drops it. */
+  readonly untold?: ThreadPullRequestUntold | undefined;
   readonly next: ThreadPullRequestWatch;
   readonly exhausted: boolean;
 }
@@ -177,6 +182,51 @@ function isReviewAcknowledgement(
   return failures === null || (reported?.remarkId === remark.id && reported.digest === failures);
 }
 
+const QUALIFIERS =
+  "(?:(?:new|major|minor|critical|blocking|actionable|significant|security|high|medium|low|open|unresolved|or|and),? ){0,5}";
+const CLEAN_RESULT = new RegExp(
+  `\\b(?:no|zero|0) ${QUALIFIERS}(?:findings?|issues?|problems?|concerns?|bugs?|comments?|errors?|failures?)\\b` +
+    `|\\b(?:didn['’]t|did not) find any ${QUALIFIERS}(?:issues|problems|bugs)\\b`,
+  "gi",
+);
+const TROUBLE =
+  /\b\d+ (?:[\w-]+ ){0,3}?(?:findings?|issues?|problems?|concerns?|bugs?|comments?|errors?|failures?)\b|\b(?:fail(?:s|ed|ing|ures?)?|errors?|blocked|unresolved|timed out|incomplete|partial(?:ly)?|cancell?ed|action (?:needed|required)|changes requested)\b|❌|🔴/i;
+
+/**
+ * News from a bot that leaves the agent nothing to do: an approval, a review that found nothing,
+ * or a comment a CI workflow posted. Anything not plainly clean stays news. Judged on the text a
+ * wake would show.
+ */
+function isRoutineBotRemark(remark: PullRequestComment): boolean {
+  if (remark.author === null || remark.kind === "review-comment") return false;
+  if (remark.author.isBot !== true && !remark.author.login.endsWith("[bot]")) return false;
+  const verdict = verdictOf(remark);
+  if (verdict !== null) return verdict === "approved" && remark.approvalConfirmed !== false;
+  if (TROUBLE.test(snippet(remark.body).replaceAll(CLEAN_RESULT, " "))) return false;
+  // Only the headline is a verdict. Further down, "no errors" can be part of a request.
+  const [headline = ""] = visibleText(remark.body).trim().split("\n");
+  return (
+    headline.replaceAll(CLEAN_RESULT, "") !== headline ||
+    (botLogin(remark) === "github-actions" && headline !== "")
+  );
+}
+
+function withUntold(
+  untold: ThreadPullRequestUntold | undefined,
+  remarks: ReadonlyArray<PullRequestComment>,
+): ThreadPullRequestUntold | undefined {
+  if (remarks.length === 0) return untold;
+  // A bot that edits its one comment has said one thing, so the new line replaces the old.
+  const edited = (line: string) =>
+    remarks.some((remark) => remark.url !== null && line.endsWith(` ${remark.url}`));
+  const kept = (untold?.lines ?? []).filter((line) => !edited(line));
+  const dropped = (untold?.lines.length ?? 0) - kept.length;
+  return {
+    total: (untold?.total ?? 0) - dropped + remarks.length,
+    lines: [...kept, ...remarks.map(remarkLine)].slice(-LISTED_ITEMS),
+  };
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
@@ -189,6 +239,7 @@ export function evaluatePullRequestWatch(
     | "author"
     | "rebaseRequired"
     | "mergeQueueRemoval"
+    | "reviewDecision"
   >,
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
@@ -405,7 +456,13 @@ export function evaluatePullRequestWatch(
     if (digest !== null) reportedPreMergeFailures = { remarkId: remark.id, digest };
     else if (reportedPreMergeFailures?.remarkId === remark.id) reportedPreMergeFailures = undefined;
   }
-  if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
+  // An agent that stays to merge after approval waits for exactly this verdict, bot or not.
+  const awaitedApproval = watch.until === "merged" && detail.reviewDecision === "approved";
+  const isQuiet = (remark: PullRequestComment) =>
+    isRoutineBotRemark(remark) && !(awaitedApproval && verdictOf(remark) === "approved");
+  const news = actionable.filter((remark) => !isQuiet(remark));
+  if (news.length > 0) changes.push({ kind: "remarks", remarks: news });
+  const untold = withUntold(watch.untold, actionable.filter(isQuiet));
   const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
   const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
@@ -450,6 +507,7 @@ export function evaluatePullRequestWatch(
   const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
   return {
     changes,
+    ...(changes.length > 0 && untold !== undefined && { untold }),
     next: {
       startedAt: watch.startedAt,
       headSha,
@@ -461,6 +519,7 @@ export function evaluatePullRequestWatch(
       remarksThrough,
       remarkIds,
       ...(reportedPreMergeFailures !== undefined && { reportedPreMergeFailures }),
+      ...(changes.length === 0 && untold !== undefined && { untold }),
       conflicting,
       rebaseRequired,
       mergeQueueRemovalId,
@@ -555,10 +614,10 @@ function withoutMarkup(body: string): string {
   return parts.join("\n");
 }
 
+const visibleText = (body: string) => withoutMarkup(body.replaceAll(/<!--[\s\S]*?-->/g, " "));
+
 function snippet(body: string): string {
-  const text = withoutMarkup(body.replaceAll(/<!--[\s\S]*?-->/g, " "))
-    .replaceAll(/\s+/g, " ")
-    .trim();
+  const text = visibleText(body).replaceAll(/\s+/g, " ").trim();
   if (text.length <= SNIPPET_LENGTH) return text;
   return `${graphemePrefix(text, SNIPPET_LENGTH - 3)}...`;
 }
@@ -588,6 +647,29 @@ const approvalLines = (
 const failedCheckLine = (check: PullRequestCheck) =>
   `  - ${check.name}${check.status === "failure" ? "" : ` (${check.status})`}${check.url ? ` ${check.url}` : ""}`;
 
+function remarkLine(remark: PullRequestComment): string {
+  const where = remark.path === null ? "" : ` on ${remark.path}`;
+  const body = snippet(remark.body);
+  const verdict = remark.reviewState ?? "reviewed";
+  const said =
+    body.length > 0
+      ? `"${body}"`
+      : remark.approvalConfirmed === false
+        ? `${verdict} (not confirmed as current)`
+        : verdict;
+  return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
+}
+
+function untoldLines(untold: ThreadPullRequestUntold | undefined): ReadonlyArray<string> {
+  if (untold === undefined) return [];
+  const earlier = untold.total - untold.lines.length;
+  return [
+    "- Since the last update, without waking you:",
+    ...(earlier > 0 ? [`  - ${earlier} earlier`] : []),
+    ...untold.lines,
+  ];
+}
+
 function changeLines(
   change: PullRequestWatchChange,
   context: { readonly baseBranch: string; readonly commit: string },
@@ -609,18 +691,7 @@ function changeLines(
     case "remarks":
       return [
         `- ${change.remarks.length} new ${change.remarks.length === 1 ? "comment" : "comments"}:`,
-        ...listed(change.remarks, (remark) => {
-          const where = remark.path === null ? "" : ` on ${remark.path}`;
-          const body = snippet(remark.body);
-          const verdict = remark.reviewState ?? "reviewed";
-          const said =
-            body.length > 0
-              ? `"${body}"`
-              : remark.approvalConfirmed === false
-                ? `${verdict} (not confirmed as current)`
-                : verdict;
-          return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
-        }),
+        ...listed(change.remarks, remarkLine),
       ];
     case "no-checks":
       return [
@@ -750,6 +821,7 @@ function standingLinesOf(text: string): ReadonlyArray<string> {
 export function pullRequestWatchEndMessage(input: {
   readonly number: number;
   readonly url: string;
+  readonly untold?: ThreadPullRequestUntold | undefined;
   readonly detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">;
 }): { readonly text: string; readonly notification: OrchestrationV2Notification } {
   const { detail } = input;
@@ -767,7 +839,9 @@ export function pullRequestWatchEndMessage(input: {
       merged
         ? "Do anything you planned for after the merge, such as checking the deploy, then end your turn."
         : "If it is reopened, call watch_pull_request to watch it again.",
-    ].join(" "),
+    ]
+      .join(" ")
+      .concat(...untoldLines(input.untold).map((line) => `\n${line}`)),
     notification: {
       source: { kind: "monitor" },
       outcome: merged ? "completed" : "updated",
@@ -863,7 +937,7 @@ export function pullRequestWatchMessage(input: {
     text: watchText(
       input.number,
       input.url,
-      [...lines, ...standingLines(input.standing)],
+      [...lines, ...untoldLines(input.report.untold), ...standingLines(input.standing)],
       exhausted,
     ),
     notification: {

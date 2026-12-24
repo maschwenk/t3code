@@ -84,6 +84,13 @@ export const ThreadPullRequestKey = Schema.Struct({
 });
 export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
 
+/** Keeps only the newest lines, so the thread record stays small. */
+export const ThreadPullRequestUntold = Schema.Struct({
+  total: PositiveInt,
+  lines: Schema.Array(Schema.String),
+});
+export type ThreadPullRequestUntold = typeof ThreadPullRequestUntold.Type;
+
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
   headSha: Schema.NullOr(TrimmedNonEmptyString),
@@ -106,6 +113,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   reportedPreMergeFailures: Schema.optional(
     Schema.Struct({ remarkId: TrimmedNonEmptyString, digest: TrimmedNonEmptyString }),
   ),
+  /** News that did not wake the agent, newest last. The next wake tells it. */
+  untold: Schema.optional(ThreadPullRequestUntold),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */

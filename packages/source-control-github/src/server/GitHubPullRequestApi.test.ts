@@ -2279,6 +2279,36 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect.each([
+    { version: "3.21.9", supported: false },
+    { version: "3.22.0", supported: true },
+    { version: "4.0.1", supported: true },
+  ])(
+    "asks Enterprise Server $version for required checks and merge queue removals: $supported",
+    ({ version, supported }) =>
+      Effect.gen(function* () {
+        const host = `rules-${version}.example.com`;
+        mockedMeta.mockReturnValue(
+          Effect.succeed(output("{}", false, false, { "x-github-enterprise-version": version })),
+        );
+        route(["query PullRequestCoreEnterprise", coreResponse()]);
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
+        expect(variablesOf("query PullRequestCoreEnterprise")).toEqual([
+          expect.objectContaining({ required: supported, mergeQueue: supported }),
+        ]);
+
+        const read = yield* cli
+          .getPullRequestWatchFingerprint({ cwd: "/w", repository: "acme/web", host, number: 7 })
+          .pipe(Effect.exit, Effect.forkChild);
+        yield* TestClock.adjust("10 millis");
+        yield* Fiber.join(read);
+        expect(encodeJson(callAt(mockedExecute.mock.calls.length - 1))).toContain(
+          `"_0_mergeQueue":${supported}`,
+        );
+      }),
+  );
+
   it.effect("omits cloud branch fields from GitHub Enterprise detail and write queries", () =>
     Effect.gen(function* () {
       route(

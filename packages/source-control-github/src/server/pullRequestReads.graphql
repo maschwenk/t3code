@@ -48,7 +48,8 @@ query WaitingWorkflowRuns($ids: [ID!]!) {
   }
 }
 
-# Cloud can report required checks. Legacy documents only reference CheckContextBase.
+# Cloud and Enterprise Server 3.22 report required checks. Legacy documents only reference
+# CheckContextBase.
 fragment CheckContext on StatusCheckRollupContext {
   ...CheckContextBase
   ... on StatusContext {

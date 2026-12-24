@@ -1031,6 +1031,93 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
+  it.each([
+    ["an approval", { kind: "review", reviewState: "APPROVED", body: "" }, false],
+    ["a change request", { kind: "review", reviewState: "CHANGES_REQUESTED", body: "" }, true],
+    [
+      "a clean review",
+      { body: "<!-- id -->\n### Review complete · No findings\n\nPasses." },
+      false,
+    ],
+    ["a clean review in prose", { body: "Didn't find any major issues. Nice work!" }, false],
+    ["a review with findings", { body: "### Review complete · 2 findings\n\nNo bugs." }, true],
+    ["a half-clean review", { body: "No security issues. 1 correctness issue below." }, true],
+    ["a request naming errors", { body: "Please fix this.\n\nMake sure no errors leak." }, true],
+    ["missing tests", { body: "There are no tests for error handling." }, true],
+    ["an inline comment", { kind: "review-comment", body: "No issues here." }, true],
+    ["a workflow comment", { login: "github-actions", body: "Preview is ready." }, false],
+    ["a failing workflow comment", { login: "github-actions", body: "Deploy failed." }, true],
+    ["another bot's comment", { body: "Preview is ready." }, true],
+    ["a person's approval", { kind: "review", reviewState: "APPROVED", isBot: false }, true],
+    ["a person's clean review", { body: "No issues, looks good.", isBot: false }, true],
+  ] as const)("wakes for %s from a bot only when it can be acted on", (_, input, wakes) => {
+    const {
+      login = "review-bot",
+      isBot = true,
+      ...overrides
+    } = {
+      login: undefined,
+      isBot: undefined,
+      ...input,
+    };
+    const comment: PullRequestComment = {
+      ...remark(login, "2026-10-02T12:05:00Z"),
+      kind: "issue-comment",
+      path: null,
+      ...overrides,
+      author: { login, name: null, avatarUrl: null, isBot },
+    };
+    const report = evaluatePullRequestWatch(watch(), detail(), [comment]);
+    assert.deepEqual(report.changes, wakes ? [{ kind: "remarks", remarks: [comment] }] : []);
+    // Read either way, so it never comes back as news.
+    assert.equal(report.next.remarksThrough, comment.createdAt);
+    assert.equal(report.next.untold?.total, wakes ? undefined : 1);
+  });
+
+  it("tells quiet bot news once, in the next wake, with an edited comment counted once", () => {
+    const summary = (minute: string, body: string): PullRequestComment => ({
+      ...remark("review-bot[bot]", "2026-10-02T12:01:00Z", body),
+      id: "summary",
+      kind: "issue-comment",
+      path: null,
+      editedAt: `2026-10-02T12:${minute}:00Z`,
+    });
+    const approval = {
+      ...review("review-bot[bot]", "2026-10-02T12:04:00Z", "APPROVED"),
+      url: "https://github.com/o/r/pull/1#approval",
+    };
+    const first = evaluatePullRequestWatch(watch(), detail(), [
+      summary("02", "No findings on the first commit."),
+    ]);
+    const second = evaluatePullRequestWatch(first.next, detail(), [
+      summary("03", "No findings on the second commit."),
+      approval,
+    ]);
+    assert.deepEqual([first.changes, second.changes, second.next.wakes], [[], [], 0]);
+    assert.equal(second.next.untold?.total, 2);
+
+    const failed = detail({ checks: [check("lint", "failure")] });
+    const third = evaluatePullRequestWatch(second.next, failed, noRemarks);
+    const text = wakeText(third, {});
+    assert.include(text, "- Since the last update, without waking you:");
+    assert.include(text, "No findings on the second commit.");
+    assert.include(text, "  - review-bot[bot]: APPROVED https://github.com/o/r/pull/1#approval");
+    assert.notInclude(text, "first commit");
+    assert.isUndefined(third.next.untold);
+  });
+
+  it("wakes for a bot's approval when the agent stays to merge and it was the one needed", () => {
+    const approval: PullRequestComment = review(
+      "review-bot[bot]",
+      "2026-10-02T12:04:00Z",
+      "APPROVED",
+    );
+    const approved = detail({ reviewDecision: "approved" });
+    const changes = (until?: "merged") =>
+      evaluatePullRequestWatch(watch(until && { until }), approved, [approval]).changes.length;
+    assert.deepEqual([changes(), changes("merged")], [0, 1]);
+  });
+
   // regression: an approval 90 seconds before watch_pull_request counted as old, and the
   // checks-passed wake said nothing about it, so the agent kept saying it waited on review
   it("reports an approval from just before the watch began, but not older comments", () => {
