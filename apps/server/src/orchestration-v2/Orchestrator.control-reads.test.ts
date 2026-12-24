@@ -3391,6 +3391,7 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
       verdict?: CompletionNotificationTriage.CompletionVerdict,
       // A restart can stop the server before the worker hears how the run ended.
       worker: "running" | "restarted" = "running",
+      reply = "The survey team replied.",
     ) {
       yield* TestClock.adjust("15 minutes");
       yield* orchestrator.dispatch({
@@ -3415,6 +3416,27 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
       const now = yield* DateTime.now;
       yield* eventSink.write({
         events: [
+          {
+            id: EventId.make(`event:scheduled-check-${name}-reply`),
+            type: "message.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              createdBy: "agent",
+              creationSource: "provider",
+              id: MessageId.make(`message-scheduled-check-${name}-reply`),
+              threadId,
+              runId: run.id,
+              nodeId: null,
+              role: "assistant",
+              text: reply,
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
           outcome === "asked"
             ? {
                 id: EventId.make(`event:scheduled-check-${name}`),
@@ -3456,6 +3478,19 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
     const news = yield* check("news", "completed", { notify: true, quiet: false });
     assert.isNull(news.settledOverride);
     assert.equal(news.unsettleCause, "scheduled_task");
+
+    // A check with no reply has nothing to show, so its thread stays settled.
+    yield* settle("silent");
+    const silent = yield* check(
+      "silent",
+      "completed",
+      { notify: true, quiet: false },
+      "running",
+      " \n",
+    );
+    assert.equal(silent.settledOverride, "settled");
+    yield* recorder.reconcile();
+    assert.equal((yield* projections.getThread(threadId)).settledOverride, "settled");
 
     // A check the model could not judge does not buzz, but still shows up in case it had news.
     yield* settle("unjudged");

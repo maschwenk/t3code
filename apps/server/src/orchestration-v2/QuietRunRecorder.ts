@@ -90,6 +90,11 @@ export const make = Effect.gen(function* () {
         });
       }
       if (quiet || !settled) return;
+      if (outcome === "completed") {
+        const shell = yield* projections.getThreadShell(threadId);
+        // A check that ended without a reply has no news to bring its thread back for.
+        if (shell?.latestRunId === runId && shell.latestRunQuiet === true) return;
+      }
       yield* orchestrator.dispatch({
         type: "thread.scheduled-run.reopen",
         // One per run: once the thread is back, the run has nothing more to say about it.
