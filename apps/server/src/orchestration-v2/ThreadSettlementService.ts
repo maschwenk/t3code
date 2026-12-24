@@ -6,7 +6,7 @@ import {
 import { resolveProjectScripts, settleProjectScript } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
-import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
@@ -660,20 +660,11 @@ export const make = Effect.gen(function* () {
         },
       });
     });
-  // A run seen completing, kept only until the thread's next targeted sweep. A quiet check settles
-  // its thread then or never, so a guard lifted later or a restart does not settle it.
-  const completedRunIds = new Map<ThreadId, RunId>();
 
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
   ) {
-    // Consume before any yield; a completion that arrives during this sweep queues a rerun.
-    const completedRunId = threadId === undefined ? undefined : completedRunIds.get(threadId);
-    if (threadId !== undefined) completedRunIds.delete(threadId);
-    const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
-      isDelegatedAppThread(thread) ||
-      (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
     // A thread that is not a candidate now (still running) must not keep a merged PR's quiet entry.
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
@@ -692,9 +683,11 @@ export const make = Effect.gen(function* () {
           ? "thread_event"
           : "full_sweep";
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
+    // Only delegated threads settle without a rule. Upstream also settles a scheduled check that
+    // returned no reply; the fork leaves that out, so turning the rules off is final.
     const candidates = threads.filter(
       (thread) =>
-        (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
+        (automaticSettlementEnabled || isDelegatedAppThread(thread)) &&
         isAutoSettlementCandidate(thread, nowMs),
     );
     const settlementFromLinks = (thread: (typeof threads)[number]) => {
@@ -737,7 +730,7 @@ export const make = Effect.gen(function* () {
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
-        if (settlesWithoutTimer(thread)) {
+        if (isDelegatedAppThread(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
           // The store returns a subagent once its parent is done, or once its own run ended and
@@ -831,7 +824,7 @@ export const make = Effect.gen(function* () {
     const lookupCandidates = (yield* Effect.forEach(
       candidates,
       (thread) => {
-        if (settlesWithoutTimer(thread)) return settleThread(thread, null);
+        if (isDelegatedAppThread(thread)) return settleThread(thread, null);
         const projectSettings = resolveProjectSettings(settings, thread.projectId).settings;
         // Skip no-op decisions; actual settlement still reads fresh settings before dispatch.
         const settlement = settlementFromLinks(thread);
@@ -1468,9 +1461,6 @@ export const make = Effect.gen(function* () {
           ? enqueueThread(event.threadId)
           : Effect.void;
       case "run.updated":
-        if (event.payload.status === "completed") {
-          completedRunIds.set(event.threadId, event.payload.id);
-        }
         return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
           event.payload.status,
         )

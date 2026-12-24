@@ -15,6 +15,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2Command,
   OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadProjection,
@@ -732,6 +733,7 @@ interface HarnessOptions {
   readonly snapshot: SettlementSnapshot;
   readonly settings: ContractServerSettings;
   readonly branchPullRequest?: GitManager.GitManager["Service"]["branchPullRequest"];
+  readonly events?: Stream.Stream<OrchestrationV2DomainEvent>;
   /** What the reply gate reads about each thread's latest run; see `latestRunRecords`. */
   readonly runRecords?: ReadonlyArray<OrchestrationV2ThreadProjection>;
   readonly checkSettlementReply?: TextGeneration.TextGeneration["Service"]["checkSettlementReply"];
@@ -817,7 +819,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
         ),
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
-      streamReactorEvents: () => Stream.never,
+      streamReactorEvents: () => options.events ?? Stream.never,
       dispatch: (command) =>
         command.type === "thread.auto-settle"
           ? Ref.update(commands, (recorded) => [...recorded, command]).pipe(
@@ -978,6 +980,66 @@ describe("ThreadSettlementServiceV2 worker", () => {
           const watchedRow = decisions.find((row) => row.thread_id === watched.id);
           expect(JSON.parse(watchedRow?.inputs_json ?? "null")?.thread.id).toBe(watched.id);
           expect(decisions.every((row) => row.server_version !== "")).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("leaves a thread active when its scheduled check ends with no reply", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const finished = {
+          status: "completed",
+          latestRunCompletedAt: DateTime.makeUnsafe(NOW),
+        } as const;
+        const check = makeThread("quiet-check", {
+          ...finished,
+          latestRunId: RunId.make("run:quiet-check"),
+          latestRunQuiet: true,
+        });
+        // Settles with every rule off, so it proves the completion below reached the sweep.
+        const delegated = makeThread("delegated", {
+          ...finished,
+          latestRunId: RunId.make("run:delegated"),
+          lineage: {
+            parentThreadId: check.id,
+            relationshipToParent: "subagent",
+            rootThreadId: check.id,
+          },
+        });
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([check]),
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sidebarAutoSettleAfterDays: null,
+            sidebarAutoSettleOnMerge: false,
+          },
+          events: Stream.fromQueue(events),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.make;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* Ref.set(fixture.snapshots, makeSnapshot([check, delegated]));
+          for (const thread of [check, delegated]) {
+            const [run] = latestRunRecords({
+              threadId: thread.id,
+              run: { id: thread.latestRunId! },
+            }).runs;
+            yield* Queue.offer(events, {
+              type: "run.updated",
+              id: EventId.make(`event:completed:${thread.id}`),
+              threadId: thread.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: run!,
+            });
+            yield* Queue.take(fixture.snapshotReads);
+            yield* service.drain;
+          }
+          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+            delegated.id,
+          ]);
         }).pipe(Effect.scoped, Effect.provide(fixture.layer));
       }),
     ),
