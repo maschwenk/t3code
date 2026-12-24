@@ -84,6 +84,10 @@ const remark = (
 
 const noRemarks: ReadonlyArray<PullRequestComment> = [];
 
+/** Prose that ends past the part of a comment a wake shows. */
+const LONG = "This describes what was checked, commit by commit. ".repeat(6).trim();
+const APPROVED = { kind: "review", reviewState: "APPROVED" } as const;
+
 const review = (login: string, createdAt: string, reviewState: string): PullRequestComment => ({
   id: `${login}-${reviewState}-${createdAt}`,
   kind: "review",
@@ -1045,8 +1049,53 @@ describe("evaluatePullRequestWatch", () => {
     ["a request naming errors", { body: "Please fix this.\n\nMake sure no errors leak." }, true],
     ["missing tests", { body: "There are no tests for error handling." }, true],
     ["an inline comment", { kind: "review-comment", body: "No issues here." }, true],
+    [
+      "a clean review whose later section is not",
+      { body: `### Security: no issues found\n\n${LONG}\n\n### Correctness: 2 blocking issues` },
+      true,
+    ],
+    [
+      "a clean review with a failed section",
+      { body: `No issues found.\n\n${LONG}\n\n## Tests failed\n\nSee the log.` },
+      true,
+    ],
+    [
+      "a clean review of a change to error handling",
+      { body: `No issues found.\n\n${LONG}\n\nFailed uploads retry; adds a regression test.` },
+      false,
+    ],
+    [
+      "a clean review listing kinds",
+      { body: "Reviewed: no bugs, regressions or warnings." },
+      false,
+    ],
+    [
+      "an approval with an issue",
+      { ...APPROVED, body: "Approved, but 1 minor issue: missing null check in foo.ts" },
+      true,
+    ],
+    ["an approval with a request", { ...APPROVED, body: "LGTM. Please add a test." }, true],
+    ["an approval with a note", { ...APPROVED, body: `Approved.\n\n${LONG}` }, false],
     ["a workflow comment", { login: "github-actions", body: "Preview is ready." }, false],
+    ["a size report", { login: "github-actions", body: "Size increased by 180 B." }, false],
     ["a failing workflow comment", { login: "github-actions", body: "Deploy failed." }, true],
+    [
+      "a workflow comment that fails further down",
+      { login: "github-actions", body: `## Verification report\n\n${LONG}\n\nSmoke test failed.` },
+      true,
+    ],
+    ["a workflow warning", { login: "github-actions", body: "⚠️ Possible conflict" }, true],
+    ["a workflow regression", { login: "github-actions", body: "1 benchmark regressed" }, true],
+    [
+      "a workflow limit",
+      { login: "github-actions", body: "This exceeds the size threshold." },
+      true,
+    ],
+    [
+      "a comment too long to scan",
+      { login: "github-actions", body: `Report\n${LONG.repeat(250)}` },
+      true,
+    ],
     ["another bot's comment", { body: "Preview is ready." }, true],
     ["a person's approval", { kind: "review", reviewState: "APPROVED", isBot: false }, true],
     ["a person's clean review", { body: "No issues, looks good.", isBot: false }, true],
@@ -1112,10 +1161,21 @@ describe("evaluatePullRequestWatch", () => {
       "2026-10-02T12:04:00Z",
       "APPROVED",
     );
-    const approved = detail({ reviewDecision: "approved" });
-    const changes = (until?: "merged") =>
-      evaluatePullRequestWatch(watch(until && { until }), approved, [approval]).changes.length;
-    assert.deepEqual([changes(), changes("merged")], [0, 1]);
+    const changes = (
+      until: "merged" | undefined,
+      reviewDecision: Detail["reviewDecision"],
+      earlier: ReadonlyArray<PullRequestComment> = [],
+    ) =>
+      evaluatePullRequestWatch(watch(until && { until }), detail({ reviewDecision }), [
+        ...earlier,
+        approval,
+      ]).changes.length;
+    assert.deepEqual([changes(undefined, "approved"), changes("merged", "approved")], [0, 1]);
+    assert.equal(changes("merged", "review-required"), 0);
+    // A branch without a review rule has no decision, so the approval is all there is to wait for.
+    assert.deepEqual([changes(undefined, null), changes("merged", null)], [0, 1]);
+    const blocked = review("person", "2026-10-01T12:00:00Z", "CHANGES_REQUESTED");
+    assert.equal(changes("merged", null, [blocked]), 0);
   });
 
   // regression: an approval 90 seconds before watch_pull_request counted as old, and the

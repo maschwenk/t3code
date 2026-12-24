@@ -59,6 +59,7 @@ import {
   type PullRequestReviewers,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  withoutUntold,
 } from "./pullRequestWatch.ts";
 
 /**
@@ -660,6 +661,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           groupKey,
           target,
           next: null,
+          endedWatch: withoutUntold(target.watch),
           wake: pullRequestWatchEndMessage({
             number: target.link.number,
             url: target.link.url,

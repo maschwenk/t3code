@@ -2220,6 +2220,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
         }
         expect(mockedMeta).toHaveBeenCalledTimes(1);
         expect(variablesOf("PullRequestSchema")).toHaveLength(1);
+        // An unknown version may lack the merge rules, so they are not asked for.
+        for (const variables of variablesOf("query PullRequestCoreEnterprise")) {
+          expect(variables).toMatchObject({ required: false, mergeQueue: false });
+        }
       }),
   );
 
@@ -2291,11 +2295,46 @@ layer("GitHubPullRequestApi.layer", (it) => {
         mockedMeta.mockReturnValue(
           Effect.succeed(output("{}", false, false, { "x-github-enterprise-version": version })),
         );
-        route(["query PullRequestCoreEnterprise", coreResponse()]);
+        const checksPage = (name: string, endCursor: string | null) =>
+          coreResponse({
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: "SUCCESS",
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "StatusContext",
+                            context: name,
+                            state: "SUCCESS",
+                            targetUrl: null,
+                            createdAt: "2026-07-01T00:00:00Z",
+                            description: null,
+                          },
+                        ],
+                        pageInfo: { hasNextPage: endCursor !== null, endCursor },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          });
+        route(
+          ["query PullRequestCoreEnterprise", checksPage("first", "page-2")],
+          ["query PullRequestCheckContexts", checksPage("second", null)],
+        );
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-        yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
+        const detail = yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
+        expect(detail.checks.map(({ name }) => name)).toEqual(["first", "second"]);
         expect(variablesOf("query PullRequestCoreEnterprise")).toEqual([
           expect.objectContaining({ required: supported, mergeQueue: supported }),
+        ]);
+        // Later pages of checks ask the same.
+        expect(variablesOf("query PullRequestCheckContexts")).toEqual([
+          expect.objectContaining({ required: supported, after: "page-2" }),
         ]);
 
         const read = yield* cli

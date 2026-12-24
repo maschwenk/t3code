@@ -184,48 +184,90 @@ function isReviewAcknowledgement(
 
 const QUALIFIERS =
   "(?:(?:new|major|minor|critical|blocking|actionable|significant|security|high|medium|low|open|unresolved|or|and),? ){0,5}";
+const PROBLEMS =
+  "(?:findings?|issues?|problems?|concerns?|bugs?|comments?|errors?|failures?|warnings?|regressions?)";
 const CLEAN_RESULT = new RegExp(
-  `\\b(?:no|zero|0) ${QUALIFIERS}(?:findings?|issues?|problems?|concerns?|bugs?|comments?|errors?|failures?)\\b` +
+  `\\b(?:no|zero|0) ${QUALIFIERS}${PROBLEMS}(?:(?:, |,? (?:or|and) )${PROBLEMS})*\\b` +
     `|\\b(?:didn['’]t|did not) find any ${QUALIFIERS}(?:issues|problems|bugs)\\b`,
   "gi",
 );
+/** Trouble wherever it stands in a comment. A number after `#` or `-` names an issue. */
+const FLAGGED = new RegExp(
+  `(?<![#\\w.-])\\d{1,4} (?:[\\w-]+ ){0,3}?${PROBLEMS}\\b|:x:|:warning:|❌|🔴|⚠|🚨`,
+  "i",
+);
 const TROUBLE =
-  /\b\d+ (?:[\w-]+ ){0,3}?(?:findings?|issues?|problems?|concerns?|bugs?|comments?|errors?|failures?)\b|\b(?:fail(?:s|ed|ing|ures?)?|errors?|blocked|unresolved|timed out|incomplete|partial(?:ly)?|cancell?ed|action (?:needed|required)|changes requested)\b|❌|🔴/i;
+  /\b(?:fail(?:s|ed|ing|ures?)?|errors?|blocked|unresolved|timed out|did not complete|incomplete|partial(?:ly)?|cancell?ed|action (?:needed|required)|changes requested)\b/i;
+/** Results in a workflow's report, but ordinary words in a review ("adds a regression test"). */
+const WORKFLOW_TROUBLE = /\b(?:warnings?|regress(?:ions?|ed)|exceed(?:s|ed)?)\b/i;
+const REQUEST = /\b(?:please|nits?|follow[- ]?ups?|before merging)\b/i;
+const HEADINGS = /^ {0,3}#{1,6} .*$/gm;
+/** GitHub's longest comment. A longer one, on a host that allows it, stays news unscanned. */
+const SCANNED_LENGTH = 65_536;
 
 /**
- * News from a bot that leaves the agent nothing to do: an approval, a review that found nothing,
- * or a comment a CI workflow posted. Anything not plainly clean stays news. Judged on the text a
- * wake would show.
+ * News from a bot that leaves the agent nothing to do: an approval that asks for nothing, a review
+ * that found nothing, or a comment a CI workflow posted. Anything not plainly clean stays news.
  */
 function isRoutineBotRemark(remark: PullRequestComment): boolean {
   if (remark.author === null || remark.kind === "review-comment") return false;
   if (remark.author.isBot !== true && !remark.author.login.endsWith("[bot]")) return false;
   const verdict = verdictOf(remark);
-  if (verdict !== null) return verdict === "approved" && remark.approvalConfirmed !== false;
-  if (TROUBLE.test(snippet(remark.body).replaceAll(CLEAN_RESULT, " "))) return false;
+  if (verdict !== null && (verdict !== "approved" || remark.approvalConfirmed === false)) {
+    return false;
+  }
+  if (remark.body.length > SCANNED_LENGTH) return false;
+  const visible = visibleText(remark.body).trim();
+  const text = visible.replaceAll(CLEAN_RESULT, " ");
+  if (FLAGGED.test(text)) return false;
+  const byWorkflow = verdict === null && botLogin(remark) === "github-actions";
+  if (byWorkflow && (TROUBLE.test(text) || WORKFLOW_TROUBLE.test(text))) return false;
+  // A clean review goes on to describe the change, where "error" and "failed" are ordinary words,
+  // so past its start only its headings are read for them.
+  const start = snippet(remark.body).replaceAll(CLEAN_RESULT, " ");
+  if ([start, ...(text.match(HEADINGS) ?? [])].some((part) => TROUBLE.test(part))) return false;
+  if (verdict === "approved") return !REQUEST.test(text);
   // Only the headline is a verdict. Further down, "no errors" can be part of a request.
-  const [headline = ""] = visibleText(remark.body).trim().split("\n");
-  return (
-    headline.replaceAll(CLEAN_RESULT, "") !== headline ||
-    (botLogin(remark) === "github-actions" && headline !== "")
-  );
+  const [headline = ""] = visible.split("\n");
+  return headline.replaceAll(CLEAN_RESULT, "") !== headline || (byWorkflow && headline !== "");
 }
+
+const commentUrl = (line: string) => / (https?:\/\/\S+#\S+)$/.exec(line)?.[1];
 
 function withUntold(
   untold: ThreadPullRequestUntold | undefined,
-  remarks: ReadonlyArray<PullRequestComment>,
+  lines: ReadonlyArray<string>,
 ): ThreadPullRequestUntold | undefined {
-  if (remarks.length === 0) return untold;
-  // A bot that edits its one comment has said one thing, so the new line replaces the old.
-  const edited = (line: string) =>
-    remarks.some((remark) => remark.url !== null && line.endsWith(` ${remark.url}`));
-  const kept = (untold?.lines ?? []).filter((line) => !edited(line));
+  if (lines.length === 0) return untold;
+  // A comment edited in place has said one thing, so its new line replaces the old.
+  const said = new Set(lines.map(commentUrl));
+  const kept = (untold?.lines ?? []).filter((line) => {
+    const url = commentUrl(line);
+    return url === undefined || !said.has(url);
+  });
   const dropped = (untold?.lines.length ?? 0) - kept.length;
   return {
-    total: (untold?.total ?? 0) - dropped + remarks.length,
-    lines: [...kept, ...remarks.map(remarkLine)].slice(-LISTED_ITEMS),
+    total: (untold?.total ?? 0) - dropped + lines.length,
+    lines: [...kept, ...lines].slice(-LISTED_ITEMS),
   };
 }
+
+/** Quiet news kept in two places, oldest first. */
+export function joinUntold(
+  older: ThreadPullRequestUntold | undefined,
+  newer: ThreadPullRequestUntold | undefined,
+): ThreadPullRequestUntold | undefined {
+  const joined = withUntold(older, newer?.lines ?? []);
+  return joined && newer
+    ? { ...joined, total: joined.total + newer.total - newer.lines.length }
+    : joined;
+}
+
+/** The watch once a message has told its quiet news. */
+export const withoutUntold = ({
+  untold: _,
+  ...watch
+}: ThreadPullRequestWatch): ThreadPullRequestWatch => watch;
 
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
@@ -456,13 +498,18 @@ export function evaluatePullRequestWatch(
     if (digest !== null) reportedPreMergeFailures = { remarkId: remark.id, digest };
     else if (reportedPreMergeFailures?.remarkId === remark.id) reportedPreMergeFailures = undefined;
   }
-  // An agent that stays to merge after approval waits for exactly this verdict, bot or not.
-  const awaitedApproval = watch.until === "merged" && detail.reviewDecision === "approved";
+  // An agent that stays to merge after approval waits for exactly this verdict, bot or not. Without
+  // a review rule the host decides nothing, so the approval counts unless a reviewer wants changes.
+  const awaitedApproval =
+    watch.until === "merged" &&
+    (detail.reviewDecision === "approved" ||
+      (detail.reviewDecision == null &&
+        pullRequestReviewers(remarks ?? []).changesRequested.length === 0));
   const isQuiet = (remark: PullRequestComment) =>
     isRoutineBotRemark(remark) && !(awaitedApproval && verdictOf(remark) === "approved");
   const news = actionable.filter((remark) => !isQuiet(remark));
   if (news.length > 0) changes.push({ kind: "remarks", remarks: news });
-  const untold = withUntold(watch.untold, actionable.filter(isQuiet));
+  const untold = withUntold(watch.untold, actionable.filter(isQuiet).map(remarkLine));
   const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
   const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
@@ -660,14 +707,25 @@ function remarkLine(remark: PullRequestComment): string {
   return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
 }
 
+const UNTOLD_HEADING = "- Since the last update, without waking you:";
+
 function untoldLines(untold: ThreadPullRequestUntold | undefined): ReadonlyArray<string> {
   if (untold === undefined) return [];
   const earlier = untold.total - untold.lines.length;
-  return [
-    "- Since the last update, without waking you:",
-    ...(earlier > 0 ? [`  - ${earlier} earlier`] : []),
-    ...untold.lines,
-  ];
+  return [UNTOLD_HEADING, ...(earlier > 0 ? [`  - ${earlier} earlier`] : []), ...untold.lines];
+}
+
+/** The quiet news a watch message tells, so replacing or dropping it unread loses none. */
+export function untoldIn(text: string): ThreadPullRequestUntold | undefined {
+  const lines = text.split("\n");
+  const heading = lines.indexOf(UNTOLD_HEADING);
+  if (heading === -1) return undefined;
+  const after = lines.slice(heading + 1);
+  const end = after.findIndex((line) => !line.startsWith("  - "));
+  const items = end === -1 ? after : after.slice(0, end);
+  const earlier = /^ {2}- (\d+) earlier$/.exec(items[0] ?? "")?.[1];
+  const kept = earlier === undefined ? items : items.slice(1);
+  return { total: Number(earlier ?? 0) + kept.length, lines: kept };
 }
 
 function changeLines(
@@ -898,6 +956,7 @@ export function extendQueuedApproval(
       ...message,
       text: watchText(stamp.number, link.url, [
         ...approvalLines(batch, ` on ${stamp.headSha.slice(0, 7)}`),
+        ...untoldLines(joinUntold(untoldIn(message.text), untoldIn(incomingText))),
         ...standingLinesOf(incomingText),
       ]),
       notification: { ...message.notification, source: { ...previous, approvalBatch: batch } },
