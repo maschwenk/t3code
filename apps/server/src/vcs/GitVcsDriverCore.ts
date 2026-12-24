@@ -539,6 +539,41 @@ function parsePorcelainPath(record: string): string | null {
   return filePath.length > 0 ? filePath : null;
 }
 
+/** Every path a `status --porcelain=2 -z` lists except untracked ones, with both sides of a rename. */
+function changedTrackedPaths(statusStdout: string): ReadonlySet<string> {
+  const paths = new Set<string>();
+  const records = statusStdout.split("\0");
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]!;
+    if (record.startsWith("? ")) continue;
+    const filePath = parsePorcelainPath(record);
+    if (filePath === null) continue;
+    paths.add(filePath);
+    if (record.startsWith("2 ")) {
+      const originalPath = records[++index];
+      if (originalPath) paths.add(originalPath);
+    }
+  }
+  return paths;
+}
+
+/**
+ * Pathspecs matching exactly `paths` from the repository root, or undefined when there are too many:
+ * this bounds matching work and stays below Windows' command-line limit.
+ */
+function literalPathspecs(paths: Iterable<string>): ReadonlyArray<string> | undefined {
+  const pathspecs: string[] = [];
+  let length = 0;
+  for (const filePath of paths) {
+    length += filePath.length + 16;
+    // U+FFFD marks a name that is not UTF-8 and so cannot be fed back to Git from here.
+    if (pathspecs.length === 128 || length >= 8_000 || filePath.includes("\uFFFD"))
+      return undefined;
+    pathspecs.push(`:(top,literal)${filePath}`);
+  }
+  return pathspecs;
+}
+
 type RemoteRefsView = "all" | "mixed" | "remote";
 
 interface RemoteRefsByPriority {
@@ -5155,11 +5190,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ref: string,
       env: NodeJS.ProcessEnv | undefined,
       statusConfig: readonly string[] = WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+      pathspecs: ReadonlyArray<string> = [],
     ) =>
       executeGitWithStableDiagnostics(
         "GitVcsDriver.statusDetails.numstat",
         cwd,
-        [...statusConfig, ...pollStatConfig, "diff-index", "-M", "--numstat", "-z", ref, "--"],
+        [
+          ...statusConfig,
+          ...pollStatConfig,
+          "diff-index",
+          "-M",
+          "--numstat",
+          "-z",
+          ref,
+          "--",
+          ...pathspecs,
+        ],
         {
           allowNonZeroExit: true,
           maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
@@ -5170,11 +5216,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ref: string,
       env: NodeJS.ProcessEnv | undefined,
       config?: readonly string[],
+      pathspecs?: ReadonlyArray<string>,
     ) =>
-      readNumstat(ref, env, config).pipe(
+      readNumstat(ref, env, config, pathspecs).pipe(
         Effect.filterOrElse(
           (result) => result.exitCode === 0 || !isUnbornHeadStderr(result.stderr),
-          () => Effect.flatMap(readEmptyTreeHash(cwd), (empty) => readNumstat(empty, env)),
+          () =>
+            Effect.flatMap(readEmptyTreeHash(cwd), (empty) =>
+              readNumstat(empty, env, undefined, pathspecs),
+            ),
         ),
         Effect.flatMap((result) => {
           if (result.exitCode === 0) {
@@ -5262,7 +5312,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       onWindowsDrive && !(yield* driveIndexReady(path.resolve(cwd, indexPath)));
     const pollStatConfig = relaxStatCheck ? ["-c", "core.checkStat=minimal"] : [];
     // Each reader re-hashes every stat-stale file itself, so the refresh saves the hashes first.
-    // diff-index does not read status output, so both spawn together; a non-repository discards it.
     const resolvedIndexPath = indexPath ? path.resolve(cwd, indexPath) : undefined;
     const slowReadMs = onWindowsDrive
       ? DRIVE_INDEX_REFRESH_SLOW_READ_MS
@@ -5296,15 +5345,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     ...(includeDivergence ? [] : ["--no-ahead-behind"]),
                   ];
                   const startedAt = yield* Clock.currentTimeMillis;
-                  const [status, numstat] = yield* Effect.all(
-                    [
-                      readStatus(env, args),
-                      (includeNumstat
-                        ? readWorkingTree(pinnedHead ?? "HEAD", env, config.args)
-                        : Effect.succeed([])
-                      ).pipe(Effect.result),
-                    ],
-                    { concurrency: "unbounded" },
+                  const readCounts = (pathspecs?: ReadonlyArray<string>) =>
+                    (includeNumstat && pathspecs?.length !== 0
+                      ? readWorkingTree(pinnedHead ?? "HEAD", env, config.args, pathspecs)
+                      : Effect.succeed([])
+                    ).pipe(Effect.result);
+                  const [status, numstat] = yield* (
+                    onWindowsDrive
+                      ? // Reads are slow here, so both spawn together, and a count of every file is
+                        // what shows that a touched file needs an index refresh.
+                        Effect.all([readStatus(env, args), readCounts()], {
+                          concurrency: "unbounded",
+                        })
+                      : // Without paths, diff-index stats every tracked file again.
+                        readStatus(env, args).pipe(
+                          Effect.flatMap((status) =>
+                            readCounts(
+                              literalPathspecs(changedTrackedPaths(status?.stdout ?? "")),
+                            ).pipe(Effect.map((numstat) => [status, numstat] as const)),
+                          ),
+                        )
                   ).pipe(
                     // A timed-out read is slow too; the next poll must refresh instead.
                     Effect.ensuring(
@@ -5554,6 +5614,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 untrackedRoots,
                 untrackedRootsGeneration: rootsGeneration.generation,
                 headOid,
+                changedPaths: changedTrackedPaths(statusStdout),
                 ...(cwd === repositoryPaths?.worktreeRoot && pinnedHead === headOid
                   ? { workingTreeTotals: { insertions, deletions } }
                   : {}),
@@ -7839,6 +7900,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       readonly untrackedRoots: ReadonlyArray<string>;
       readonly untrackedRootsGeneration: number;
       readonly headOid: string | null;
+      /** Tracked paths that differ from `headOid`. */
+      readonly changedPaths: ReadonlySet<string>;
       readonly workingTreeTotals?: { readonly insertions: number; readonly deletions: number };
       readonly indexPath?: string;
       readonly env?: NodeJS.ProcessEnv;
@@ -7876,11 +7939,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
     }
     const roots = options?.untrackedRoots ?? [];
-    // Bound pathspec matching work and stay below Windows' command-line limit.
-    const pathspecs =
-      roots.length <= 128 && roots.reduce((length, root) => length + root.length + 16, 0) < 8_000
-        ? roots.map((root) => `:(top,literal)${root}`)
-        : [];
+    const pathspecs = literalPathspecs(roots) ?? [];
     // A failed scan keeps its backoff while every root it scanned is still untracked.
     const rootsKey = roots.join("\0");
     const remembered = untrackedTotalsFailures.get(cwd);
@@ -7950,12 +8009,54 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     untrackedTotalsFailures.delete(cwd);
     const pollStatConfig = options?.relaxStatCheck ? ["-c", "core.checkStat=minimal"] : [];
+    // Without paths, diff-index stats every tracked file again. Only files committed since the
+    // merge base, changed since HEAD or untracked can differ from it.
+    const totalsPathspecs =
+      options?.headOid && mergeBase !== "HEAD"
+        ? yield* executeGit(
+            "GitVcsDriver.readBranchChangeTotals.committedPaths",
+            cwd,
+            [
+              "diff-tree",
+              "-r",
+              "--name-only",
+              "--no-renames",
+              "--ignore-submodules=none",
+              "-z",
+              mergeBase,
+              options.headOid,
+            ],
+            { maxOutputBytes: 16_384 },
+          ).pipe(
+            Effect.map((committed) =>
+              literalPathspecs(
+                new Set([
+                  ...committed.stdout.split("\0").filter((filePath) => filePath !== ""),
+                  ...options.changedPaths,
+                  ...roots,
+                ]),
+              ),
+            ),
+            // Too many files, or a commit Git cannot read here: count every file instead.
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
     const readNumstat = (ref: string) =>
       executeGit(
         "GitVcsDriver.readBranchChangeTotals",
         cwd,
         // Plumbing: porcelain diff refreshes and rewrites the real index, taking index.lock.
-        [...gitConfigArgs, ...pollStatConfig, "diff-index", "-M", "--numstat", "-z", ref, "--"],
+        [
+          ...gitConfigArgs,
+          ...pollStatConfig,
+          "diff-index",
+          "-M",
+          "--numstat",
+          "-z",
+          ref,
+          "--",
+          ...(totalsPathspecs ?? []),
+        ],
         {
           allowNonZeroExit: true,
           maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
