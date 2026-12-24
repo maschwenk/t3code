@@ -539,10 +539,16 @@ function parsePorcelainPath(record: string): string | null {
   return filePath.length > 0 ? filePath : null;
 }
 
-/** Every path a `status --porcelain=2 -z` lists except untracked ones, with both sides of a rename. */
-function changedTrackedPaths(statusStdout: string): ReadonlySet<string> {
+/**
+ * Every path a `status --porcelain=2 -z` lists except untracked ones, with both sides of a rename,
+ * or undefined when a name is not UTF-8 and so cannot be fed back to Git from here.
+ */
+function changedTrackedPaths(
+  status: Pick<GitVcsDriver.ExecuteGitResult, "stdout" | "stdoutInvalidUtf8"> | null,
+): ReadonlySet<string> | undefined {
+  if (status?.stdoutInvalidUtf8) return undefined;
   const paths = new Set<string>();
-  const records = statusStdout.split("\0");
+  const records = (status?.stdout ?? "").split("\0");
   for (let index = 0; index < records.length; index++) {
     const record = records[index]!;
     if (record.startsWith("? ")) continue;
@@ -566,9 +572,7 @@ function literalPathspecs(paths: Iterable<string>): ReadonlyArray<string> | unde
   let length = 0;
   for (const filePath of paths) {
     length += filePath.length + 16;
-    // U+FFFD marks a name that is not UTF-8 and so cannot be fed back to Git from here.
-    if (pathspecs.length === 128 || length >= 8_000 || filePath.includes("\uFFFD"))
-      return undefined;
+    if (pathspecs.length === 128 || length >= 8_000) return undefined;
     pathspecs.push(`:(top,literal)${filePath}`);
   }
   return pathspecs;
@@ -1494,7 +1498,10 @@ const collectOutput = Effect.fnUntraced(function* (
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   keepLineCallbacksAfterTruncation = false,
   onTruncated?: Effect.Effect<void>,
-): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
+): Effect.fn.Return<
+  { readonly text: string; readonly truncated: boolean; readonly invalidUtf8: boolean },
+  GitCommandError
+> {
   const lineDecoder =
     keepLineCallbacksAfterTruncation && onLine
       ? new TextDecoder("utf-8", { ignoreBOM: true })
@@ -1579,9 +1586,11 @@ const collectOutput = Effect.fnUntraced(function* (
     if (lineDecoder) lineBuffer += lineDecoder.decode();
     yield* emitCompleteLines(true);
   }
+  const output = Buffer.concat(chunks);
   return {
-    text: decodeGitText(Buffer.concat(chunks), truncated),
+    text: decodeGitText(output, truncated),
     truncated,
+    invalidUtf8: !NodeBuffer.isUtf8(output),
   };
 });
 
@@ -2101,6 +2110,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           stderr: stderr.text,
           stdoutTruncated: stdout.truncated,
           stderrTruncated: stderr.truncated,
+          ...(stdout.invalidUtf8 ? { stdoutInvalidUtf8: true } : {}),
         } satisfies GitVcsDriver.ExecuteGitResult;
       });
 
@@ -5359,11 +5369,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                         })
                       : // Without paths, diff-index stats every tracked file again.
                         readStatus(env, args).pipe(
-                          Effect.flatMap((status) =>
-                            readCounts(
-                              literalPathspecs(changedTrackedPaths(status?.stdout ?? "")),
-                            ).pipe(Effect.map((numstat) => [status, numstat] as const)),
-                          ),
+                          Effect.flatMap((status) => {
+                            const paths = changedTrackedPaths(status);
+                            return readCounts(paths && literalPathspecs(paths)).pipe(
+                              Effect.map((numstat) => [status, numstat] as const),
+                            );
+                          }),
                         )
                   ).pipe(
                     // A timed-out read is slow too; the next poll must refresh instead.
@@ -5614,7 +5625,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 untrackedRoots,
                 untrackedRootsGeneration: rootsGeneration.generation,
                 headOid,
-                changedPaths: changedTrackedPaths(statusStdout),
+                changedPaths: changedTrackedPaths(statusResult),
                 ...(cwd === repositoryPaths?.worktreeRoot && pinnedHead === headOid
                   ? { workingTreeTotals: { insertions, deletions } }
                   : {}),
@@ -7900,8 +7911,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       readonly untrackedRoots: ReadonlyArray<string>;
       readonly untrackedRootsGeneration: number;
       readonly headOid: string | null;
-      /** Tracked paths that differ from `headOid`. */
-      readonly changedPaths: ReadonlySet<string>;
+      /** Tracked paths that differ from `headOid`, or undefined to count every file. */
+      readonly changedPaths: ReadonlySet<string> | undefined;
       readonly workingTreeTotals?: { readonly insertions: number; readonly deletions: number };
       readonly indexPath?: string;
       readonly env?: NodeJS.ProcessEnv;
@@ -8011,8 +8022,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const pollStatConfig = options?.relaxStatCheck ? ["-c", "core.checkStat=minimal"] : [];
     // Without paths, diff-index stats every tracked file again. Only files committed since the
     // merge base, changed since HEAD or untracked can differ from it.
+    const changedPaths = options?.changedPaths;
     const totalsPathspecs =
-      options?.headOid && mergeBase !== "HEAD"
+      options?.headOid && changedPaths && mergeBase !== "HEAD"
         ? yield* executeGit(
             "GitVcsDriver.readBranchChangeTotals.committedPaths",
             cwd,
@@ -8029,13 +8041,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             { maxOutputBytes: 16_384 },
           ).pipe(
             Effect.map((committed) =>
-              literalPathspecs(
-                new Set([
-                  ...committed.stdout.split("\0").filter((filePath) => filePath !== ""),
-                  ...options.changedPaths,
-                  ...roots,
-                ]),
-              ),
+              committed.stdoutInvalidUtf8
+                ? undefined
+                : literalPathspecs(
+                    new Set([
+                      ...committed.stdout.split("\0").filter((filePath) => filePath !== ""),
+                      ...changedPaths,
+                      ...roots,
+                    ]),
+                  ),
             ),
             // Too many files, or a commit Git cannot read here: count every file instead.
             Effect.orElseSucceed(() => undefined),

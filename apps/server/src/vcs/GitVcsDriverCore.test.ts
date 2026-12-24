@@ -6699,6 +6699,46 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("counts every file when a changed name is not UTF-8", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* writeTextFile(cwd, "lines.txt", "one\ntwo\nthree\n");
+        const blob = yield* git(cwd, ["hash-object", "-w", "lines.txt"]);
+        yield* git(cwd, ["add", "."]);
+        // "caf\xe9s.txt" is Latin-1, which also decodes as GB18030. It goes straight into the
+        // index because macOS cannot create the file.
+        const stage = (entry: string) =>
+          Effect.sync(() =>
+            NodeChildProcess.execFileSync("git", ["update-index", "--index-info"], {
+              cwd,
+              input: Buffer.from(`${entry}\tcaf\xe9s.txt\n`, "latin1"),
+            }),
+          );
+        yield* stage(`100644 ${blob}`);
+        yield* git(cwd, ["commit", "-m", "legacy name"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const missing = yield* driver.statusDetailsLocal(cwd);
+        assert.deepStrictEqual(
+          [missing.workingTree.insertions, missing.workingTree.deletions],
+          [0, 3],
+        );
+
+        yield* git(cwd, ["checkout", "-b", "feature/legacy-name"]);
+        yield* stage(`0 ${"0".repeat(40)}`);
+        yield* git(cwd, ["commit", "-m", "remove legacy name"]);
+        const removed = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.deepStrictEqual(removed.workingTree.files, []);
+        assert.deepStrictEqual(removed.branchChanges, {
+          baseRef: "main",
+          insertions: 0,
+          deletions: 3,
+        });
+      }),
+    );
+
     it.effect("counts every file when too many changed to name", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
