@@ -1,4 +1,5 @@
-import { MessageId, type OrchestrationV2Run, RunId, ScheduledTaskId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 

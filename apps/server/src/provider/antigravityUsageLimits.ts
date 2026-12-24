@@ -1,9 +1,9 @@
-import {
-  ProviderDriverKind,
-  type AntigravitySettings,
-  type ServerProviderUsageLimits,
-  type ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
+import type { AntigravitySettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -12,13 +12,15 @@ import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientRequest } from "effect/http";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -35,17 +37,10 @@ import {
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
 
-const SUMMARY_WINDOW_MINS = new Map([
-  ["5h", 5 * 60],
-  ["weekly", 7 * 24 * 60],
-]);
-const Quota = Schema.Struct({
+const Bucket = Schema.Struct({
+  bucketId: Schema.NonEmptyString,
   remainingFraction: Schema.optional(Schema.Number),
   resetTime: Schema.optional(Schema.String),
-});
-const Bucket = Schema.Struct({
-  ...Quota.fields,
-  bucketId: Schema.NonEmptyString,
   window: Schema.optional(Schema.String),
   displayName: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
@@ -66,32 +61,6 @@ const LocalSummary = Schema.Struct({ response: Summary });
 
 const decodeLocalSummary = Schema.decodeUnknownEffect(LocalSummary);
 
-function iso(value: string | undefined): string | undefined {
-  const parsed = value ? DateTime.make(value) : Option.none();
-  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : undefined;
-}
-
-function quotaWindow(
-  id: string,
-  label: string,
-  quota: typeof Quota.Type,
-  kind: ServerProviderUsageWindow["kind"] = "other",
-  windowDurationMins?: number,
-): ServerProviderUsageWindow | undefined {
-  if (quota.remainingFraction === undefined || !Number.isFinite(quota.remainingFraction)) {
-    return undefined;
-  }
-  const resetsAt = iso(quota.resetTime);
-  return {
-    id,
-    label,
-    kind,
-    usedPercent: (1 - Math.max(0, Math.min(1, quota.remainingFraction))) * 100,
-    ...(resetsAt ? { resetsAt } : {}),
-    ...(windowDurationMins === undefined ? {} : { windowDurationMins }),
-  };
-}
-
 function summaryResetTime(
   bucket: typeof Bucket.Type,
   windowDurationMins: number | undefined,
@@ -107,14 +76,6 @@ function summaryResetTime(
   return untouched ? undefined : bucket.resetTime;
 }
 
-const sha256 = Effect.fnUntraced(function* (text: string) {
-  const digest = yield* (yield* Digest.Digest).digest(
-    Digest.sha256,
-    new TextEncoder().encode(text),
-  );
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-});
-
 function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
   const windows = new Map<string, ServerProviderUsageWindow>();
   const groups = summary.groups?.some((group) => group.buckets?.length)
@@ -122,7 +83,9 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
     : [{ buckets: summary.buckets }];
   for (const group of groups ?? []) {
     for (const bucket of group.buckets ?? []) {
-      if (bucket.disabled) continue;
+      const fraction = bucket.remainingFraction;
+      if (bucket.disabled || fraction === undefined || !Number.isFinite(fraction)) continue;
+      const window = WINDOWS[bucket.window ?? ""];
       // Argon and Carbon are metered separately from the default Gemini buckets.
       const family = bucket.bucketId.startsWith("gemini-argon-")
         ? group.displayName?.trim() || "Gemini Argon"
@@ -131,19 +94,17 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
           : bucket.bucketId.startsWith("gemini-")
             ? "Gemini"
             : bucket.bucketId.startsWith("3p-")
-              ? "Claude & GPT (shared)"
+              ? "Claude and GPT"
               : group.displayName?.trim() || bucket.bucketId;
-      const weekly = bucket.window === "weekly";
-      const session = bucket.window === "5h";
-      const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
-      const window = quotaWindow(
-        bucket.bucketId,
-        `${family} · ${weekly ? "Weekly" : session ? "5-hour" : bucket.displayName?.trim() || "Quota"}`,
-        { ...bucket, resetTime: summaryResetTime(bucket, windowDurationMins, requestedAt) },
-        weekly ? "weekly" : session ? "session" : "other",
-        windowDurationMins,
-      );
-      if (window) windows.set(window.id, window);
+      const reset = DateTime.make(summaryResetTime(bucket, window?.mins, requestedAt) ?? "");
+      windows.set(bucket.bucketId, {
+        id: bucket.bucketId,
+        kind: window?.kind ?? "other",
+        label: windowLabel(family, window, bucket.displayName),
+        usedPercent: clampPercent((1 - fraction) * 100),
+        ...(Option.isSome(reset) ? { resetsAt: DateTime.formatIso(reset.value) } : {}),
+        ...(window ? { windowDurationMins: window.mins } : {}),
+      });
     }
   }
   return [...windows.values()];
@@ -160,7 +121,9 @@ const QUOTA_SUMMARY_PATH = "/exa.language_server_pb.LanguageServerService/Retrie
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
-const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to refresh without a session.`;
+const PROBE_TIMEOUT_MS = 30_000;
+
+const UPDATE_MESSAGE = `Antigravity limits refresh while a session is running. Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to refresh without a session.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
@@ -195,9 +158,18 @@ const WINDOWS: Record<
   string,
   { kind: ServerProviderUsageWindow["kind"]; label: string; mins: number }
 > = {
-  "5h": { kind: "session", label: "5-hour", mins: 5 * 60 },
+  "5h": { kind: "session", label: "Session", mins: 5 * 60 },
   weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
 };
+
+const windowLabel = (
+  family: string,
+  window: (typeof WINDOWS)[string] | undefined,
+  name: string | undefined,
+) =>
+  window && family.toLowerCase() === "gemini"
+    ? window.label
+    : `${family} ${window?.kind ?? (name?.trim() || "quota")}`;
 
 /** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
 function antigravityUsageOutputToLimits(
@@ -214,10 +186,18 @@ function antigravityUsageOutputToLimits(
   }
   const windows: ServerProviderUsageWindow[] = [];
   for (const group of decoded.value.command.data.groups) {
+    const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
       if (fraction === undefined || !Number.isFinite(fraction)) continue;
       const window = WINDOWS[bucket.window ?? ""];
+      const family =
+        name ||
+        (bucket.id.startsWith("gemini-")
+          ? "Gemini"
+          : bucket.id.startsWith("3p-")
+            ? "Claude and GPT"
+            : "Antigravity");
       const reset = DateTime.make(bucket.reset_time ?? "");
       // An untouched bucket reports the Unix epoch: its window has not started.
       const resetsAt =
@@ -227,7 +207,7 @@ function antigravityUsageOutputToLimits(
       windows.push({
         id: bucket.id,
         kind: window?.kind ?? "other",
-        label: `${group.name?.trim() || "Antigravity"} · ${window?.label ?? (bucket.name?.trim() || "Quota")}`,
+        label: windowLabel(family, window, bucket.name),
         usedPercent: clampPercent((1 - fraction) * 100),
         ...(resetsAt ? { resetsAt } : {}),
         ...(window ? { windowDurationMins: window.mins } : {}),
@@ -245,7 +225,6 @@ function antigravityUsageOutputToLimits(
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
-  readonly defaultInstance: boolean;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly isProcessAlive?: (pid: number) => boolean;
   readonly environment: NodeJS.ProcessEnv;
@@ -257,38 +236,52 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   >;
 }) {
   const fs = yield* FileSystem.FileSystem;
+  const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const caBundlePath = yield* resolveAntigravityCaBundle(
-    yield* HostProcess.Platform,
-    input.environment,
+  const platform = yield* HostProcess.Platform;
+  const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
+  const profile = path.join(input.profileDirectory, "antigravity-acp");
+  const legacy = "antigravity-oauth-token";
+  const unified = `${legacy}-unified`;
+  const marker = `${unified}-session`;
+  const allowUnified = ["", "1", "true", "on"].includes(
+    (input.environment.AGY_UNIFIED_LOGIN ?? "").trim().toLowerCase(),
   );
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
-  const usageHome = path.join(input.profileDirectory, "usage-home");
-  const usageTokenPath = path.join(
-    usageHome,
-    ".gemini",
-    "antigravity-cli",
-    "antigravity-oauth-token",
-  );
+  // agy 1.5.30 can keep both accounts. Only the session marker selects the unified one.
+  const activeToken = Effect.gen(function* () {
+    if (allowUnified && (yield* fs.exists(path.join(profile, marker)))) return unified;
+    return (yield* fs.exists(path.join(profile, legacy))) ? legacy : undefined;
+  });
+  const tokenIdentity = Effect.fn("AntigravityUsage.tokenIdentity")(function* (file: string) {
+    const text = yield* fs.readFileString(file);
+    // The CLI can report an address absent from the file. Keep it only for these exact contents.
+    const fingerprint = Hex.encode(
+      yield* digest.digest(Digest.sha256, new TextEncoder().encode(text)),
+    );
+    const email =
+      Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined;
+    return { email, fingerprint };
+  });
+  const signIn = Effect.gen(function* () {
+    const token = yield* activeToken;
+    const file = token && path.join(profile, token);
+    const stored = file && (yield* fs.exists(file)) ? yield* tokenIdentity(file) : undefined;
+    return { token, fingerprint: stored?.fingerprint, email: stored?.email };
+  });
+  let lastRead: Effect.Success<typeof signIn> | undefined;
 
-  const accountEmail =
-    input.authMethod === "oauth-personal" || input.authMethod === "oauth-business"
-      ? fs.readFileString(tokenPath).pipe(
-          Effect.map(
-            (text) =>
-              Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined,
-          ),
-          Effect.orElseSucceed(() => undefined),
-        )
-      : Effect.undefined;
+  // Older builds left a copy in the persistent usage home.
+  const removeOldCopy = fs
+    .remove(path.join(input.profileDirectory, "usage-home", ".gemini", "antigravity-cli", legacy), {
+      force: true,
+    })
+    .pipe(Effect.ignore);
 
   // A running session can identify its own quotas even when the CLI has no profile sign-in.
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
-  const crypto = yield* Digest.Digest;
   const isAlive = input.isProcessAlive ?? isProcessAlive;
-  const logDirectory = path.join(input.profileDirectory, "antigravity-acp", "log");
-  let hasReading = false;
+  const logDirectory = path.join(profile, "log");
 
   const readLogHead = (file: string) =>
     Stream.runCollect(fs.stream(file, { bytesToRead: LOG_HEAD_BYTES })).pipe(
@@ -311,7 +304,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       );
       const port = Number(head.match(LANGUAGE_SERVER_HTTP_PORT)?.[1]);
       if (!Number.isInteger(port) || port <= 0 || port > 65_535) continue;
-      sessions.push({ port, email: head.match(SIGNED_IN_EMAIL)?.[1]?.toLowerCase() });
+      sessions.push({ port, email: head.match(SIGNED_IN_EMAIL)?.[1] });
     }
     return sessions;
   });
@@ -331,33 +324,35 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     return summaryWindows((yield* decodeLocalSummary(response)).response, requestedAt);
   });
 
-  const fingerprint = (email: string | undefined) =>
-    sha256(
-      email
-        ? `google-account-email\0${email.toLowerCase()}`
-        : `antigravity-profile\0${input.profileDirectory}`,
-    ).pipe(Effect.provideService(Digest.Digest, crypto));
-
+  /** For sign-ins `agy usage` cannot read. `message` says what would let it. */
   const readLiveSession = Effect.fn("AntigravityUsageProbe.readLiveSession")(function* (
     checkedAt: string,
+    message: string,
   ) {
-    const email = (yield* accountEmail)?.toLowerCase();
+    const current = yield* signIn;
+    const account = current.email?.toLowerCase();
     for (const session of yield* liveSessions) {
-      if (email && session.email !== email) continue;
+      if (account && session.email?.toLowerCase() !== account) continue;
       const windows = yield* readSession(session.port).pipe(Effect.orElseSucceed(() => []));
       if (windows.length === 0) continue;
-      const credentialFingerprint = yield* fingerprint(session.email);
-      hasReading = true;
-      return {
+      lastRead = { ...current, email: session.email };
+      const limits: ServerProviderUsageLimits = {
         checkedAt,
         windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows),
-        credentialFingerprint,
       };
+      return { ...limits, cliEmail: session.email };
     }
+    // The provider keeps its published bars when a probe fails, so the account's last reading
+    // stays up between sessions.
+    const kept =
+      lastRead?.token === current.token && lastRead?.fingerprint === current.fingerprint
+        ? lastRead
+        : undefined;
+    lastRead = kept;
     return makeUnavailableUsageLimits({
       checkedAt,
-      reason: hasReading ? "probeFailed" : "unsupported",
-      message: `Antigravity limits refresh while a session is running. ${UPDATE_MESSAGE}`,
+      reason: kept ? "probeFailed" : "unsupported",
+      message,
     });
   });
 
@@ -367,43 +362,33 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    const hasToken = yield* fs.exists(tokenPath);
-    if (!hasToken) {
-      yield* fs.remove(usageTokenPath, { force: true });
-      // The terminal sign-in can belong to another account than this named instance.
-      if (!input.defaultInstance) return yield* readLiveSession(checkedAt);
-      // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
-      if (input.authMethod !== "oauth-personal") {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: SIGN_IN_MESSAGE,
-        });
-      }
+    yield* removeOldCopy;
+    const token = yield* activeToken;
+    // Sessions force profile-local file token storage, so a missing profile token must not fall
+    // through to the host Keychain or a terminal login. A session already running in this profile
+    // still answers for its own account.
+    if (!token || (token === unified && !(yield* fs.exists(path.join(profile, token))))) {
+      return yield* readLiveSession(checkedAt, SIGN_IN_MESSAGE);
     }
     const executable = yield* input.executable;
     if (
       executable.version !== null &&
       compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
     ) {
-      return yield* readLiveSession(checkedAt);
+      return yield* readLiveSession(checkedAt, UPDATE_MESSAGE);
     }
-    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    if (hasToken) {
-      // Copy each time so the read follows the instance's current sign-in, not an older account.
-      yield* fs.copyFile(tokenPath, usageTokenPath);
-      yield* fs.chmod(usageTokenPath, 0o600);
-    }
-    // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
-    // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in".
-    const env = antigravityUsageEnvironment(
-      input.environment,
-      hasToken ? usageHome : undefined,
-      caBundlePath,
-    );
-    const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
-      env,
-    });
+    const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
+    const logFile = path.join(usageHome, "usage.log");
+    const dir = path.join(usageHome, ".gemini", "antigravity-cli");
+    yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
+    const copy = path.join(dir, token);
+    yield* fs.copyFile(path.join(profile, token), copy);
+    yield* fs.chmod(copy, 0o600);
+    if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
+    const stored = yield* tokenIdentity(copy);
+    const env = antigravityUsageEnvironment(platform, input.environment, usageHome, caBundlePath);
+    const args = ["--log-file", logFile, "usage", "--json"];
+    const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         cwd: usageHome,
@@ -421,13 +406,33 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
+
+    // The CLI used a private copy. A session may have replaced the original while it ran,
+    // even when neither credential carries an email.
+    if (
+      (yield* activeToken) !== token ||
+      (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored.fingerprint
+    ) {
+      lastRead = undefined;
+      return yield* Effect.fail("credentialChanged" as const);
+    }
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
-      if (!hasToken || limits.unavailable) return limits;
-      const email = yield* accountEmail;
-      return email ? { ...limits, credentialFingerprint: yield* fingerprint(email) } : limits;
+      if (!limits.windows.length) return limits;
+
+      // The JSON omits identity; prefer this invocation's auth log over a token file without an email.
+      const log = yield* collectUint8StreamText({
+        stream: fs.stream(logFile, { bytesToRead: 256 * 1024 }),
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      const email =
+        log?.text.match(
+          /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
+        )?.[1] ?? stored.email;
+      lastRead = { token, fingerprint: stored.fingerprint, email };
+      return { ...limits, cliEmail: email };
     }
     if (/please sign in/i.test(stderr.text)) {
+      lastRead = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -436,7 +441,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
-      return yield* readLiveSession(checkedAt);
+      return yield* readLiveSession(checkedAt, UPDATE_MESSAGE);
     }
     return yield* Effect.logWarning("Antigravity usage read failed.", {
       exitCode: Number(exitCode),
@@ -450,7 +455,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   return {
     probe: read.pipe(
       Effect.scoped,
-      Effect.timeout("30 seconds"),
+      Effect.retry({ times: 1, while: (error) => error === "credentialChanged" }),
+      Effect.timeout(PROBE_TIMEOUT_MS),
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>
           makeUnavailableUsageLimits({
@@ -461,9 +467,20 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         ),
       ),
     ),
-    accountEmail,
-    clear: Effect.sync(() => {
-      hasReading = false;
-    }).pipe(Effect.andThen(fs.remove(usageTokenPath, { force: true })), Effect.ignore),
+    // A health check can detect a profile switch before the next quota read.
+    accountEmail: Effect.gen(function* () {
+      if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business")
+        return undefined;
+      const current = yield* signIn;
+      return lastRead &&
+        lastRead.token === current.token &&
+        lastRead.fingerprint === current.fingerprint
+        ? lastRead.email
+        : current.email;
+    }).pipe(Effect.orElseSucceed(() => undefined)),
+    clear: Effect.gen(function* () {
+      lastRead = undefined;
+      yield* removeOldCopy;
+    }),
   };
 });

@@ -1,10 +1,10 @@
-import {
-  type OrchestrationV2AppThreadLineage,
-  type ResourceMonitorThreadUsageEvent,
-  type ResourceMonitorThreadUsageProcess,
-  ThreadId,
-  type ThreadLoadTokens,
-} from "@t3tools/contracts";
+import type { OrchestrationV2AppThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ResourceMonitorThreadUsageEvent,
+  ResourceMonitorThreadUsageProcess,
+  ThreadLoadTokens,
+} from "@t3tools/contracts/resourceTelemetry";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

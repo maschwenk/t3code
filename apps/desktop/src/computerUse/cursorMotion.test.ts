@@ -1,4 +1,4 @@
-import { computerCursorGlideMs } from "@t3tools/contracts";
+import { computerCursorGlideMs } from "@t3tools/contracts/resourceTelemetry";
 import { assert, describe, it } from "vite-plus/test";
 
 import { glideKeyframes, planGlide, sampleGlide } from "./cursorMotion.ts";

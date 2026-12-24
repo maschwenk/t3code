@@ -5,7 +5,7 @@ import type {
   CeoLine,
   CeoLooseEnd,
   CeoPendingAction,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
 
 /** Where a released card goes. Down leaves the card view; the others act on the card. */
 export type CeoSwipeDirection = "right" | "left" | "up" | "down";

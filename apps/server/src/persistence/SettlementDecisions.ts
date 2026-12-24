@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { OrchestrationV2AutoSettlementSource } from "@t3tools/contracts";
+import type { OrchestrationV2AutoSettlementSource } from "@t3tools/contracts/orchestrationV2";
 
 import packageJson from "../../package.json" with { type: "json" };
 

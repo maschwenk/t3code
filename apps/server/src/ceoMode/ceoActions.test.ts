@@ -1,10 +1,6 @@
-import {
-  type CeoPendingQuestion,
-  type OrchestrationV2Command,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { CeoPendingQuestion } from "@t3tools/contracts/ceoMode";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 

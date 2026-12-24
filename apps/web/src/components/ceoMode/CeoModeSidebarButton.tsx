@@ -1,7 +1,7 @@
 import type { CeoModeView } from "@t3tools/client-runtime/state/ceo-mode";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react";
 import { CrownIcon } from "lucide-react";
 

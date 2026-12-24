@@ -1,8 +1,10 @@
+import type {
+  BrowserExecutorInput,
+  BrowserExecutorResult,
+  BrowserGoalRun,
+} from "@t3tools/contracts/browserExecutor";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  type BrowserExecutorInput,
-  type BrowserExecutorResult,
-  type BrowserGoalRun,
-  OrchestratorMcpFailure,
   PreviewAutomationClickInput,
   PreviewAutomationDialogInput,
   PreviewAutomationHoverInput,
@@ -14,9 +16,9 @@ import {
   PreviewAutomationSelectInput,
   PreviewAutomationTypeInput,
   PreviewAutomationWaitForInput,
-  PreviewTabId,
   type PreviewAutomationStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/previewAutomation";
+import { PreviewTabId } from "@t3tools/contracts/preview";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

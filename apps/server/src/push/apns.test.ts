@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { assert, describe, it } from "@effect/vitest";
-import { RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 
 import { makeApnsAlertPayload, makeApnsProviderToken } from "./apns.ts";
 

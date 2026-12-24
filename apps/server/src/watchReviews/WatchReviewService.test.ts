@@ -1,17 +1,16 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2ThreadShell,
-  ProviderInstanceId,
-  TextGenerationError,
-  ThreadId,
-  type ThreadPullRequestLink,
-  type ServerSettingsError,
-} from "@t3tools/contracts";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import type {
   WatchReviewInput,
   WatchReviewResult,

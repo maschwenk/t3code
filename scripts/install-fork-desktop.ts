@@ -71,8 +71,9 @@ const FIRST_RESTART_CHECK_MS = 2 * 60_000;
 // It runs again this long after the relaunch, to catch continued turns that fail or work that
 // never came back.
 const FINAL_RESTART_CHECK_MS = 10 * 60_000;
-// Database updates on a large T3 home can take minutes before the relaunched server starts.
-const SERVER_START_WAIT_MS = 600_000;
+// Database updates run before the relaunched server starts: 48 of them took 9 minutes on a 30 GB
+// database. Giving up early skips the checks that restart the agents this install interrupted.
+const SERVER_START_WAIT_MS = 30 * 60_000;
 const PGREP_ATTEMPTS = 5;
 const SERVER_RUNTIME_FILE = NodePath.join(USERDATA_DIR, "server-runtime.json");
 const BACKGROUND_INSTALL_FLAG = "--background-install";

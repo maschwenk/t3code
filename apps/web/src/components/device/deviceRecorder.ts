@@ -2,7 +2,7 @@ import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
 } from "@t3tools/client-runtime/device/screenshot";
-import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
 import { type DeviceHubTarget, fetchDeviceAxTree } from "./deviceHubApi";

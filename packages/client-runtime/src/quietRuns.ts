@@ -1,13 +1,12 @@
-import {
-  RunId,
-  type OrchestrationV2QuietRun,
-  type OrchestrationV2Notification,
-  type OrchestrationV2PlanStep,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type ScheduledTaskId,
-} from "@t3tools/contracts";
-import { mFallback, msg, part, plural } from "gt-i18n";
+import { RunId, type ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2QuietRun,
+  OrchestrationV2Notification,
+  OrchestrationV2PlanStep,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { mSource, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { resolveUserMessagePresentation } from "./userMessage.ts";
@@ -231,7 +230,7 @@ function quietRunFoldKey(firstRunId: RunId): RunId {
 }
 
 /** "12 checks, nothing new · last 12:02 AM"; `time` is the last check's, already formatted. */
-export function quietRunsFoldLabel(count: number, time: string, resolve: M = mFallback): string {
+export function quietRunsFoldLabel(count: number, time: string, resolve: M = mSource): string {
   return resolve(
     msg`${plural(
       { count },

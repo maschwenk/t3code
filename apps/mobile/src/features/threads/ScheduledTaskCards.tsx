@@ -1,4 +1,5 @@
-import type { EnvironmentId, ScheduledTask, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import {
   NO_SCHEDULED_TASK_CARDS,
   placeScheduledTaskCards,

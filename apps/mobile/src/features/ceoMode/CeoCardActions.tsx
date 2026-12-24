@@ -1,4 +1,4 @@
-import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts/ceoMode";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

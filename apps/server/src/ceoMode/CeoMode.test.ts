@@ -6,19 +6,17 @@ import {
   type CeoFleetStats,
   type CeoLine,
   type CeoStreamItem,
-  type ModelSelection,
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2UserInputQuestion,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  RuntimeRequestId,
-  type ServerSettings as Settings,
-  ThreadId,
-  type ThreadPullRequestLink,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { RunId, RuntimeRequestId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { assert, describe, it } from "@effect/vitest";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";

@@ -3,8 +3,8 @@ import type {
   DirectPushLiveActivityRegistrationResult,
   DirectPushQuickReplies,
   DirectPushRegistrationResult,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/directPush";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   RelayAgentAwarenessPreferences,
   RelayApnsEnvironment,

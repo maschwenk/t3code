@@ -1,10 +1,8 @@
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isDelegatedAppThread,
   type OrchestrationV2DomainEvent,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

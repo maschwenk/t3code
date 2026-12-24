@@ -1,4 +1,8 @@
-import { type CeoBriefOption, type CeoCard, CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
+import {
+  type CeoBriefOption,
+  type CeoCard,
+  CEO_QUESTION_UNREAD_REASON,
+} from "@t3tools/contracts/ceoMode";
 
 /**
  * The voice model's instructions, fixed for the whole session. Card text never goes here: an

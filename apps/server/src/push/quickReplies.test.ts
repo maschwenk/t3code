@@ -1,13 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  DEFAULT_SNOOZE_PRESETS,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-  type DirectPushQuickReplyAction,
-  type OrchestrationV2Run,
-  type OrchestrationV2UserInputQuestion,
-} from "@t3tools/contracts";
+import { DEFAULT_SNOOZE_PRESETS } from "@t3tools/contracts/settings";
+import { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DirectPushQuickReplyAction } from "@t3tools/contracts/directPush";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 import {

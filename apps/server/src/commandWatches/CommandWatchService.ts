@@ -1,10 +1,5 @@
-import {
-  CommandId,
-  CommandWatchesError,
-  type CommandWatchesSnapshot,
-  MessageId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandWatchesError, type CommandWatchesSnapshot } from "@t3tools/contracts/commandWatch";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

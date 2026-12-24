@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp2 from "node:http2";
 
-import type { DirectPushQuickReplies } from "@t3tools/contracts";
+import type { DirectPushQuickReplies } from "@t3tools/contracts/directPush";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

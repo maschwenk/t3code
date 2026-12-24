@@ -1,4 +1,4 @@
-import type { CeoCardAction } from "@t3tools/contracts";
+import type { CeoCardAction } from "@t3tools/contracts/ceoMode";
 
 export type CeoHeadsetCommand = "togglePlayPause" | "play" | "pause";
 

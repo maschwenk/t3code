@@ -3,11 +3,10 @@ import {
   type CeoActResult,
   type CeoCard,
   type CeoStreamItem,
-  type CeoVoiceClientEvent,
-  type CeoVoiceServerEvent,
   CEO_QUESTION_UNREAD_REASON,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
+import type { CeoVoiceClientEvent, CeoVoiceServerEvent } from "@t3tools/contracts/ceoVoice";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

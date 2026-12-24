@@ -1,4 +1,4 @@
-import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts/ceoMode";
 import { assert, describe, it } from "@effect/vitest";
 
 import { NOW_MS } from "../testkit.ts";

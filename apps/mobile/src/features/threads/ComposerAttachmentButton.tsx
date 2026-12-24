@@ -2,7 +2,6 @@ import type { MenuAction } from "@react-native-menu/menu";
 import { msg, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable } from "react-native";
-
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
@@ -19,6 +18,7 @@ const LOCATION_MENU_ACTION: MenuAction = {
   title: msg("Current Location"),
   image: "location",
 };
+const SECRET_MENU_ACTION: MenuAction = { id: "secret", title: msg("Add Secret"), image: "lock" };
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -29,11 +29,13 @@ export function ComposerAttachmentButton(props: {
   readonly onPickFiles?: () => Promise<void>;
   /** Absent where only files can be attached. */
   readonly onAddLocation?: () => Promise<void>;
+  /** Present when the environment can keep a key out of chat. */
+  readonly onAddSecret?: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { scale } = useAndroidControlSizing();
-  const { camera, takePhoto } = useComposerCamera();
+  const { camera, captureMedia } = useComposerCamera();
   const label = props.children ? gt`Add image` : gt`Add attachment`;
   const button = props.children ?? (
     <Pressable
@@ -57,6 +59,7 @@ export function ComposerAttachmentButton(props: {
     ...MEDIA_MENU_ACTIONS,
     ...(props.supportsFiles && props.onPickFiles ? [FILES_MENU_ACTION] : []),
     ...(props.onAddLocation ? [LOCATION_MENU_ACTION] : []),
+    ...(props.onAddSecret ? [SECRET_MENU_ACTION] : []),
   ];
 
   return (
@@ -69,16 +72,25 @@ export function ComposerAttachmentButton(props: {
           accessible
           accessibilityLabel={label}
           accessibilityRole="button"
-          actions={actions.map((action) => ({ ...action, title: m(action.title) }))}
+          actions={actions.map((action) => ({
+            ...action,
+            title: m(
+              action.id === "camera" && props.supportsFiles
+                ? msg("Take Photo or Video")
+                : action.title,
+            ),
+          }))}
           onPressAction={({ nativeEvent }) => {
             if (nativeEvent.event === "camera") {
-              void props.onPickMedia({ takePhoto });
+              void props.onPickMedia({ captureMedia });
             } else if (nativeEvent.event === "photos") {
               void props.onPickMedia("library");
             } else if (nativeEvent.event === "files") {
               void props.onPickFiles?.();
             } else if (nativeEvent.event === "location") {
               void props.onAddLocation?.();
+            } else if (nativeEvent.event === "secret") {
+              props.onAddSecret?.();
             }
           }}
         >

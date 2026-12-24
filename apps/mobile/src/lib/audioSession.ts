@@ -115,6 +115,7 @@ export function activateAudioSession(
     readonly nativePlayback?: boolean;
     readonly allowBluetoothRecording?: boolean;
     readonly backgroundPlayback?: boolean;
+    readonly mixWithOthers?: boolean;
   } = {},
 ): Promise<boolean> {
   return enqueue(async () => {
@@ -128,7 +129,12 @@ export function activateAudioSession(
         ? { allowBluetoothRecording: false }
         : {}),
       // Speech lowers music and podcasts rather than stopping them.
-      interruptionMode: token.kind === "speech" ? "duckOthers" : "doNotMix",
+      interruptionMode:
+        token.kind === "speech"
+          ? "duckOthers"
+          : options.mixWithOthers
+            ? "mixWithOthers"
+            : "doNotMix",
       playsInSilentMode: true,
       // A reply read aloud keeps going with the screen locked. iOS already declares background
       // audio for picture in picture; Android would need expo-audio's foreground service.

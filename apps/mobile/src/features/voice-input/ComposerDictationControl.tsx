@@ -1,16 +1,17 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigation } from "@react-navigation/native";
 import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { useGT } from "gt-react-native";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, use, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Linking,
   Platform,
   Pressable,
   View,
-  type ViewProps,
   type LayoutChangeEvent,
+  type ViewProps,
 } from "react-native";
 import Animated, {
   Easing,
@@ -22,18 +23,18 @@ import Animated, {
   type EntryExitAnimationFunction,
   type SharedValue,
 } from "react-native-reanimated";
-
 import { ComposerSurface } from "../../components/ComposerSurface";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { cn } from "../../lib/cn";
+import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
+import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
+import { voiceInputAtom } from "./VoiceInputProvider";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useLiveWords } from "./liveWords";
 import type { useVoiceInputController } from "./useVoiceInputController";
-import { cn } from "../../lib/cn";
-import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
-import { voiceInputAtom } from "./VoiceInputProvider";
 
 const NativePanel = requireOptionalNativeModule<{ hasDictationPanel?: boolean }>(
   "T3VoiceTranscription",
@@ -208,7 +209,6 @@ export const VoiceWaveform = memo(function VoiceWaveform(props: {
 const LEVEL_PILL_WIDTH = 160;
 const LEVEL_PILL_BAR_HEIGHT = 20;
 
-/** The level for a draft that already had text when dictation began, floated above the composer. */
 export function ComposerDictationLevelPill(props: {
   readonly audioLevels: SharedValue<ReadonlyArray<number>>;
 }) {
@@ -374,6 +374,7 @@ export function ComposerDictationButton(props: {
   readonly size?: "regular" | "large";
   readonly state: VoiceInputState;
   readonly statusLabel: string | null;
+  readonly rawAudio?: boolean;
   readonly isAvailable: boolean;
   readonly disabled?: boolean;
   readonly onStart: () => void;
@@ -381,11 +382,25 @@ export function ComposerDictationButton(props: {
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   const phase = props.state.phase;
   const openSettings = phase === "error" && props.state.errorAction === "settings";
   const busy = phase === "preparing" || phase === "transcribing" || phase === "post-processing";
   const recording = phase === "recording";
-  if (!props.isAvailable && !busy && !recording && !openSettings) return null;
+  // A recording outlives the environment it started with, so its controls stay.
+  if (!props.isAvailable && !busy && !recording && !openSettings) {
+    if (phase !== "error" || props.state.errorCode === "no-speech") return null;
+    const closeInspectorSheet = use(InspectorSheetContext);
+    const openVoice = () => navigation.navigate("SettingsVoice");
+    return (
+      <VoiceActionButton
+        size={props.size}
+        accessibilityLabel={gt`Voice`}
+        icon="gearshape"
+        onPress={closeInspectorSheet ? () => closeInspectorSheet(openVoice) : openVoice}
+      />
+    );
+  }
 
   return (
     <VoiceActionButton
@@ -397,7 +412,9 @@ export function ComposerDictationButton(props: {
             ? gt`Stop voice input`
             : openSettings
               ? gt`Open microphone settings`
-              : gt`Start dictation`
+              : props.rawAudio
+                ? gt`Raw audio`
+                : gt`Start dictation`
       }
       disabled={busy || (!recording && props.disabled)}
       icon={recording ? "stop.fill" : "mic"}

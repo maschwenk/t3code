@@ -6,7 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import * as Notifications from "expo-notifications";
-import { msg, useGT, useMessages, type Msg } from "gt-react-native";
+import { getMessages, msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -14,7 +14,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { m } from "../../i18n/messages";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import {
@@ -47,7 +46,8 @@ const STATUS_TEXT: Record<DirectPushComputerStatus, string | Msg> = {
   failed: msg("Couldn't register. Retries when you reopen the app"),
 };
 
-function openSystemSettings(title: string, message: string): void {
+async function openSystemSettings(title: string, message: string): Promise<void> {
+  const m = await getMessages();
   Dialog.alert(title, message, [
     { text: m(msg("Cancel")), style: "cancel" },
     { text: m(msg("Open Settings")), onPress: () => void Linking.openSettings() },

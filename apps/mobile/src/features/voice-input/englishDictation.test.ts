@@ -101,6 +101,7 @@ function phone(macText = "From the Mac.") {
   const session = new VoiceInputSession({
     recorder,
     getTranscriber: () => route.current,
+    canStart: () => true,
     requestPermission: async () => ({ granted: true, canAskAgain: true }),
     configureRecording: async () => {},
     releaseRecording: async () => {},

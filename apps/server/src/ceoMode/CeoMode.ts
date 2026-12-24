@@ -14,13 +14,10 @@ import {
   type CeoStreamItem,
   type CeoUndoInput,
   type CeoUndoResult,
-  type OrchestrationV2ThreadShell,
-  type RunId,
-  type RuntimeRequestId,
-  type ServerSettings as Settings,
-  type SnoozePresetSetting,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerSettings as Settings, SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { defaultCeoBriefModelSelection } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

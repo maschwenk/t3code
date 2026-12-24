@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 export interface CeoFleetLaunchInput {
   readonly threadId: ThreadId;

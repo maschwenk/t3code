@@ -1,4 +1,4 @@
-import type { NextStepPill } from "@t3tools/contracts";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
 import { T, useGT, Var } from "gt-react";
 import { useEffect, useRef } from "react";
 

@@ -5,13 +5,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type CeoActInput,
-  type CeoCard,
-  type CeoCardAction,
-  EnvironmentId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { CeoActInput, CeoCard, CeoCardAction } from "@t3tools/contracts/ceoMode";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";

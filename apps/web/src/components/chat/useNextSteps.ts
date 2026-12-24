@@ -1,10 +1,6 @@
-import {
-  type EnvironmentId,
-  isDelegatedAppThread,
-  type NextStepOffer,
-  type OrchestrationV2Run,
-  type RunId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import { isDelegatedAppThread, type OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { NextStepOffer } from "@t3tools/contracts/nextSteps";
 import { endedRunForNextSteps, offeredNextSteps } from "@t3tools/client-runtime/state/next-steps";
 import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { useSyncExternalStore } from "react";

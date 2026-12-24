@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
-import type { Preferences } from "../../persistence/mobile-preferences";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import type { Preferences } from "../../persistence/mobile-preferences";
 
 /** A phone with no saved provider keeps using the voice on each thread's environment. */
 export function usesThreadVoice(preferences: Preferences): boolean {

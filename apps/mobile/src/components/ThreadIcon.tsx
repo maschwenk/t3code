@@ -1,4 +1,4 @@
-import type { ThreadIcon as ThreadIconValue } from "@t3tools/contracts";
+import type { ThreadIcon as ThreadIconValue } from "@t3tools/contracts/threadIcon";
 import { THREAD_ICON_GLYPHS } from "@t3tools/shared/threadIconGlyphs";
 import { THREAD_ICON_GRADIENTS, threadIconGlyphSize } from "@t3tools/shared/threadIconColors";
 import { memo } from "react";

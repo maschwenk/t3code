@@ -1,8 +1,7 @@
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { locationContextRecord } from "@t3tools/shared/locationContext";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 
-import { m } from "../i18n/messages";
 import { uuidv4 } from "../lib/uuid";
 import { startComposerDraftOperation } from "./composerDraftOperations";
 import { requestDeviceLocation } from "./request-device-location";
@@ -16,7 +15,7 @@ export async function insertDraftLocation(draftKey: string): Promise<void> {
     if (!location || operation.signal.aborted) return;
     const record = locationContextRecord({
       location,
-      label: location.placeName ?? m(msg("Current location")),
+      label: location.placeName ?? (await getMessages())(msg("Current location")),
       id: uuidv4(),
     });
     insertComposerDraftContext(

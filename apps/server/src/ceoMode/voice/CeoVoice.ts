@@ -1,19 +1,23 @@
 import {
   CEO_VOICE_SAMPLE_RATE,
-  type CeoActResult,
-  type CeoCard,
-  type CeoCardAction,
-  type CeoLine,
-  CeoModeError,
   type CeoVoiceClientEvent,
   type CeoVoiceConnectInput,
   CeoVoiceError,
   type CeoVoiceSendInput,
   type CeoVoiceServerEvent,
+} from "@t3tools/contracts/ceoVoice";
+import {
+  type CeoActResult,
+  type CeoCard,
+  type CeoCardAction,
+  type CeoLine,
+  CeoModeError,
+} from "@t3tools/contracts/ceoMode";
+import {
   isSecretReference,
   type SettingsSecretValue,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

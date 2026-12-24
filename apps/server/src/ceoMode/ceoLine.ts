@@ -1,13 +1,14 @@
+import type {
+  CeoBriefContent,
+  CeoLineReason,
+  CeoPendingQuestion,
+} from "@t3tools/contracts/ceoMode";
 import {
-  type CeoBriefContent,
-  type CeoLineReason,
-  type CeoPendingQuestion,
   isListedThreadLineage,
   OrchestrationV2AutoSettlementSource,
   type OrchestrationV2ThreadShell,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

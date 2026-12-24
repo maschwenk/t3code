@@ -1,4 +1,4 @@
-import type { CeoActResult } from "@t3tools/contracts";
+import type { CeoActResult } from "@t3tools/contracts/ceoMode";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

@@ -1,4 +1,8 @@
-import { THREAD_ICON_COLORS, type ThreadIcon, type ThreadIconColor } from "@t3tools/contracts";
+import {
+  THREAD_ICON_COLORS,
+  type ThreadIcon,
+  type ThreadIconColor,
+} from "@t3tools/contracts/threadIcon";
 import { THREAD_ICON_GLYPHS } from "@t3tools/shared/threadIconGlyphs";
 
 import { GENERAL_THREAD_ICONS, THREAD_ICON_SEARCH_WORDS } from "./threadIconCatalog.ts";

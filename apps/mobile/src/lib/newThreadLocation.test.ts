@@ -1,10 +1,10 @@
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   OrchestrationMessageContext,
-  ProjectId,
-  ProviderInstanceId,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { locationContextRecord } from "@t3tools/shared/locationContext";
 import * as Schema from "effect/Schema";
@@ -49,7 +49,6 @@ function send(text: string) {
     branch: null,
     worktreePath: null,
     startFromOrigin: false,
-    worktreeBranchName: "unused",
   });
   const context =
     input.message.context && decodeContext(JSON.parse(JSON.stringify(input.message.context)));

@@ -1,22 +1,24 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { registerDirectPushDevice } from "@t3tools/client-runtime/direct-push";
-import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import { FetchHttpClient, type HttpClient } from "effect/http";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { fetch as expoFetch } from "expo/fetch";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import { AppState, Platform } from "react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { m } from "../../i18n/messages";
 import { loadOrCreateAgentAwarenessDeviceId, loadPreferences } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
@@ -76,10 +78,13 @@ function setComputer(environmentId: EnvironmentId, computer: DirectPushComputer)
   for (const listener of computerListeners) listener();
 }
 
-function environmentLabel(environmentId: EnvironmentId): string {
+async function environmentLabel(environmentId: EnvironmentId): Promise<string> {
   return (
     appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId))?.entry.target
-      .label ?? m(msg({ context: "fallback name for a computer running T3 Code" })`Computer`)
+      .label ??
+    (await getMessages())(
+      msg({ context: "fallback name for a computer running T3 Code" })`Computer`,
+    )
   );
 }
 
@@ -184,7 +189,7 @@ async function syncOnce(): Promise<void> {
   await Promise.all(
     [...connections].map(async ([environmentId, prepared]) => {
       if (acceptedRegistrations.get(environmentId) === signature) return;
-      const label = environmentLabel(environmentId);
+      const label = await environmentLabel(environmentId);
       if (!computers.has(environmentId))
         setComputer(environmentId, { label, status: "registering" });
       const exit = await runEnvironmentRequest(registerDirectPushDevice(prepared, registration));

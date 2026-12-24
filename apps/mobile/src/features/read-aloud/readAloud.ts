@@ -1,14 +1,14 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { speakEnvironmentText, VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
-import { SPEECH_SYNTHESIS_MAX_CHARS } from "@t3tools/contracts";
+import { SPEECH_SYNTHESIS_MAX_CHARS } from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 import { createAudioPlayer, type AudioPlayer } from "expo-audio";
 import { File, Paths } from "expo-file-system";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -110,13 +110,14 @@ async function speak(current: Reading, prepared: PreparedConnection, text: strin
     }
   } catch (error) {
     // A stop, or another sound taking the session, has already cleared `reading`.
-    if (reading === current)
+    if (reading === current) {
+      const m = await getMessages();
       Dialog.alert(
         m(msg("Couldn’t read this reply aloud")),
-        isVoiceError(error)
-          ? error.message
-          : m(msg("Check the connection to your environment and try again.")),
+        (isVoiceError(error) ? errorDisplayMessage(error, m) : null) ??
+          m(msg("Check the connection to your environment and try again.")),
       );
+    }
   } finally {
     finish(current);
     for (const file of files) void file?.then(deleteQuietly, () => {});

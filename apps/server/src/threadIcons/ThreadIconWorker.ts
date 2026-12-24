@@ -1,11 +1,10 @@
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isDelegatedAppThread,
   isListedThreadLineage,
   type OrchestrationV2ThreadShell,
-  type ThreadIcon,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadIcon } from "@t3tools/contracts/threadIcon";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";

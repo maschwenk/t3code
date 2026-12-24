@@ -1,6 +1,6 @@
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 import type { StackHeaderConfigProps, StackHeaderMenuElementIOS } from "react-native-screens";
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { verticalBarGroupsFitAboveTabBar, type NativeLayoutMetrics } from "../lib/reserved-regions";
 
 export type HeaderItem = NonNullable<
@@ -52,7 +52,7 @@ function foldIntoMoreMenu(items: readonly HeaderItem[], resolve: MessageResolver
 export function fitVerticalBarItems(
   items: readonly HeaderItem[],
   fits: (groupSizes: readonly number[]) => boolean,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): readonly HeaderItem[] {
   const foldable = (item: HeaderItem) => drawnInVerticalBar(item) && !("render" in item);
   const folded = items.filter(foldable);
@@ -79,7 +79,7 @@ export function fitColumnVerticalBarItems(
     readonly compose: boolean;
     readonly keyboardVisible: boolean;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ) {
   const back =
     bar.backButtonVisible && (metrics.horizontalSizeClass === "compact" || !bar.detailRoot);

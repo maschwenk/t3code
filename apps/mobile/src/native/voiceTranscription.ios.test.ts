@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-
 import { VoiceInputController } from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../packages/client-runtime/src/voice-input/controller";
 import type { ParakeetModelStatus } from "./parakeet";
@@ -9,15 +8,15 @@ const mocks = vi.hoisted(() => ({
   isAvailable: vi.fn<() => boolean>(),
   prepare: vi.fn<(locale: string) => Promise<string | null>>(),
   transcribe: vi.fn<(uri: string, locale: string) => Promise<string>>(),
-  preferredLanguages: [] as unknown,
+  preferredLanguages: [] as ReadonlyArray<string>,
   parakeetModel: { state: "ready" } as ParakeetModelStatus,
   prepareParakeet: vi.fn<() => Promise<void>>(),
   transcribeWithParakeet: vi.fn<(uri: string) => Promise<string>>(),
 }));
 
-// iOS exposes the user's ordered Language & Region list through NSUserDefaults.
-vi.mock("react-native", () => ({
-  Settings: { get: (key: string) => (key === "AppleLanguages" ? mocks.preferredLanguages : null) },
+vi.mock("gt-react-native", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gt-react-native")>()),
+  getNativeLocales: () => mocks.preferredLanguages,
 }));
 
 vi.mock("expo", () => ({
@@ -114,6 +113,12 @@ afterEach(() => {
 
 describe("getLocalVoiceTranscriber", () => {
   it.each([
+    {
+      case: "the app locale when the device list is unavailable",
+      preferred: [],
+      supported: ["en-US"],
+      tried: ["en-US"],
+    },
     {
       case: "a spoken language ahead of the English app locale",
       preferred: ["ko-KR", "en-US"],

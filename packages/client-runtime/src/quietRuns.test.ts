@@ -1,4 +1,5 @@
-import { RunId, ScheduledTaskId, type OrchestrationV2RunStatus } from "@t3tools/contracts";
+import { RunId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

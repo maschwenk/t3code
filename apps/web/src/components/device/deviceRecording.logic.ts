@@ -1,5 +1,5 @@
 import type { DeviceHardwareButton, DeviceScreenSize } from "@t3tools/client-runtime/device/stream";
-import type { DeviceActionInput } from "@t3tools/contracts";
+import type { DeviceActionInput } from "@t3tools/contracts/device";
 
 import type { DeviceAxElement } from "./deviceHubApi";
 

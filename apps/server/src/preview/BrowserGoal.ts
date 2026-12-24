@@ -1,5 +1,6 @@
 import * as NodeUtil from "node:util";
-import type { BrowserGoalStatus, PreviewAutomationObservation } from "@t3tools/contracts";
+import type { BrowserGoalStatus } from "@t3tools/contracts/browserExecutor";
+import type { PreviewAutomationObservation } from "@t3tools/contracts/previewAutomation";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -9,7 +10,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import type { GoalInput } from "./goalInput.ts";
 
 export class GoalDecisionError extends Schema.TaggedError<GoalDecisionError>()(

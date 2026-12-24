@@ -1,6 +1,6 @@
 import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { isDocumentViewed, subscribeDocumentActivity } from "../../lib/documentActivity";

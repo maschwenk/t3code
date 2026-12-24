@@ -1,8 +1,8 @@
 import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import {
   type ComposerFileAttachment,
@@ -10,7 +10,7 @@ import {
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { fileContextReference, imageContextReference } from "~/lib/composerContextRecords";
-import { formatInlineContextReference } from "~/lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { prepareImageForAttachment } from "~/lib/imageCompression";
 import { randomUUID } from "~/lib/utils";
 import { readComposerImageBytes } from "../chat/composerAttachmentFiles";

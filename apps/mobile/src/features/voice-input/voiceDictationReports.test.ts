@@ -1,4 +1,5 @@
-import { EnvironmentId, type VoiceDictationReport } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceDictationReport } from "@t3tools/contracts/speech";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {

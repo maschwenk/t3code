@@ -1,10 +1,10 @@
 import type { CeoVoiceStreamEnd, CeoVoiceTransport } from "@t3tools/client-runtime/ceo-voice";
-import {
-  type CeoVoiceClientEvent,
-  type CeoVoiceConnectInput,
-  type CeoVoiceServerEvent,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  CeoVoiceClientEvent,
+  CeoVoiceConnectInput,
+  CeoVoiceServerEvent,
+} from "@t3tools/contracts/ceoVoice";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";

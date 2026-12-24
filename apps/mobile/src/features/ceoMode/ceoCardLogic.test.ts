@@ -1,17 +1,14 @@
-import {
-  type CeoActResult,
-  type CeoBrief,
-  type CeoBriefOption,
-  type CeoCard,
-  type CeoLine,
-  type CeoLooseEnd,
-  type CeoPendingAction,
-  type CeoPendingQuestion,
-  ProjectId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type {
+  CeoActResult,
+  CeoBrief,
+  CeoBriefOption,
+  CeoCard,
+  CeoLine,
+  CeoLooseEnd,
+  CeoPendingAction,
+  CeoPendingQuestion,
+} from "@t3tools/contracts/ceoMode";
+import { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

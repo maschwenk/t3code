@@ -1,4 +1,5 @@
-import { CEO_OPTION_LABEL_MAX_LENGTH, RunId } from "@t3tools/contracts";
+import { CEO_OPTION_LABEL_MAX_LENGTH } from "@t3tools/contracts/ceoMode";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

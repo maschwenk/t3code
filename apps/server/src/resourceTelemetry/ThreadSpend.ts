@@ -1,11 +1,8 @@
-import type {
-  OrchestrationV2ProviderTurn,
-  ProviderDriverKind,
-  ProviderTurnId,
-  ThreadId,
-  ThreadLoadTokens,
-  TurnTokenUsage,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderTurnId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadLoadTokens } from "@t3tools/contracts/resourceTelemetry";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

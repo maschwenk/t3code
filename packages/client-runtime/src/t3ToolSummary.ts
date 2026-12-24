@@ -1,4 +1,4 @@
-import { mFallback, msg, plural, part } from "gt-i18n";
+import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { T3McpToolSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
 
@@ -74,7 +74,7 @@ export function t3ToolResultIndicatesFailure(output: unknown): boolean {
 export function t3ToolOutcomeLabel(
   action: T3McpToolSummaryAction,
   call: T3ToolSummaryCall,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | undefined {
   if (
     action !== "create-pr" &&
@@ -130,7 +130,7 @@ function pullRequestCount(
 export function summarizeT3ToolCalls(
   action: T3McpToolSummaryAction,
   calls: ReadonlyArray<T3ToolSummaryCall>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): { label: string; failedCount: number } {
   const results = calls.map((call) => {
     const result = readResult(call.output);
@@ -1205,6 +1205,53 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    // In on-request mode the user still decides whether to send, so this says "wrote", not "sent".
+    case "feedback": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Wrote ${{ count }} T3 feedback report`,
+                other: part`Wrote ${{ count }} T3 feedback reports`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to write ${{ count }} T3 feedback report`,
+                other: part`Tried to write ${{ count }} T3 feedback reports`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "tool-search": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Searched T3 tools ${{ count }} time`,
+                other: part`Searched T3 tools ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to search T3 tools ${{ count }} time`,
+                other: part`Tried to search T3 tools ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "thread-list": {
       const count = selected.length;
       label = done
@@ -1596,6 +1643,75 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "widget-set": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Set a Home Screen widget ${{ count }} time`,
+                other: part`Set Home Screen widgets ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to set a Home Screen widget ${{ count }} time`,
+                other: part`Tried to set Home Screen widgets ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "widget-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Listed Home Screen widgets ${{ count }} time`,
+                other: part`Listed Home Screen widgets ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to list Home Screen widgets ${{ count }} time`,
+                other: part`Tried to list Home Screen widgets ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "widget-delete": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Deleted a Home Screen widget ${{ count }} time`,
+                other: part`Deleted Home Screen widgets ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to delete a Home Screen widget ${{ count }} time`,
+                other: part`Tried to delete Home Screen widgets ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "theme-set": {
       const count = selected.length;
       label = done
@@ -1752,6 +1868,29 @@ export function summarizeT3ToolCalls(
               {
                 one: part`Tried to use device controls ${{ count }} time`,
                 other: part`Tried to use device controls ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "computer": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Used the computer ${{ count }} time`,
+                other: part`Used the computer ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to use the computer ${{ count }} time`,
+                other: part`Tried to use the computer ${{ count }} times`,
               },
             )}`,
           );

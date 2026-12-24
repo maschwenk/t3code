@@ -3,14 +3,16 @@ import {
   type CeoCardAction,
   type CeoPendingQuestion,
   CEO_QUESTION_UNREAD_REASON,
+} from "@t3tools/contracts/ceoMode";
+import {
   CommandId,
-  type DirectPushQuickReplyAction,
-  type NextStepPill,
-  type OrchestrationV2Command,
   type RunId,
   type RuntimeRequestId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { DirectPushQuickReplyAction } from "@t3tools/contracts/directPush";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 import { latestRanRun } from "../orchestration-v2/NextStepPills.ts";

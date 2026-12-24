@@ -1,4 +1,4 @@
-import type { McpSchema } from "effect/ai";
+import type * as McpSchema from "effect/ai/McpSchema";
 import type * as ComputerUse from "../../../computerUse/ComputerUse.ts";
 import type { NativeSnapshot } from "../../../computerUse/protocol.ts";
 import { formatChanges, formatSnapshot } from "../../../computerUse/snapshotTree.ts";

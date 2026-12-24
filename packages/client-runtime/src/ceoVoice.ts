@@ -2,14 +2,14 @@
 
 import {
   CEO_VOICE_MAX_EVENTS_PER_SEND,
-  type CeoNote,
   type CeoVoiceClientEvent,
   type CeoVoiceConnectInput,
   type CeoVoiceMode,
   type CeoVoiceSendInput,
   type CeoVoiceServerEvent,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoVoice";
+import type { CeoNote } from "@t3tools/contracts/ceoMode";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 /**
  * CEO mode's voice on a client, minus the audio hardware and the socket, which each platform

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
-import { msg, useGT } from "gt-react-native";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { getMessages, msg, useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -8,7 +9,6 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Progress } from "../../components/ui/Progress";
-import { m } from "../../i18n/messages";
 import { DEFAULT_DICTATION_STYLE, type DictationStyle } from "../../lib/dictationStyle";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import {
@@ -32,7 +32,8 @@ const cleanupModelAtom = Atom.make((get) => {
 });
 
 function download(native: DictationCleanupModule) {
-  native.downloadCleanupModel().catch((error: unknown) => {
+  native.downloadCleanupModel().catch(async (error: unknown) => {
+    const m = await getMessages();
     Dialog.alert(
       m(msg("Could not download the cleanup model")),
       error instanceof Error ? error.message : String(error),
@@ -117,7 +118,8 @@ export function DictationCleanupSection() {
                   confirmText: gt({ context: "verb, deletes a speech model" })`Delete`,
                   destructive: true,
                   onConfirm: () =>
-                    void native.deleteCleanupModel().catch((error: unknown) => {
+                    void native.deleteCleanupModel().catch(async (error: unknown) => {
+                      const m = await getMessages();
                       Dialog.alert(
                         m(msg("Could not delete the cleanup model")),
                         error instanceof Error ? error.message : String(error),

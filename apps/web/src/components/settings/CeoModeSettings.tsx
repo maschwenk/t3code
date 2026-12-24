@@ -2,7 +2,7 @@ import {
   DEFAULT_CEO_READ_AHEAD_DEPTH,
   DEFAULT_CEO_VOICE,
   DEFAULT_CEO_VOICE_DAILY_CAP_USD,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { defaultCeoBriefModelSelection } from "@t3tools/shared/serverSettings";
 import { T, useGT } from "gt-react";
@@ -117,7 +117,11 @@ function CeoBriefModelRow() {
     selection.model,
   );
   const instanceEntry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
-  const modelDisabledReason = useScopedModelDisabledReason(settings, instanceEntries, true);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "ceoBriefModelSelection",
+    settings,
+    instanceEntries,
+  );
   const setModel = (next: ReturnType<typeof createModelSelection>) => {
     const reason = modelDisabledReason(next.instanceId, next.model);
     if (reason) {

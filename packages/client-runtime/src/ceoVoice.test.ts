@@ -1,12 +1,12 @@
+import { CeoModeError } from "@t3tools/contracts/ceoMode";
 import {
-  CeoModeError,
   CeoVoiceError,
   type CeoVoiceClientEvent,
   type CeoVoiceConnectInput,
   type CeoVoiceSendInput,
   type CeoVoiceServerEvent,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoVoice";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import { describe, expect, it } from "vite-plus/test";

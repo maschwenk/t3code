@@ -1,4 +1,4 @@
-import type { CeoFleetStats, CeoLine } from "@t3tools/contracts";
+import type { CeoFleetStats, CeoLine } from "@t3tools/contracts/ceoMode";
 
 import { CeoMotivators } from "./motivators/CeoMotivators";
 

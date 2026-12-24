@@ -1,21 +1,21 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  ThreadId,
   ThreadLoadEntry,
   ThreadLoadReason,
   ThreadLoadUsage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
 import {
   formatThreadLoadCores as formatCores,
   formatThreadLoadMemory,
 } from "@t3tools/client-runtime/thread-load-format";
 import { formatTokens } from "@t3tools/shared/usageFormat";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 export { formatThreadLoadMemory };
 
-export function formatThreadLoadCores(cores: number, resolve: MessageResolver = m): string {
+export function formatThreadLoadCores(cores: number, resolve: MessageResolver = mSource): string {
   return resolve(msg({ context: "CPU cores in use" })`${{ cores: formatCores(cores) }} cores`);
 }
 
@@ -23,7 +23,10 @@ function dollars(usd: number): string {
   return usd < 9.95 ? usd.toFixed(1) : String(Math.round(usd));
 }
 
-export function formatThreadLoadSpend(usdPerHour: number, resolve: MessageResolver = m): string {
+export function formatThreadLoadSpend(
+  usdPerHour: number,
+  resolve: MessageResolver = mSource,
+): string {
   return resolve(
     msg({ context: "cost in US dollars per hour" })`$${{ amount: dollars(usdPerHour) }}/h`,
   );
@@ -47,7 +50,7 @@ export interface ThreadLoadPart {
 /** The badge's pieces: a crossed floor always shows; other usage shows when it is not zero. */
 export function threadLoadParts(
   entry: ThreadLoadEntry,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ThreadLoadPart> {
   const crossed = (reason: ThreadLoadReason) => entry.reasons.includes(reason);
   const parts: ThreadLoadPart[] = [];
@@ -83,13 +86,16 @@ export function threadLoadParts(
  */
 export function threadLoadBadgeParts(
   entry: ThreadLoadEntry,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ThreadLoadPart> {
   const parts = threadLoadParts(entry, resolve);
   return entry.reasons.length > 0 ? parts.filter((part) => part.emphasized) : parts;
 }
 
-export function threadLoadSummary(entry: ThreadLoadEntry, resolve: MessageResolver = m): string {
+export function threadLoadSummary(
+  entry: ThreadLoadEntry,
+  resolve: MessageResolver = mSource,
+): string {
   return threadLoadParts(entry, resolve)
     .map((part) => part.text)
     .join(" · ");
@@ -97,7 +103,7 @@ export function threadLoadSummary(entry: ThreadLoadEntry, resolve: MessageResolv
 
 export function threadLoadAccessibilityLabel(
   entry: ThreadLoadEntry,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   return threadLoadParts(entry, resolve)
     .map((part) => part.spoken)
@@ -132,7 +138,7 @@ export interface ThreadLoadBreakdown {
 export function threadLoadBreakdown(
   entry: ThreadLoadEntry,
   titleOf: (threadId: ThreadId) => string | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ThreadLoadBreakdown {
   const leftRunning = resolve(
     msg({ context: "processes still running after the agent stopped" })`left running`,
@@ -183,7 +189,7 @@ export function threadLoadBreakdown(
 /** The breakdown as an alert's message. */
 export function threadLoadBreakdownMessage(
   breakdown: ThreadLoadBreakdown,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const lines = (items: ReadonlyArray<ThreadLoadBreakdownLine>) =>
     items.map((item) => `${item.label}: ${item.value}`).join("\n");

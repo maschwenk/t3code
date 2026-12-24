@@ -3,7 +3,7 @@ import {
   type CeoCardAction,
   type CeoSnoozeAfter,
   CEO_QUESTION_UNREAD_REASON,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

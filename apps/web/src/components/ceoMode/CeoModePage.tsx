@@ -7,7 +7,8 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { CeoModeError, type CeoCard, type EnvironmentId } from "@t3tools/contracts";
+import { CeoModeError, type CeoCard } from "@t3tools/contracts/ceoMode";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";

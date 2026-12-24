@@ -1,37 +1,36 @@
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-
-import {
-  CeoBriefCardJson,
-  type ChatAttachment,
-  type ModelSelection,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
-
-import type { ProviderTextGeneration, ReadOnlyThreadTools } from "./textGeneration.ts";
+import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
-  buildCompletionSummaryPrompt,
-  buildCompletionTriagePrompt,
   buildPrContentPrompt,
-  buildNextStepProfilePrompt,
-  buildCeoVoiceTurnPrompt,
-  buildNextStepsPrompt,
   buildReviewGuidePrompt,
-  buildSettlementReplyPrompt,
-  buildThreadIconPrompt,
   buildThreadTitlePrompt,
-  buildWatchReviewPrompt,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
   sanitizePrTitle,
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
+import { CeoBriefCardJson } from "@t3tools/contracts/ceoMode";
+import type { ReadOnlyThreadTools } from "./textGeneration.ts";
+import {
+  buildCompletionSummaryPrompt,
+  buildCompletionTriagePrompt,
+  buildNextStepProfilePrompt,
+  buildCeoVoiceTurnPrompt,
+  buildNextStepsPrompt,
+  buildSettlementReplyPrompt,
+  buildThreadIconPrompt,
+  buildWatchReviewPrompt,
+} from "./textGenerationPrompts.ts";
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 

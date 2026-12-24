@@ -14,7 +14,8 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { NextStepPill, RunId } from "@t3tools/contracts";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { NextStepExample } from "@t3tools/provider-core/server/textGeneration";
 import {
   buildNextStepProfilePrompt,
@@ -23,7 +24,8 @@ import {
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import {
   cleanNextStepPills,

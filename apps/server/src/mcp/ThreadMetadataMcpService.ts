@@ -1,25 +1,25 @@
-import {
-  canSetThreadIcon,
-  CommandId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Command,
-  type ThreadMetadataMcpAction,
-  type ThreadMetadataMcpUpdateInput,
-  type ThreadMetadataMcpUpdateResult,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  ThreadMetadataMcpAction,
+  ThreadMetadataMcpUpdateInput,
+  ThreadMetadataMcpUpdateResult,
+} from "@t3tools/contracts/threadMetadataMcp";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { checkThreadIcon } from "../threadIcons/threadIconPick.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { threadNotFound } from "./threadAccess.ts";
+import { targetRequired, threadNotFound } from "./threadAccess.ts";
+import { canSetThreadIcon } from "@t3tools/contracts/threadIcon";
+import { checkThreadIcon } from "../threadIcons/threadIconPick.ts";
 
 export class ThreadMetadataMcpService extends Context.Service<
   ThreadMetadataMcpService,
@@ -142,10 +142,7 @@ const make = Effect.gen(function* () {
 
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) {
-      return yield* failure(
-        "target_required",
-        "Pass threadId: this MCP client is not running inside a T3 thread.",
-      );
+      return yield* targetRequired(scope, "threadId");
     }
     const shell = yield* threadManagement
       .getThreadShell(threadId)

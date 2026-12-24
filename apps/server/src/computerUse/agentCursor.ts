@@ -1,4 +1,5 @@
-import { computerCursorGlideMs, ProviderInstanceId } from "@t3tools/contracts";
+import { computerCursorGlideMs } from "@t3tools/contracts/resourceTelemetry";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

@@ -1,5 +1,6 @@
 import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
-import type { CeoCard, CeoLine, ThreadId } from "@t3tools/contracts";
+import type { CeoCard, CeoLine } from "@t3tools/contracts/ceoMode";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { type CeoSessionTally, ceoVoiceTallyKey, EMPTY_CEO_SESSION_TALLY } from "./ceoCard.logic";
 

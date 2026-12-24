@@ -1,27 +1,25 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import {
-  DEFAULT_SNOOZE_PRESETS,
-  SnoozePresetSetting,
-  type TimestampFormat,
-} from "@t3tools/contracts/settings";
-import { msg } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { mSource, msg } from "gt-react";
 import {
   pickSnoozePreset as pickSharedSnoozePreset,
-  resolveRepeatSnooze,
   resolveSnoozePresets as resolveSharedSnoozePresets,
-  snoozeLengthSetting,
-  snoozePresetId,
   snoozeWakeLabel,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
-
-import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { getFormattingLocale } from "../i18n/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { formatShortTimestamp } from "../timestampFormat";
 import { toastManager } from "./ui/toast";
+import { DEFAULT_SNOOZE_PRESETS, SnoozePresetSetting } from "@t3tools/contracts/settings";
+import {
+  resolveRepeatSnooze,
+  snoozeLengthSetting,
+  snoozePresetId,
+} from "@t3tools/client-runtime/state/thread-settled";
+import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 
 export { snoozeWakeLabel, type SnoozePreset };
 
@@ -32,7 +30,7 @@ export function resolveSnoozePresets(
   now: Date,
   timestampFormat: TimestampFormat,
   environmentId: EnvironmentId,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<SnoozePreset> {
   return resolveSharedSnoozePresets(now, snoozeOptions(timestampFormat, environmentId), resolve);
 }
@@ -43,7 +41,7 @@ export function pickSnoozePreset(
   id: string,
   timestampFormat: TimestampFormat,
   environmentId: EnvironmentId,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): SnoozePreset | undefined {
   const options = snoozeOptions(timestampFormat, environmentId);
   const picked = pickSharedSnoozePreset({ shown, id, now: new Date(), ...options, resolve });
@@ -70,7 +68,7 @@ export function rememberCustomSnooze(snoozedUntil: string, now: Date): void {
 /** The snooze shortcut repeats the last choice made in any snooze menu on this device. */
 export function resolveShortcutSnooze(
   environmentId: EnvironmentId,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): SnoozePreset | null {
   const presets = environmentSnoozePresets(environmentId);
   return resolveRepeatSnooze(

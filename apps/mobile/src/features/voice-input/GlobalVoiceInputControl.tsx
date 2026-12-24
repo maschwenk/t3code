@@ -5,7 +5,6 @@ import { Linking, Platform, Pressable, useWindowDimensions, View } from "react-n
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FullWindowOverlay } from "react-native-screens";
-
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -45,7 +44,11 @@ function EdgeDictationPill() {
   const { fabClearance } = useAndroidControlSizing();
   const gt = useGT();
   const resolveMessage = useMessages();
-  const presentation = resolveVoiceComposerPresentation(voice.state, resolveMessage);
+  const presentation = resolveVoiceComposerPresentation(
+    voice.state,
+    resolveMessage,
+    voice.rawAudio,
+  );
   const phase = voice.state.phase;
   const isError = phase === "error";
   const openSettings = isError && voice.state.errorAction === "settings";
@@ -110,14 +113,16 @@ function EdgeDictationPill() {
                 {presentation.statusLabel}
               </Text>
             </Pressable>
-            {(voice.isAvailable && voice.state.errorAction !== null) || openSettings ? (
+            {(voice.canRetry && voice.state.errorAction !== null) || openSettings ? (
               <Pressable
                 accessibilityLabel={
                   openSettings
                     ? gt`Open microphone settings`
                     : retriesKeptRecording
                       ? gt`Retry transcription`
-                      : gt`Retry dictation`
+                      : voice.rawAudio
+                        ? gt`Retry`
+                        : gt`Retry dictation`
                 }
                 accessibilityRole="button"
                 className="size-[30px] items-center justify-center active:opacity-70"

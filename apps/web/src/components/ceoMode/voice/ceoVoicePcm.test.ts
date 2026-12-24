@@ -1,4 +1,4 @@
-import { CEO_VOICE_MAX_AUDIO_BYTES, CEO_VOICE_SAMPLE_RATE } from "@t3tools/contracts";
+import { CEO_VOICE_MAX_AUDIO_BYTES, CEO_VOICE_SAMPLE_RATE } from "@t3tools/contracts/ceoVoice";
 import { expect, it, vi } from "vite-plus/test";
 
 import {

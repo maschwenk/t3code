@@ -1,4 +1,4 @@
-import type { CeoLineReason, CeoPendingQuestion } from "@t3tools/contracts";
+import type { CeoLineReason, CeoPendingQuestion } from "@t3tools/contracts/ceoMode";
 
 import type { SettledTooEarlySignal } from "./ceoLine.ts";
 

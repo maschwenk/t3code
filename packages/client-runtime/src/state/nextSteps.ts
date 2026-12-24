@@ -1,4 +1,6 @@
-import type { NextStepOffer, OrchestrationV2Run, SnoozePresetSetting } from "@t3tools/contracts";
+import type { NextStepOffer } from "@t3tools/contracts/nextSteps";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 
 import type { EnvironmentThreadShell } from "./shell.ts";
 import { announcedRun } from "./threadActivityAnnouncement.ts";

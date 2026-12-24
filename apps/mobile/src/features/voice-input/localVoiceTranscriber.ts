@@ -1,6 +1,9 @@
 import type { VoiceTranscriber } from "@t3tools/client-runtime/voice-input";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { Platform } from "react-native";
 
+import { whenLaunchSettled } from "../../lib/launchSettled";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import {
   getLocalVoiceTranscriber,
@@ -12,7 +15,11 @@ export const localVoiceTranscribers = Atom.family((engine: OnDeviceVoiceEngine) 
   makePermissionStatusAtom<VoiceTranscriber | null | "checking">({
     label: `mobile:voice-input:transcriber:${engine}`,
     initial: "checking",
-    read: () => getLocalVoiceTranscriber(engine).catch(() => null),
+    // The Android probe binds Google's speech service, so it waits until the launch splash is gone.
+    read: async () => {
+      if (Platform.OS === "android") await whenLaunchSettled();
+      return getLocalVoiceTranscriber(engine).catch(() => null);
+    },
   }),
 );
 

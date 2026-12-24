@@ -1,5 +1,6 @@
 import { serverClockOffset } from "@t3tools/client-runtime/clock";
-import type { CeoNote, CeoPendingAction, EnvironmentId } from "@t3tools/contracts";
+import type { CeoNote, CeoPendingAction } from "@t3tools/contracts/ceoMode";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { View } from "react-native";

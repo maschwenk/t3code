@@ -4,7 +4,7 @@ import {
   type CeoVoiceBubble,
   type CeoVoiceView,
 } from "@t3tools/client-runtime/ceo-voice";
-import type { CeoNote } from "@t3tools/contracts";
+import type { CeoNote } from "@t3tools/contracts/ceoMode";
 import { useGT } from "gt-react-native";
 import { useRef } from "react";
 import { Linking, ScrollView, type ScrollViewInstance, View } from "react-native";

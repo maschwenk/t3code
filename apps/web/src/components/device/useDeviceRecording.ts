@@ -1,5 +1,7 @@
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import type { DeviceSummary, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { DeviceSummary } from "@t3tools/contracts/device";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { part, plural, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 

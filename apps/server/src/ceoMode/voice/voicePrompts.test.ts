@@ -1,4 +1,5 @@
-import { CEO_QUESTION_UNREAD_REASON, ThreadId } from "@t3tools/contracts";
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts/ceoMode";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 
 import {

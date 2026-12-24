@@ -8,16 +8,18 @@ import {
   type CeoLine,
   type CeoPendingQuestion,
   type CeoUndoResult,
+} from "@t3tools/contracts/ceoMode";
+import {
   EnvironmentId,
   ProjectId,
   RunId,
   RuntimeRequestId,
-  type ScopedThreadRef,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

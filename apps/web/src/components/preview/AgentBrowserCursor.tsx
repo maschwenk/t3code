@@ -1,11 +1,10 @@
-import type { DesktopPreviewPointerEvent } from "@t3tools/contracts";
-import { agentCursorMarkup, playAgentCursorClick } from "@t3tools/shared/agentCursor";
-import { useEffect, useId, useRef, useState } from "react";
-
+import type { DesktopPreviewPointerEvent } from "@t3tools/contracts/ipc";
+import { useEffect, useState } from "react";
 import { useBrowserPointerStore } from "~/browser/browserPointerStore";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
-
 import { agentBrowserCursorOpacity, type BrowserController } from "./agentBrowserCursorLogic";
+import { agentCursorMarkup, playAgentCursorClick } from "@t3tools/shared/agentCursor";
+import { useId, useRef } from "react";
 
 const CURSOR_ACTIVE_MS = 700;
 

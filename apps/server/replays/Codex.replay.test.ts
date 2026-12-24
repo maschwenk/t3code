@@ -1,0 +1,250 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, describe, it } from "@effect/vitest";
+import * as Tracer from "effect/Tracer";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Predicate from "effect/Predicate";
+import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
+import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
+import soundWire from "../src/provider/testFixtures/codexSoundWire.json" with { type: "json" };
+import { projectionFor } from "../testkit/fixtures/shared.ts";
+import { CodexOrchestratorReplayHarness } from "../src/orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import {
+  findReplayFixture,
+  itRunsReplayFixtures,
+  runReplayFixture,
+} from "../testkit/ProviderReplayFixtures.ts";
+import * as Layer from "effect/Layer";
+import * as ThreadSpend from "../src/resourceTelemetry/ThreadSpend.ts";
+import * as UsageService from "../src/usage/UsageService.ts";
+import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+
+/** A transcript borrowed from another scenario names the thread after that scenario's title. */
+const renameRecordedThread =
+  (recordedScenario: string, scenario: string) =>
+  (transcript: ProviderReplayTranscript): ProviderReplayTranscript => ({
+    ...transcript,
+    entries: transcript.entries.map((entry) =>
+      entry.type === "expect_outbound" &&
+      Predicate.isObject(entry.frame) &&
+      entry.frame.method === "thread/name/set" &&
+      Predicate.isObject(entry.frame.params) &&
+      entry.frame.params.name === `Replay fixture: ${recordedScenario}`
+        ? {
+            ...entry,
+            frame: {
+              ...entry.frame,
+              params: { ...entry.frame.params, name: `Replay fixture: ${scenario}` },
+            },
+          }
+        : entry,
+    ),
+  });
+
+describe("Codex replay fixtures", () => {
+  itRunsReplayFixtures("codex", (input) =>
+    runReplayFixture({
+      ...input,
+      harness: CodexOrchestratorReplayHarness,
+      materializeWorkspace: (transcript, workspace) =>
+        Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+      ...(input.driver.recordedScenario === undefined
+        ? {}
+        : {
+            transformTranscript: renameRecordedThread(
+              input.driver.recordedScenario,
+              input.fixtureName,
+            ),
+          }),
+    }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+  );
+
+  it.effect("persists the recorded Sound result as one playable assistant message", () => {
+    const fixture = findReplayFixture("simple")!;
+    const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+    return runReplayFixture({
+      fixtureName: fixture.name,
+      buildInput: () => ({
+        steps: [
+          ...fixture.buildInput().steps,
+          {
+            type: "await_run_status",
+            targetRunIndex: 1,
+            status: "completed",
+            waitForTurnItemType: "assistant_message",
+          },
+        ],
+      }),
+      driver: {
+        ...driver,
+        // The app-server remains open while the WAV finishes downloading after the turn.
+        transcriptEntriesThroughLabel: "turn/completed",
+        assertOutput: (result) => {
+          const projection = projectionFor(result, fixture.name);
+          const replies = projection.messages.filter((message) => message.role === "assistant");
+          assert.lengthOf(replies, 1);
+          const message = replies[0]!;
+          assert.lengthOf(message.attachments, 1);
+          const attachment = message.attachments[0]!;
+          assert.equal(attachment.mimeType, "audio/wav");
+          assert.include(message.text, `![${attachment.name}](<`);
+          assert.include(message.text, `${attachment.id}.wav>)`);
+          const visible = projection.visibleTurnItems
+            .map(({ item }) => item)
+            .filter((item) => item.type === "assistant_message");
+          assert.lengthOf(visible, 1);
+          assert.equal(visible[0]?.text, message.text);
+          assert.isEmpty(visible[0]?.attachments ?? []);
+          assert.notInclude(JSON.stringify(projection), "?sig=private");
+        },
+      },
+      harness: CodexOrchestratorReplayHarness,
+      materializeWorkspace: (transcript, workspace) =>
+        Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+      // Replace the simple fixture's text reply with the recorded Sound call in the same turn.
+      transformTranscript: (transcript) => ({
+        ...transcript,
+        entries: transcript.entries.flatMap((entry): ProviderReplayTranscript["entries"] => {
+          if (
+            entry.type !== "emit_inbound" ||
+            !Predicate.isObject(entry.frame) ||
+            !Predicate.isObject(entry.frame.params)
+          )
+            return [entry];
+          if (entry.label === "item/agentMessage/delta") return [];
+          const params = { ...entry.frame.params };
+          if (entry.label === "turn/completed" && Predicate.isObject(params.turn)) {
+            params.turn = { ...params.turn, items: [] };
+          } else if (Predicate.isObject(params.item) && params.item.type === "agentMessage") {
+            params.item =
+              entry.label === "item/started"
+                ? { ...soundWire.item, status: "inProgress", result: null }
+                : soundWire.item;
+          } else {
+            return [entry];
+          }
+          return [{ ...entry, frame: { ...entry.frame, params } }];
+        }),
+      }),
+    }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, () =>
+        Promise.resolve(new Response(Buffer.from(soundWire.wavHex, "hex"))),
+      ),
+      Effect.provide(NodeCrypto.layerSecureRandom),
+    );
+  });
+
+  it.effect.each([true, false])("records prompt delivery after Stop (received: %s)", (received) =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("turn_interrupt")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+        // In the early-Stop trace Codex sends the same terminal notification without the user item.
+        transformTranscript: (transcript) => ({
+          ...transcript,
+          entries: transcript.entries.filter(
+            (entry) =>
+              received ||
+              entry.type !== "emit_inbound" ||
+              (entry.label !== "item/started" && entry.label !== "item/completed"),
+          ),
+        }),
+      });
+      const projection = [...result.projections.values()][0];
+      assert.equal(projection?.providerTurns[0]?.promptDropped, received ? undefined : true);
+    }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+  );
+
+  it.effect("counts each Codex response once, on the thread whose turn ran it", () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("subagent_v2_nested")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver: fixture.providers[0]!,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+      });
+      const spend = yield* ThreadSpend.ThreadSpend.use((threads) => threads.lastHour);
+      const rootId = projectionFor(result, fixture.name).thread.id;
+      // Sums of each native thread's per-response growth; the totals repeat the root's history.
+      assert.deepEqual(spend.get(rootId)?.tokens, {
+        input: 64_708 - 63_744,
+        cacheRead: 63_744,
+        cacheWrite: 0,
+        output: 109,
+      });
+      assert.sameDeepMembers(
+        [...spend].flatMap(([threadId, window]) => (threadId === rootId ? [] : [window.tokens])),
+        [
+          { input: 77_256 - 61_696, cacheRead: 61_696, cacheWrite: 0, output: 90 },
+          { input: 90_865 - 89_088, cacheRead: 89_088, cacheWrite: 0, output: 115 },
+          { input: 22_577 - 22_272, cacheRead: 22_272, cacheWrite: 0, output: 6 },
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          NodeCrypto.layerSecureRandom,
+          ThreadSpend.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(UsageService.UsageService)({ listPricer: Effect.succeed(() => 0) }),
+                Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                  listProviderTurnsCompletedBetween: () => Effect.succeed([]),
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+});
+
+it.effect(
+  "persists recorded Codex snapshots through provider transactions in the real run consumer",
+  () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("multi_turn")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+      const writes: number[] = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (time, exit) => {
+            end(time, exit);
+            if (span.name === "orchestrationV2.EventSink.providerBatch") {
+              writes.push(Number(span.attributes.get("orchestration_v2.batch_writes")));
+            }
+          };
+          return span;
+        },
+      });
+      yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+      }).pipe(
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+        Effect.provide(NodeCrypto.layerSecureRandom),
+      );
+      assert.equal(
+        writes.reduce((total, count) => total + count, 0),
+        6,
+      );
+      assert.isTrue(writes.every((count) => count <= 3));
+    }),
+);

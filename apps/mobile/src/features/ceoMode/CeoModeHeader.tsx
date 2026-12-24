@@ -1,4 +1,4 @@
-import type { CeoFleetStats, CeoLine } from "@t3tools/contracts";
+import type { CeoFleetStats, CeoLine } from "@t3tools/contracts/ceoMode";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

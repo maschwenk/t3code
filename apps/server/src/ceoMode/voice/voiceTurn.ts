@@ -1,4 +1,4 @@
-import type { CeoActResult, CeoCard, CeoModeError } from "@t3tools/contracts";
+import type { CeoActResult, CeoCard, CeoModeError } from "@t3tools/contracts/ceoMode";
 import * as Effect from "effect/Effect";
 
 import type { CeoVoiceClaudeError, ClaudeMessage, ClaudeReply } from "./CeoVoiceClaude.ts";

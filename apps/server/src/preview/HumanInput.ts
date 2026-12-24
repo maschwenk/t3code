@@ -68,17 +68,12 @@ export const click = async (page: Page, to: Point, options: ClickOptions) => {
   }
 };
 
-export const type = async (page: Page, text: string) => {
-  const characters = Array.from(text);
-  const scale = Math.min(1, TYPING_PAUSE_BUDGET_MS / (characters.length * MEAN_KEY_PAUSE_MS));
-  for (const character of characters) {
-    // keyboard.type would press Enter or Tab for these, submitting forms or moving focus.
-    if (character === "\n" || character === "\r" || character === "\t") {
-      await page.keyboard.insertText(character);
-    } else {
-      await page.keyboard.type(character);
-    }
+/** The pause to take after each key of `text`. */
+export const keyPauses = (text: string) => {
+  const keys = Math.max(1, Array.from(text).length);
+  const scale = Math.min(1, TYPING_PAUSE_BUDGET_MS / (keys * MEAN_KEY_PAUSE_MS));
+  return () => {
     const hesitation = Math.random() < 0.06 ? between(150, 400) : 0;
-    await pause((between(35, 140) + hesitation) * scale);
-  }
+    return pause((between(35, 140) + hesitation) * scale);
+  };
 };

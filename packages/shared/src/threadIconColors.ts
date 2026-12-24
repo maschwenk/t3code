@@ -1,4 +1,4 @@
-import type { ThreadIconColor } from "@t3tools/contracts";
+import type { ThreadIconColor } from "@t3tools/contracts/threadIcon";
 
 /**
  * Top and bottom of each icon square's vertical gradient. Dark enough for a white glyph on both

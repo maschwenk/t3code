@@ -1,16 +1,18 @@
 import type { CeoVoiceAction } from "@t3tools/client-runtime/ceo-voice";
 import {
   CEO_OPTION_KEYBINDING_COMMANDS,
-  type CeoBriefOption,
-  type CeoCard,
-  type CeoCardAction,
-  type CeoLine,
-  type CeoLooseEnd,
   type CeoOptionKeybindingCommand,
-  type CeoPendingAction,
   type KeybindingCommand,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/keybindings";
+import type {
+  CeoBriefOption,
+  CeoCard,
+  CeoCardAction,
+  CeoLine,
+  CeoLooseEnd,
+  CeoPendingAction,
+} from "@t3tools/contracts/ceoMode";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 /** A skip, or a new state of the thread, makes a different card. */
 export const ceoCardKey = (card: CeoCard) => `${card.threadId}:${card.briefKey}:${card.skipped}`;

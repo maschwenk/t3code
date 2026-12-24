@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { THREAD_ICON_COLORS, type ThreadIcon, type ThreadIconColor } from "@t3tools/contracts";
+import {
+  THREAD_ICON_COLORS,
+  type ThreadIcon,
+  type ThreadIconColor,
+} from "@t3tools/contracts/threadIcon";
 
 import {
   parseThreadIconAnswer,

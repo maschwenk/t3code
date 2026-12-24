@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CeoFleetStats, CeoLine } from "@t3tools/contracts";
+import type { CeoFleetStats, CeoLine } from "@t3tools/contracts/ceoMode";
 import {
   type CeoMotivatorMemory,
   ceoCombo,
@@ -7,7 +7,7 @@ import {
   stepCeoMotivators,
 } from "@t3tools/client-runtime/ceo-motivators";
 import type { CeoCue } from "@t3tools/client-runtime/ceo-motivator-sounds";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";

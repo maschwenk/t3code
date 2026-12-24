@@ -1,4 +1,5 @@
-import type { EnvironmentId, ThreadIcon as ThreadIconValue } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadIcon as ThreadIconValue } from "@t3tools/contracts/threadIcon";
 import { THREAD_ICON_GRADIENTS, threadIconGlyphSize } from "@t3tools/shared/threadIconColors";
 import { useAtomValue } from "@effect/atom-react";
 import { type ReactNode, useSyncExternalStore } from "react";

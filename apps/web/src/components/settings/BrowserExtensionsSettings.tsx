@@ -4,7 +4,10 @@
  *
  * @module BrowserExtensionsSettings
  */
-import type { PreviewExtension, PreviewExtensionCandidateProfile } from "@t3tools/contracts";
+import type {
+  PreviewExtension,
+  PreviewExtensionCandidateProfile,
+} from "@t3tools/contracts/previewExtensions";
 import { T, useGT } from "gt-react";
 import { MoreVertical, Plus as PlusIcon, Puzzle } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";

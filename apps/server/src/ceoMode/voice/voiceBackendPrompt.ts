@@ -1,4 +1,4 @@
-import type { CeoCard } from "@t3tools/contracts";
+import type { CeoCard } from "@t3tools/contracts/ceoMode";
 
 /** Kept identical across turns so the endpoint can cache it with the tools. */
 export const VOICE_BACKEND_SYSTEM_PROMPT = [

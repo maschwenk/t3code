@@ -1,7 +1,8 @@
-import { ThreadId, type ThreadLoadEntry } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadLoadEntry } from "@t3tools/contracts/resourceTelemetry";
 import { describe, expect, it } from "vite-plus/test";
 
-import { threadListV2RowAccessibilityLabel } from "./threadListV2";
+import { threadListRowAccessibilityLabel } from "./threadList";
 import {
   formatThreadLoadCores,
   formatThreadLoadMemory,
@@ -195,7 +196,7 @@ describe("threadLoadBreakdown", () => {
 describe("thread row accessibility label", () => {
   it("reads the load after the provider, with spend spoken per hour", () => {
     expect(
-      threadListV2RowAccessibilityLabel({
+      threadListRowAccessibilityLabel({
         title: "Fix the sidebar",
         variant: "card",
         woke: false,

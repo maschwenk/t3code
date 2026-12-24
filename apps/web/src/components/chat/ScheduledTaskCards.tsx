@@ -1,13 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ScheduledTask,
-  ScopedThreadRef,
-  TimestampFormat,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { T, useGT } from "gt-react";
 import { CalendarClockIcon } from "lucide-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { createContext, type ReactNode, use } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";

@@ -1,4 +1,4 @@
-import { CEO_VOICE_BYTES_PER_MS, CEO_VOICE_MAX_AUDIO_BYTES } from "@t3tools/contracts";
+import { CEO_VOICE_BYTES_PER_MS, CEO_VOICE_MAX_AUDIO_BYTES } from "@t3tools/contracts/ceoVoice";
 import { assert, describe, it } from "@effect/vitest";
 
 import {

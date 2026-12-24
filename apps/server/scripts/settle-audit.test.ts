@@ -42,7 +42,7 @@ const mergedLink = {
   repository: "acme/app",
   number: 42,
   url: "https://github.com/acme/app/pull/42",
-  source: "agent",
+  source: "created",
   linkedAt: "2026-11-02T00:00:00.000Z",
   snapshot: {
     state: "merged",

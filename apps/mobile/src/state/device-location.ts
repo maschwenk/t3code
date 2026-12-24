@@ -1,5 +1,5 @@
 import type { MeasuredLocation } from "@t3tools/shared/locationContext";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import type { LocationObject } from "expo-location";
 
 import { beginForegroundHandoff } from "../lib/foreground-handoff";

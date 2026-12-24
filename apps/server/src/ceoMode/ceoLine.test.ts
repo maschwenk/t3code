@@ -1,13 +1,6 @@
-import {
-  type CeoBriefContent,
-  type CeoBriefOption,
-  type CeoBriefVerdict,
-  EnvironmentId,
-  type OrchestrationV2ThreadShell,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { CeoBriefContent, CeoBriefOption, CeoBriefVerdict } from "@t3tools/contracts/ceoMode";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 

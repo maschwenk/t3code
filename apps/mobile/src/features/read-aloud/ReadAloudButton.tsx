@@ -1,17 +1,18 @@
-import type { EnvironmentId, ReadAloudSettings } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
-import * as Haptics from "expo-haptics";
-import { mobilePreferencesAtom } from "../../state/preferences";
-import { readAloudConnectionAtom } from "../voice-input/voiceDestination";
-import { stopReadAloud, toggleReadAloud, useReadingAloud } from "./readAloud";
 import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react-native";
+import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { Pressable } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { readAloudButtonAction, type ReadAloudHighlight } from "@t3tools/client-runtime/read-aloud";
 import { readAloudController, warmReadAloud } from "./playback";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { useAtomValue } from "@effect/atom-react";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Haptics from "expo-haptics";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { readAloudConnectionAtom } from "../voice-input/voiceDestination";
+import { stopReadAloud, toggleReadAloud, useReadingAloud } from "./readAloud";
 import { usesThreadVoice } from "./useReadAloudSettings";
 
 /**
@@ -38,6 +39,8 @@ type ReadAloudButtonProps = {
   readonly text: string;
   readonly buttonSize: number;
   readonly iconSize: number;
+  /** The reply's host's `windowsDrivePaths` capability. */
+  readonly windowsDrivePaths: boolean | undefined;
 };
 
 export function ReadAloudButton(props: ReadAloudButtonProps) {
@@ -82,16 +85,15 @@ function ConfiguredReadAloudButton({
   text,
   buttonSize,
   iconSize,
+  windowsDrivePaths,
   settings,
 }: ReadAloudButtonProps & { readonly settings: ReadAloudSettings }) {
-  const state = useSyncExternalStore(
-    readAloudController.subscribe,
-    readAloudController.getSnapshot,
+  const action = useSyncExternalStore(readAloudController.subscribe, () =>
+    readAloudButtonAction(readAloudController.getSnapshot(), id),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
   useEffect(() => warmReadAloud(settings), [settings]);
   const gt = useGT();
-  const action = readAloudButtonAction(state, id);
   const reading = action !== "read";
   const label =
     action === "cancel"
@@ -109,7 +111,7 @@ function ConfiguredReadAloudButton({
       className="items-center justify-center"
       style={{ width: buttonSize, height: buttonSize }}
       onPress={async () => {
-        await readAloudController.toggle(id, text, settings);
+        await readAloudController.toggle(id, text, settings, { windowsDrivePaths });
         alertReadAloudError(id, gt`Could not read aloud`);
       }}
     >

@@ -1,9 +1,9 @@
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
 import type {
-  NextStepPill,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { NextStepsInput } from "@t3tools/provider-core/server/textGeneration";
 
 import { lastFinishedReply } from "./CompletionNotificationTriage.ts";

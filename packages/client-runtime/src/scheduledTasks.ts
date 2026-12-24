@@ -3,9 +3,9 @@ import {
   scheduledTaskLifecycle,
   type ScheduledTask,
   type ScheduledTaskLifecycle,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
-import { mFallback, msg, part, plural } from "gt-i18n";
+import { mSource, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -37,7 +37,7 @@ export function scheduledTaskStatusText(
   task: ScheduledTask,
   formatTime: (iso: string) => string,
   nowMs: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const timing = scheduledTaskTiming(task, nowMs);
   // The shared label carries a one-time task's raw ISO time; show it in the reader's format.
@@ -113,7 +113,7 @@ export function resolveScheduleEnd(
     readonly maxRuns: string;
   },
   nowMs: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ):
   | { readonly endsAt: string | null; readonly maxRuns: number | null }
   | { readonly error: string } {

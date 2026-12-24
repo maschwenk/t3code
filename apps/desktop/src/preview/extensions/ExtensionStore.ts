@@ -3,7 +3,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import type { PreviewExtensionSource } from "@t3tools/contracts";
+import type { PreviewExtensionSource } from "@t3tools/contracts/previewExtensions";
 import { unzipSync } from "fflate";
 
 import {

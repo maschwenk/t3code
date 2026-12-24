@@ -3,7 +3,7 @@ import type {
   CeoVoiceFailureReason,
   CeoVoiceView,
 } from "@t3tools/client-runtime/ceo-voice";
-import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { MicIcon, MicOffIcon, SendIcon } from "lucide-react";

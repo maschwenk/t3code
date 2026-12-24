@@ -1,11 +1,7 @@
 import { withoutTrailingLocationContext } from "@t3tools/shared/locationContext";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import type {
-  OrchestrationV2TurnItem,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

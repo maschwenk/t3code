@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Playwright callbacks run outside the Effect runtime.
 
-import type { PreviewAutomationFillCardInput } from "@t3tools/contracts";
-import { constVoid } from "effect/Function";
+import type { PreviewAutomationFillCardInput } from "@t3tools/contracts/previewAutomation";
+import * as Function from "effect/Function";
 import type { Frame, Locator, Page } from "playwright-core";
 import {
   click,
@@ -238,7 +238,7 @@ export const fillCard = async (
       ? page.mouse.click(point.x, point.y)
       : item.click({ timeout: remaining(), noWaitAfter: true });
     // A click that opens a dialog does not settle until the dialog is answered.
-    void clicked.catch(constVoid);
+    void clicked.catch(Function.constVoid);
     const first = await Promise.race([
       prompted,
       menuClosed(menu, PICK_SETTLE_MS).then(() => undefined),

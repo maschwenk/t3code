@@ -8,10 +8,9 @@ import {
   type CeoPendingAction,
   type CeoUndoResult,
   CEO_QUESTION_UNREAD_REASON,
-  type KeybindingCommand,
-  type ResolvedKeybindingsConfig,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
+import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
   ArrowRightIcon,

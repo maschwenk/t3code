@@ -1,8 +1,7 @@
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import { Linking } from "react-native";
 
 import * as Dialog from "../components/ui/Dialog";
-import { m } from "../i18n/messages";
 import { appAtomRegistry } from "./atom-registry";
 import { deviceLocationAtom, refreshDeviceLocation, type DeviceLocation } from "./device-location";
 
@@ -14,6 +13,7 @@ export async function requestDeviceLocation(): Promise<DeviceLocation | null> {
   if (held && Date.now() - held.measuredAt < RECENT_READING_MS) return held;
   const access = await refreshDeviceLocation({ byUser: true });
   if (access === "denied") {
+    const m = await getMessages();
     Dialog.alert(
       m(msg("Location access is off")),
       m(msg("Turn on location access for this app in Settings to share where you are.")),
@@ -25,6 +25,9 @@ export async function requestDeviceLocation(): Promise<DeviceLocation | null> {
     return null;
   }
   const location = appAtomRegistry.get(deviceLocationAtom);
-  if (!location) Dialog.alert(m(msg("Could not find your location")), m(msg("Try again.")));
+  if (!location) {
+    const m = await getMessages();
+    Dialog.alert(m(msg("Could not find your location")), m(msg("Try again.")));
+  }
   return location;
 }

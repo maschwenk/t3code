@@ -1,15 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
-
-import type {
-  EnvironmentId,
-  OrchestrationV2ThreadShell,
-  Project,
-  ThreadId,
-} from "@t3tools/contracts";
-import { ProviderInstanceId, RunId, RuntimeRequestId } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type ThreadId,
+  RuntimeRequestId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
-
 import { projectThreadAwarenessV2, subagentUserWait } from "./agentAwareness.ts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
@@ -133,6 +133,35 @@ describe("projectThreadAwarenessV2", () => {
         },
       }),
     ).toBeNull();
+  });
+
+  it("keeps what outlives a subagent's run waiting on the user after that run ends", () => {
+    const finishedChild = (userOnly: boolean, runningSubagentCount?: number) =>
+      subagentUserWait({
+        creationSource: "mcp",
+        ...v2Thread({
+          status: "completed",
+          activityRunStatus: null,
+          lineage: {
+            rootThreadId: "parent" as ThreadId,
+            parentThreadId: "parent" as ThreadId,
+            relationshipToParent: "subagent",
+          },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("request-link-card"),
+            kind: runningSubagentCount === undefined ? "user_input" : "command",
+            createdAt: updatedAt,
+            userOnly,
+          },
+        }),
+        ...(runningSubagentCount === undefined ? {} : { runningSubagentCount }),
+      });
+    expect(finishedChild(true)).toEqual({ id: "request-link-card", waitsForInput: true });
+    // An ordinary question from a finished subagent still does not reach the user.
+    expect(finishedChild(false)).toBeNull();
+    // Its background agent can still wait for an approval.
+    expect(finishedChild(false, 1)).toEqual({ id: "request-link-card", waitsForInput: false });
+    expect(finishedChild(false, 0)).toBeNull();
   });
 
   it("still reports outcomes for threads stored with a null delegatedFrom", () => {
