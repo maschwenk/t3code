@@ -3,14 +3,16 @@ import {
   type CeoCardAction,
   type CeoPendingQuestion,
   CEO_QUESTION_UNREAD_REASON,
+} from "@t3tools/contracts/ceoMode";
+import {
   CommandId,
-  type DirectPushQuickReplyAction,
-  type NextStepPill,
-  type OrchestrationV2Command,
   type RunId,
   type RuntimeRequestId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { DirectPushQuickReplyAction } from "@t3tools/contracts/directPush";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 import { latestRanRun } from "../orchestration-v2/NextStepPills.ts";
@@ -21,9 +23,9 @@ import { quickReplyCommand, type QuickReplyThreadView } from "../push/quickRepli
 export interface CeoCardContext {
   readonly threadId: ThreadId;
   readonly runId: RunId | null;
-  /** The question or approval the thread waits on, once CEO mode has read it. */
+  /** The question or approval the thread waits on, once CTO mode has read it. */
   readonly question: CeoPendingQuestion | null;
-  /** The thread waits on a question or approval CEO mode has not read, or cannot read. */
+  /** The thread waits on a question or approval CTO mode has not read, or cannot read. */
   readonly questionUnread: boolean;
   readonly options: ReadonlyArray<CeoBriefOption>;
   /** The thread is already settled, by an agent or an auto-settle rule, maybe too early. */
@@ -40,6 +42,8 @@ export type CeoStep =
   | {
       readonly kind: "quickReply";
       readonly action: DirectPushQuickReplyAction;
+      /** The message must still answer this same pending request after the undo window. */
+      readonly requestId?: RuntimeRequestId;
       /** For a snooze: when it wakes; null wakes at 8 AM tomorrow. */
       readonly snoozeUntil?: string | null;
     }
@@ -89,7 +93,7 @@ const choicePills = (question: CeoPendingQuestion): ReadonlyArray<NextStepPill> 
 
 const refused = (reason: string): CeoActionPlan => ({ kind: "refused", reason });
 
-const SIGN_OUT_REFUSAL = "CEO mode never signs a provider out. Send that from the thread.";
+const SIGN_OUT_REFUSAL = "CTO mode never signs a provider out. Send that from the thread.";
 const APPROVAL_REFUSAL = "Approvals are answered in the thread. Open it to approve or deny.";
 const IN_THREAD_REFUSAL = "This question can only be answered in the thread. Open it to answer.";
 const CHOICES_ONLY_REFUSAL =
@@ -103,7 +107,11 @@ function deliver(card: CeoCardContext, text: string): CeoStep | string {
   if (question === null || question.answeredBy === "message") {
     return card.runId === null
       ? "The thread has no run to reply to."
-      : { kind: "quickReply", action: { kind: "reply", runId: card.runId, text } };
+      : {
+          kind: "quickReply",
+          action: { kind: "reply", runId: card.runId, text },
+          ...(question ? { requestId: question.requestId } : {}),
+        };
   }
   if (question.answeredBy === "thread") return IN_THREAD_REFUSAL;
   if (!question.acceptsTypedAnswer || question.questionId === null) return CHOICES_ONLY_REFUSAL;
@@ -134,7 +142,7 @@ export function planCeoAction(
   const question = card.question;
   if (question?.kind === "approval") return refused(APPROVAL_REFUSAL);
   const offered = optionPills(card.options);
-  // Leaving a settled thread settled sends nothing; CEO mode only stops asking about it.
+  // Leaving a settled thread settled sends nothing; CTO mode only stops asking about it.
   const settledPlan = (summary: string, outcome: NextStepOutcome): CeoActionPlan => {
     if (question !== null && question.answeredBy !== "message") {
       return refused(UNANSWERED_SETTLE_REFUSAL);
@@ -319,8 +327,14 @@ export function ceoStepCommand(
       latestRanRun(input.view.runs ?? [])?.id === step.runId;
     return stillAsking ? snooze() : null;
   }
+  let view = input.view;
+  if (step.requestId !== undefined) {
+    if (!view.question?.pending) return null;
+    // A queued message hasn't answered the request. A newer run that started still invalidates it.
+    view = { ...view, runs: (view.runs ?? []).filter((run) => run.status !== "queued") };
+  }
   return quickReplyCommand(
     { threadId: input.threadId, key: `ceo:${input.key}`, action: step.action },
-    step.action.kind === "snooze" ? { ...input.view, snoozedUntil: input.snoozeUntil } : input.view,
+    step.action.kind === "snooze" ? { ...view, snoozedUntil: input.snoozeUntil } : view,
   );
 }

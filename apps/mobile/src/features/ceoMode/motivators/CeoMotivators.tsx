@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CeoFleetStats, CeoLine } from "@t3tools/contracts";
+import type { CeoFleetStats, CeoLine } from "@t3tools/contracts/ceoMode";
 import {
   type CeoMotivatorMemory,
   ceoCombo,
@@ -7,7 +7,7 @@ import {
   stepCeoMotivators,
 } from "@t3tools/client-runtime/ceo-motivators";
 import type { CeoCue } from "@t3tools/client-runtime/ceo-motivator-sounds";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -38,8 +38,8 @@ export interface CeoMotivatorsProps {
 }
 
 /**
- * CEO mode's header: the fleet strip, the burn gauge, the combo, today's records and a mute
- * button. Mount it once in the CEO mode screen, above the card in z-order so an answered card
+ * CTO mode's header: the fleet strip, the burn gauge, the combo, today's records and a mute
+ * button. Mount it once in the CTO mode screen, above the card in z-order so an answered card
  * can fly up over it; it plays its own sounds, haptics and celebrations.
  */
 export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
@@ -128,7 +128,7 @@ export function CeoMotivators({ fleet, line }: CeoMotivatorsProps) {
         )}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={muted ? gt`Turn CEO mode sounds on` : gt`Mute CEO mode sounds`}
+          accessibilityLabel={muted ? gt`Turn CTO mode sounds on` : gt`Mute CTO mode sounds`}
           accessibilityState={{ selected: muted, disabled: !preferencesLoaded }}
           disabled={!preferencesLoaded}
           hitSlop={8}

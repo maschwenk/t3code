@@ -9,7 +9,7 @@ import {
   type ComposerChangeKind,
   groupUndoByChangeKind,
   markAsClipboardEdit,
-} from "./composer-undo-grouping";
+} from "@t3tools/client-runtime/composer-editor/undo-grouping";
 
 const schema = getSchema([StarterKit]);
 
@@ -79,6 +79,20 @@ function composer(text = "") {
           state.tr.insertText(s.slice(0, i), start, start + i - 1).setMeta("composition", 1),
         );
       }
+      return api;
+    },
+    surround: (from: number, to: number, open: string, close: string) => {
+      clock += 80;
+      dispatch(state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+      clock += 80;
+      const tr = state.tr.insertText(close, to).insertText(open, from);
+      tr.setSelection(TextSelection.create(tr.doc, from + open.length, to + open.length));
+      dispatch(tr);
+      return api;
+    },
+    moveTo: (pos: number) => {
+      clock += 80;
+      dispatch(state.tr.setSelection(TextSelection.create(state.doc, pos)));
       return api;
     },
     undo: () => (undo(state, dispatch), api),

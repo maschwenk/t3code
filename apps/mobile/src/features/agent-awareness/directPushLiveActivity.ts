@@ -3,14 +3,13 @@ import {
   readDirectPushAgentActivity,
   registerDirectPushLiveActivity,
 } from "@t3tools/client-runtime/direct-push";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import * as Exit from "effect/Exit";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import type { LiveActivity } from "expo-widgets";
 import { AppState } from "react-native";
 
-import { m } from "../../i18n/messages";
 import { loadOrCreateAgentAwarenessDeviceId, loadPreferences } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
 import type { AgentActivityProps } from "../../widgets/AgentActivity";
@@ -207,7 +206,10 @@ export function armDirectPushLiveActivity(input: {
   if (!isDirectPushBuild()) return;
   preferredEnvironmentId = input.environmentId;
   void (async () => {
-    const preferences = await loadPreferences().catch(() => null);
+    const [preferences, m] = await Promise.all([
+      loadPreferences().catch(() => null),
+      getMessages(),
+    ]);
     if (preferences?.liveActivitiesEnabled !== false && currentCard() === null) {
       const nowIso = new Date().toISOString();
       startCard({

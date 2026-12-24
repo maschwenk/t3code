@@ -12,7 +12,7 @@ const caller = McpInvocationContext.requireMcpCapability("orchestration").pipe(
     (scope) =>
       `${scope.environmentId}:${scope.thread.threadId}:${scope.thread.providerInstanceId}:${scope.thread.providerSessionId}`,
   ),
-  Effect.mapError(() => new ComputerUseError({ code: "disabled" })),
+  Effect.mapError((cause) => new ComputerUseError({ code: "disabled", cause })),
 );
 
 // Every computer tool needs a thread credential (`readsAsCaller`), but none loads

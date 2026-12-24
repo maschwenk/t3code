@@ -1,10 +1,11 @@
 import { EyeIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
-import type { CommandWatchSummary, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { CommandWatchSummary } from "@t3tools/contracts/commandWatch";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { cn } from "../../lib/utils";
-import { ScheduledRelativeLabel } from "../settings/ScheduledTasksSettings";
+import { ScheduledRelativeLabel } from "../settings/ScheduledRelativeLabel";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";

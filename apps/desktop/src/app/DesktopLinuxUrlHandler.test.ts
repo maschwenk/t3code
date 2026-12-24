@@ -20,9 +20,18 @@ interface RecordedRegistration {
   readonly commands: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }>;
   readonly copies: Array<{ readonly source: string; readonly destination: string }>;
   readonly icons: Array<{ readonly path: string; readonly bytes: ReadonlyArray<number> }>;
+  readonly renames: Array<{ readonly from: string; readonly to: string }>;
+  readonly links: Array<{ readonly target: string; readonly path: string }>;
 }
 
 const ICON_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const HANDLER_PATH = "/home/alice/.local/share/com.t3tools.T3Code/open-url";
+const CURRENT_HANDLER = DesktopLinuxUrlHandler.renderAppImageUrlHandler({
+  appImagePath: "/home/alice/Applications/T3-Code.AppImage",
+  executablePath: process.execPath,
+  pid: process.pid,
+  t3Home: Option.none(),
+});
 
 const makeEnvironment = (path: Path.Path, overrides: Record<string, unknown> = {}) =>
   DesktopEnvironment.DesktopEnvironment.of({
@@ -34,6 +43,7 @@ const makeEnvironment = (path: Path.Path, overrides: Record<string, unknown> = {
     linuxApplicationsDir: "/home/alice/.local/share/applications",
     desktopLauncherPath: Option.none(),
     appImagePath: Option.some("/home/alice/Applications/T3-Code.AppImage"),
+    configuredT3Home: Option.none(),
     path,
     ...overrides,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
@@ -42,6 +52,9 @@ const mockProcess = (exitCode: number, stalled = false) =>
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: stalled ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+    exitStatus: stalled
+      ? Effect.never
+      : Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(exitCode) }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -64,6 +77,7 @@ const layerHandler = (
     readonly xdgMimeExitCode?: number;
     readonly writeError?: PlatformError.PlatformError;
     readonly existingEntry?: string;
+    readonly existingHandler?: string;
     readonly iconSource?: string;
     readonly iconWriteError?: PlatformError.PlatformError;
   } = {},
@@ -108,7 +122,20 @@ const layerHandler = (
               : Effect.sync(() => {
                   recorded.icons.push({ path, bytes: [...bytes] });
                 }),
-          readFileString: () => Effect.succeed(input.existingEntry ?? ""),
+          readFileString: (path) =>
+            Effect.succeed(
+              path === HANDLER_PATH
+                ? (input.existingHandler ?? CURRENT_HANDLER)
+                : (input.existingEntry ?? ""),
+            ),
+          symlink: (target, path) =>
+            Effect.sync(() => {
+              recorded.links.push({ target, path });
+            }),
+          rename: (from, to) =>
+            Effect.sync(() => {
+              recorded.renames.push({ from, to });
+            }),
           makeDirectory: (path) =>
             Effect.sync(() => {
               recorded.directories.push(path);
@@ -174,6 +201,8 @@ const emptyRecording = (): RecordedRegistration => ({
   commands: [],
   copies: [],
   icons: [],
+  renames: [],
+  links: [],
 });
 
 describe("DesktopLinuxUrlHandler", () => {
@@ -212,10 +241,7 @@ describe("DesktopLinuxUrlHandler", () => {
           recorded.files[0]?.path,
           "/home/alice/.local/share/applications/com.t3tools.T3Code.desktop",
         );
-        assert.include(
-          recorded.files[0]?.content,
-          "Exec=/home/alice/Applications/T3-Code.AppImage %U",
-        );
+        assert.include(recorded.files[0]?.content, `Exec=${HANDLER_PATH} %U`);
         assert.include(recorded.files[0]?.content, "MimeType=x-scheme-handler/t3code;");
         assert.deepEqual(recorded.commands, [
           {
@@ -230,6 +256,30 @@ describe("DesktopLinuxUrlHandler", () => {
       });
     },
   );
+
+  it.effect("routes AppImage links through a handler that reuses the running mount", () => {
+    const recorded = emptyRecording();
+
+    return Effect.gen(function* () {
+      yield* runRegister(recorded, { existingHandler: "" });
+
+      assert.equal(recorded.files[0]?.content, CURRENT_HANDLER);
+      assert.notInclude(CURRENT_HANDLER, "T3CODE_HOME");
+      assert.deepEqual(recorded.renames, [{ from: recorded.files[0]?.path, to: HANDLER_PATH }]);
+      assert.include(recorded.files[1]?.content, `Exec=${HANDLER_PATH} %U`);
+
+      const refreshed = emptyRecording();
+      yield* runRegister(refreshed, {
+        existingHandler: CURRENT_HANDLER,
+        environment: { configuredT3Home: Option.some("/home/alice/T3's $HOME") },
+      });
+      assert.include(
+        refreshed.files[0]?.content,
+        `[ -n "$T3CODE_HOME" ] || export T3CODE_HOME='/home/alice/T3'"'"'s $HOME'`,
+      );
+      assert.deepEqual(refreshed.renames, [{ from: refreshed.files[0]?.path, to: HANDLER_PATH }]);
+    });
+  });
 
   it.effect("falls back to the process executable outside an AppImage", () => {
     const recorded = emptyRecording();
@@ -247,6 +297,30 @@ describe("DesktopLinuxUrlHandler", () => {
         }),
       );
     });
+  });
+
+  it.effect("registers a .deb install in a path with spaces so generic xdg-open finds it", () => {
+    const recorded = emptyRecording();
+    const execPath = process.execPath;
+
+    return Effect.gen(function* () {
+      process.execPath = "/opt/T3 Code (Beta)/t3code";
+      yield* runRegister(recorded, { environment: { appImagePath: Option.none() } });
+
+      // xdg-open's generic path takes the first Exec word without unquoting it.
+      const entry = recorded.files.find(({ path }) => path.endsWith(".desktop"))?.content ?? "";
+      const command = /^Exec=(\S+)/mu.exec(entry)?.[1];
+      assert.match(command ?? "", /^\/[^"]*\/[^/"]+$/u);
+      assert.notEqual(command, "/opt/T3");
+      assert.equal(recorded.links[0]?.target, process.execPath);
+      assert.deepEqual(recorded.renames, [{ from: recorded.links[0]?.path, to: command }]);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          process.execPath = execPath;
+        }),
+      ),
+    );
   });
 
   it.effect("never fails startup when registration cannot complete", () => {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the profile lives at a fixed path in the user's home.
+// oxlint-disable effecttsgo/node-builtin-import -- the profile lives at a fixed path in the user's home.
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 

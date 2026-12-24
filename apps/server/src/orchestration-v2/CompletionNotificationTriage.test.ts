@@ -1,4 +1,4 @@
-import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 
 import {

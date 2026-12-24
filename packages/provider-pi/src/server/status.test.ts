@@ -41,6 +41,10 @@ function processHandle(input: {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(900_000_001),
     exitCode: Effect.as(answered, ChildProcessSpawner.ExitCode(input.exitCode ?? 0)),
+    exitStatus: Effect.as(answered, {
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(input.exitCode ?? 0),
+    }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -106,6 +110,7 @@ const piRpcProcess = (
     return ChildProcessSpawner.makeHandle({
       ...processHandle({}),
       exitCode: Effect.never,
+      exitStatus: Effect.never,
       isRunning: Effect.succeed(true),
       stdin,
       stdout: Stream.fromQueue(stdout),
@@ -359,6 +364,12 @@ describe("PiProvider", () => {
             ],
           },
           { provider: "anthropic", id: "claude-sonnet-4", reasoning: true },
+          {
+            provider: "anthropic",
+            api: "anthropic-messages",
+            id: "claude-opus-5-5",
+            reasoning: true,
+          },
         ],
       });
       const snapshot = yield* checkPiProviderStatus(settings).pipe(
@@ -385,6 +396,16 @@ describe("PiProvider", () => {
         descriptors("anthropic/claude-sonnet-4").map((descriptor) => descriptor.id),
         ["thinking"],
       );
+      assert.deepEqual(descriptors("anthropic/claude-opus-5-5")[1], {
+        id: "serviceTier",
+        label: "Service Tier",
+        type: "select",
+        options: [
+          { id: "default", label: "Standard", isDefault: true },
+          { id: "fast", label: "Fast" },
+        ],
+        currentValue: "default",
+      });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

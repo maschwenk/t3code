@@ -1,17 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  threadLoadEntry,
-  type EnvironmentId,
-  type ThreadId,
-  type ThreadLoadEntry,
-} from "@t3tools/contracts";
-import { useMessages } from "gt-react-native";
+import { threadLoadEntry, type ThreadLoadEntry } from "@t3tools/contracts/resourceTelemetry";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { getMessages, useMessages } from "gt-react-native";
 import { Fragment } from "react";
 import { Pressable, Text as RNText } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
@@ -40,7 +35,11 @@ export function useThreadLoadEntry(
   return connected ? entry : null;
 }
 
-export function showThreadLoadBreakdown(environmentId: EnvironmentId, entry: ThreadLoadEntry) {
+export async function showThreadLoadBreakdown(
+  environmentId: EnvironmentId,
+  entry: ThreadLoadEntry,
+) {
+  const m = await getMessages();
   const titleOf = (threadId: ThreadId) =>
     appAtomRegistry.get(environmentThreadShells.threadShellAtom({ environmentId, threadId }))
       ?.title ?? null;

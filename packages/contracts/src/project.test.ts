@@ -1,7 +1,6 @@
 import { assert, it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 
 import { ProjectFaviconPath, ReceivedProjectIcon } from "./project.ts";
@@ -16,6 +15,24 @@ effectIt.effect("project favicon paths accept only supported image files", () =>
       "Resources/AppIcon.icns",
     );
     assert.strictEqual((yield* Effect.exit(decodeFaviconPath(".env")))._tag, "Failure");
+  }),
+);
+
+effectIt.effect("project favicon paths keep edge whitespace in file names", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(yield* decodeFaviconPath(" logo.png"), " logo.png");
+    assert.strictEqual((yield* Effect.exit(decodeFaviconPath("   ")))._tag, "Failure");
+    const shell = yield* decodeProjectShell({
+      id: "project-1",
+      title: "Project",
+      workspaceRoot: "/tmp/project",
+      defaultModelSelection: null,
+      scripts: [],
+      faviconPath: " logo.png",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    assert.strictEqual(shell.faviconPath, " logo.png");
   }),
 );
 const decodeReceivedIcon = Schema.decodeUnknownEffect(ReceivedProjectIcon);

@@ -1,4 +1,5 @@
-import { ScheduledTaskId, type ScheduledTask } from "@t3tools/contracts";
+import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "vite-plus/test";
 
 import { placeScheduledTaskCards, sortScheduledTasksByUpcoming } from "./scheduledTasks.ts";

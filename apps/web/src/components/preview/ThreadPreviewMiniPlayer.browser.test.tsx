@@ -1,6 +1,6 @@
 import "~/index.css";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,12 +14,6 @@ import { ChatCanvasContext } from "../chat/ChatCanvasContext";
 import { resolveChatCanvasLayout } from "../chat/chatCanvasLayout";
 import { PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX } from "./previewMiniPlayerLayout";
 import { MiniPlayerShell } from "./ThreadPreviewMiniPlayer";
-
-vi.mock(import("../device/DeviceStreamView"), () => ({
-  DeviceStreamView: (({ viewId }: { viewId: string }) => (
-    <div data-testid="stream" data-view-id={viewId} />
-  )) as never,
-}));
 
 const threadRef = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-1"));
 

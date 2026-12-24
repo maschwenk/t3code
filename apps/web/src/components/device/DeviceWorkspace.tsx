@@ -1,13 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
 import * as Schema from "effect/Schema";
-import type {
-  DeviceHostSummary,
-  DeviceSummary,
-  EnvironmentId,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DeviceHostSummary, DeviceSummary } from "@t3tools/contracts/device";
+import { useMessages, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
@@ -18,6 +13,7 @@ import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { useDeviceControls } from "./useDeviceControls";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useDeviceRecording } from "./useDeviceRecording";
 
 const isDeviceScreenshotError = Schema.is(DeviceScreenshotError);
@@ -37,6 +33,7 @@ export function DeviceWorkspace(props: {
   onClose: () => void;
   onPowerOff: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [axOverlay, setAxOverlay] = useState(false);

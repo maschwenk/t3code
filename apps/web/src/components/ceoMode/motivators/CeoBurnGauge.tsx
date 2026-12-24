@@ -1,4 +1,5 @@
-import { type CeoFleetStats, isProviderDriverKind } from "@t3tools/contracts";
+import type { CeoFleetStats } from "@t3tools/contracts/ceoMode";
+import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   type CeoPlanGauge,
   ceoPlanGaugeText,

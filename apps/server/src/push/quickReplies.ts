@@ -1,18 +1,22 @@
 import {
   CommandId,
   MessageId,
-  type DirectPushQuickReplies,
-  type DirectPushQuickReplyButton,
-  type DirectPushQuickReplyRequest,
-  type NextStepPill,
-  type OrchestrationV2Command,
-  type OrchestrationV2Run,
-  type OrchestrationV2UserInputQuestion,
   type RunId,
   type RuntimeRequestId,
-  type SnoozePresetSetting,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  DirectPushQuickReplies,
+  DirectPushQuickReplyButton,
+  DirectPushQuickReplyRequest,
+} from "@t3tools/contracts/directPush";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2Run,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

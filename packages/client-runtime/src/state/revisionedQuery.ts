@@ -1,6 +1,8 @@
-import type { VcsStatusResult } from "@t3tools/contracts";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 // Outside the nodes: a node is dropped once unmounted, and the next read must
 // still compare against the revision the query was last read under.
@@ -56,6 +58,8 @@ const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
               revision !== null || detail !== undefined;
           revisions.set(query, revision);
           if (detail !== undefined) details.set(query, detail);
+          // A first read before its status loads: the status that arrives may be newer.
+          else if (!details.has(query)) details.set(query, null);
           const value = get(query);
           // Deferred: this builds while React renders, and a refresh would synchronously
           // re-render the query's other readers, which React rejects.
@@ -117,8 +121,25 @@ export const workingTreeStatusRevision = (status: VcsStatusResult | null | undef
   status
     ? JSON.stringify([
         status.refName,
+        status.headSha,
         status.workingTree.insertions,
         status.workingTree.deletions,
-        status.workingTree.files.map((file) => [file.path, file.insertions, file.deletions]),
+        status.workingTree.filesOmitted === true
+          ? (status.workingTree.filesDigest ?? status.workingTree.fileCount ?? 0)
+          : status.workingTree.files.map((file) => [file.path, file.insertions, file.deletions]),
+      ])
+    : undefined;
+
+/**
+ * A `detail` for a branch-range diff read: a checkout or pull outside a turn changes Git status
+ * but not the workspace mutation id. Every reader of that query passes the same detail.
+ */
+export const branchChangesStatusRevision = (status: VcsStatusResult | null | undefined) =>
+  status
+    ? JSON.stringify([
+        workingTreeStatusRevision(status),
+        status.branchChanges?.baseRef,
+        status.branchChanges?.insertions,
+        status.branchChanges?.deletions,
       ])
     : undefined;

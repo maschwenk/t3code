@@ -1,4 +1,4 @@
-import type { CeoFleetStats } from "@t3tools/contracts";
+import type { CeoFleetStats } from "@t3tools/contracts/ceoMode";
 import {
   type CeoPlanGauge,
   ceoPlanGaugeText,

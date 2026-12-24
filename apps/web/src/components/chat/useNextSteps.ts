@@ -1,15 +1,11 @@
-import {
-  type EnvironmentId,
-  isDelegatedAppThread,
-  type NextStepOffer,
-  type OrchestrationV2Run,
-  type RunId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import { isDelegatedAppThread, type OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { NextStepOffer } from "@t3tools/contracts/nextSteps";
 import { endedRunForNextSteps, offeredNextSteps } from "@t3tools/client-runtime/state/next-steps";
+import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { useSyncExternalStore } from "react";
 
 import type { Thread } from "../../types";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -30,7 +26,7 @@ export interface NextSteps {
   readonly available: boolean;
   /** The model's pills for that run, once they arrive. */
   readonly offer: NonNullable<NextStepOffer> | null;
-  /** The first pill's message as grey text in the empty composer, until Escape dismisses it. */
+  /** The first pill or the host's predicted prompt, until Escape dismisses it. */
   readonly suggestion: string | null;
   readonly dismissSuggestion: () => void;
 }
@@ -44,13 +40,19 @@ export function useNextSteps(
   const serverConfig = useServerConfigs().get(environmentId);
   const enabled =
     serverConfig?.settings.promptSuggestionsEnabled === true &&
-    serverConfig.environment.capabilities.nextStepPills === true &&
     thread !== undefined &&
     // Helper threads another agent drives have no one to tap a pill.
     !isDelegatedAppThread(thread.source);
-  // Tab is the only way to accept grey text, so skip it on devices with no mouse or trackpad.
-  const hasFinePointer = useMediaQuery("(any-pointer: fine)");
-  const ended = enabled ? endedRunForNextSteps(thread.latestRun, runs) : null;
+  const supportsPills = serverConfig?.environment.capabilities.nextStepPills === true;
+  const ended = enabled && supportsPills ? endedRunForNextSteps(thread.latestRun, runs) : null;
+  const { data: prediction } = useEnvironmentQuery(
+    enabled && !supportsPills && thread.latestRun
+      ? orchestrationEnvironment.v2.promptSuggestion({
+          environmentId,
+          input: { threadId: thread.id },
+        })
+      : null,
+  );
   const { data } = useEnvironmentQuery(
     ended !== null && thread !== undefined
       ? orchestrationEnvironment.v2.nextSteps({ environmentId, input: { threadId: thread.id } })
@@ -58,17 +60,19 @@ export function useNextSteps(
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
   const offer = ended === null ? null : offeredNextSteps(data, thread?.latestRun, runs);
-  const first = offer?.pills[0]?.message ?? null;
+  const fallback = supportsPills
+    ? null
+    : offeredPromptSuggestion(prediction, thread?.latestRun, runs);
+  const first = offer?.pills[0]?.message ?? fallback?.text ?? null;
+  const runId = offer?.runId ?? fallback?.runId;
   return {
     available: ended !== null,
     offer,
     suggestion:
-      hasFinePointer && offer !== null && !dismissed.has(dismissKey(environmentId, offer.runId))
-        ? first
-        : null,
+      runId !== undefined && !dismissed.has(dismissKey(environmentId, runId)) ? first : null,
     dismissSuggestion: () => {
-      if (offer === null) return;
-      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, offer.runId));
+      if (runId === undefined) return;
+      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, runId));
       for (const listener of listeners) listener();
     },
   };

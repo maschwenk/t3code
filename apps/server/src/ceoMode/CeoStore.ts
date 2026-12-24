@@ -1,4 +1,5 @@
-import { CeoBrief, type CeoDay, type CeoRecord, ThreadId } from "@t3tools/contracts";
+import { CeoBrief, type CeoDay, type CeoRecord } from "@t3tools/contracts/ceoMode";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

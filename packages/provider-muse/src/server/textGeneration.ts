@@ -1,10 +1,10 @@
+import { TextGenerationError } from "@t3tools/contracts/git";
 import {
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   MUSE_DEFAULT_MODEL,
-  type ModelSelection,
-  type ServerProviderModel,
-  TextGenerationError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { MuseSettings } from "../settings.ts";
 import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -26,12 +26,14 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import {
   generatedThreadTitle,
   investigationUnsupported,
+  timeoutResponse,
   TranscriptionPostProcessingOutput,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildCompletionSummaryPrompt,
+  buildThreadIconPrompt,
   buildCompletionTriagePrompt,
   buildPrContentPrompt,
   buildSettlementReplyPrompt,
@@ -377,7 +379,9 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       operation: "generateBranchName",
       ...buildBranchNamePrompt(input),
       modelSelection: input.modelSelection,
-    });
+    }).pipe(
+      timeoutResponse({ operation: "generateBranchName", responseTimeout: input.responseTimeout }),
+    );
     return { branch: sanitizeBranchFragment(generated.branch) };
   });
   const generateThreadTitle: ProviderTextGeneration["generateThreadTitle"] = Effect.fn(
@@ -416,6 +420,15 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     return yield* runMuseJson({
       operation: "summarizeCompletion",
       ...buildCompletionSummaryPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+  });
+  const pickThreadIcon: ProviderTextGeneration["pickThreadIcon"] = Effect.fn(
+    "MuseTextGeneration.pickThreadIcon",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "pickThreadIcon",
+      ...buildThreadIconPrompt(input),
       modelSelection: input.modelSelection,
     });
   });
@@ -472,6 +485,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateReviewGuide,
     triageCompletion,
     summarizeCompletion,
+    pickThreadIcon,
     reviewWatch,
     checkSettlementReply,
     suggestNextPrompt,

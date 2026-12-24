@@ -22,14 +22,16 @@ type HelperOutput = {
 };
 
 function makeProcess(result: HelperOutput) {
+  const exitCode = (result.exit ? Deferred.await(result.exit) : Effect.void).pipe(
+    Effect.as(ChildProcessSpawner.ExitCode(result.exitCode)),
+  );
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     stdout: text(result.stdout ?? ""),
     stderr: text(result.stderr ?? ""),
     all: Stream.empty,
-    exitCode: (result.exit ? Deferred.await(result.exit) : Effect.void).pipe(
-      Effect.as(ChildProcessSpawner.ExitCode(result.exitCode)),
-    ),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -110,6 +112,25 @@ describe("AppleSpeech", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("prepares a locale once, and again after a transcription fails", () => {
+    const output = { stdout: '{"value":"en-US"}', exitCode: 0 };
+    const { layer, commands } = setup(output);
+    return Effect.gen(function* () {
+      const speech = yield* AppleSpeech.AppleSpeech;
+      yield* speech.prepare("en");
+      yield* speech.prepare("en");
+      assert.lengthOf(commands, 1);
+      output.exitCode = 1;
+      yield* speech.transcribe("en-US", new Uint8Array(4));
+      output.exitCode = 0;
+      yield* speech.prepare("en");
+      assert.deepEqual(
+        commands.map((command) => command[1]),
+        ["prepare", "transcribe", "prepare"],
+      );
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("transcribes Float32 PCM through a 16-bit WAV file", () => {
     const { layer, commands, written } = setup({ stdout: '{"value":"hello"}', exitCode: 0 });

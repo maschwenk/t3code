@@ -1,8 +1,8 @@
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationMessageContext,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import {
   hasLocationContext,

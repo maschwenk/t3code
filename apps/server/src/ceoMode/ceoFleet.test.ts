@@ -1,9 +1,5 @@
-import {
-  NodeId,
-  type OrchestrationV2ProviderTurn,
-  ProviderThreadId,
-  ProviderTurnId,
-} from "@t3tools/contracts";
+import { NodeId, ProviderThreadId, ProviderTurnId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 
 import {

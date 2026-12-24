@@ -1,14 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  NodeId,
-  type OrchestrationV2ProviderTurn,
-  ProviderDriverKind,
-  ProviderThreadId,
-  ProviderTurnId,
-  ThreadId,
-  type ThreadLoadTokens,
-  type TurnTokenUsage,
-} from "@t3tools/contracts";
+import { NodeId, ProviderThreadId, ProviderTurnId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ThreadLoadTokens } from "@t3tools/contracts/resourceTelemetry";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

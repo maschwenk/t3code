@@ -1,14 +1,16 @@
+import { translatableMessage } from "@t3tools/client-runtime/errors";
 import {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
 import * as Effect from "effect/Effect";
-import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-react-native";
 import { Platform, Settings } from "react-native";
 
-import { m } from "../../i18n/messages";
 import {
   parakeetV2,
   type ParakeetV2Module,
@@ -152,7 +154,7 @@ export function createParakeetV2Transcriber(input: {
           if (!fallback) {
             throw new VoiceTranscriptionError({
               code: "transcription-failed",
-              message: m(msg("Parakeet V2 could not read this recording.")),
+              ...translatableMessage(msg("Parakeet V2 could not read this recording.")),
               cause: failure,
             });
           }
@@ -175,7 +177,7 @@ async function withinPatience(model: Promise<unknown>, patience: number, signal:
       stop.reject(
         new VoiceTranscriptionError({
           code: "preparation-failed",
-          message: m(msg("Parakeet V2 could not read this recording.")),
+          ...translatableMessage(msg("Parakeet V2 could not read this recording.")),
         }),
       ),
     patience,
@@ -203,7 +205,7 @@ export async function transcribeRecording(
   if (!transcriber) {
     throw new VoiceTranscriptionError({
       code: "unavailable",
-      message: m(msg("Voice transcription is not available.")),
+      ...translatableMessage(msg("Voice transcription is not available.")),
     });
   }
   const prepared = await transcriber.prepare(options);

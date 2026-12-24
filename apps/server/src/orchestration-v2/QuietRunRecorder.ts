@@ -1,10 +1,8 @@
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isDelegatedAppThread,
   type OrchestrationV2DomainEvent,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -92,6 +90,11 @@ export const make = Effect.gen(function* () {
         });
       }
       if (quiet || !settled) return;
+      if (outcome === "completed") {
+        const shell = yield* projections.getThreadShell(threadId);
+        // A check that ended without a reply has no news to bring its thread back for.
+        if (shell?.latestRunId === runId && shell.latestRunQuiet === true) return;
+      }
       yield* orchestrator.dispatch({
         type: "thread.scheduled-run.reopen",
         // One per run: once the thread is back, the run has nothing more to say about it.

@@ -1,10 +1,5 @@
-import {
-  CommandId,
-  CommandWatchesError,
-  type CommandWatchesSnapshot,
-  MessageId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandWatchesError, type CommandWatchesSnapshot } from "@t3tools/contracts/commandWatch";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -472,6 +467,7 @@ export const make = Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changes);
         const snapshot = list(threadId).pipe(
           Effect.map((watches) => ({ watches })),
+          // oxlint-disable-next-line t3code/require-error-cause -- The watch list RPC reports only a message and keeps local database details private.
           Effect.mapError(() => new CommandWatchesError({ message: "Could not list watches." })),
         );
         return Stream.concat(

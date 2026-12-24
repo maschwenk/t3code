@@ -1,13 +1,10 @@
-import {
-  AuthAccessWriteScope,
-  ProviderInstanceId,
-  ThreadId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { HttpServerRequest } from "effect/http";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { deriveAuthClientMetadata } from "../auth/utils.ts";

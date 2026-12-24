@@ -8,14 +8,15 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({
   canOperate: true,
+  threadLinkMetadata: {} as Record<string, { readonly title: string; readonly projectId: null }>,
   threadState: null as unknown as import("effect/reactivity").Atom.Writable<{
     readonly data: import("effect/Option").Option<{
       readonly messages: ReadonlyArray<{ readonly id: string }>;
@@ -78,7 +79,6 @@ vi.mock("../lib/composerImages", () => ({
 
 vi.mock("../lib/uuid", () => ({
   uuidv4: () => "00000000-0000-4000-8000-000000000000",
-  randomHex: () => "abcd",
 }));
 
 vi.mock("../lib/attachmentUpload", () => ({
@@ -96,6 +96,15 @@ vi.mock("./server", async () => {
 });
 
 vi.mock("./git", () => ({ gitEnvironment: {} }));
+
+vi.mock("./orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: () => Atom.make(() => AsyncResult.success(harness.threadLinkMetadata)),
+    },
+  };
+});
 
 vi.mock("./threads", async () => {
   const { Atom } = await import("effect/reactivity");

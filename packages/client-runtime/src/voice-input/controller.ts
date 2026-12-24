@@ -1,20 +1,21 @@
-import { errorDisplayMessage } from "../errors/translatable.ts";
+import {
+  messageFromError,
+  resolveMarkedText,
+  translatableMessage,
+  type MarkedText,
+} from "../errors/translatable.ts";
 import * as Schema from "effect/Schema";
-import type { VoiceDictationOutcome, VoiceDictationReport } from "@t3tools/contracts";
 import { replaceTextRange } from "@t3tools/shared/composerTrigger";
-
 import {
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
   type VoiceTranscriber,
-  type VoiceTranscriptionEngine,
 } from "./transcription.ts";
-import { mFallback, msg } from "gt-i18n";
-import type { M } from "gt-i18n";
+import { msg, type M } from "gt-i18n";
+import type { VoiceDictationOutcome, VoiceDictationReport } from "@t3tools/contracts/speech";
+import type { VoiceTranscriptionEngine } from "./transcription.ts";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
-
-export const VOICE_RECORDING_LIMIT_SECONDS = 5 * 60;
 
 export const MICROPHONE_PERMISSION_ERROR = msg(
   "Microphone access is required for voice input. Allow access in your browser or system settings and try again.",
@@ -29,6 +30,12 @@ function isMicrophonePermissionError(error: unknown): boolean {
   );
 }
 
+function isMicrophoneNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && "name" in error && error.name === "NotFoundError"
+  );
+}
+
 export type VoiceInputPhase =
   | "idle"
   | "preparing"
@@ -40,6 +47,7 @@ export type VoiceInputPhase =
 /** Which known failure `error` describes, so clients label it without reading the text. */
 export type VoiceInputErrorCode =
   | "microphone-blocked"
+  | "microphone-missing"
   | "draft-unavailable"
   | "already-recording"
   | "unavailable"
@@ -57,13 +65,22 @@ export type VoiceInputErrorCode =
 export type VoiceInputState = {
   readonly phase: VoiceInputPhase;
   readonly error: string | null;
+  readonly i18nMessage?: MarkedText;
   readonly errorAction: "retry" | "settings" | null;
   readonly errorCode?: VoiceInputErrorCode;
   /** The keeper holds this dictation's recording; with a "retry" action, Retry transcribes it. */
   readonly keptRecording?: true;
 };
 
-type VoiceInputFailure = { readonly message: string; readonly code?: VoiceInputErrorCode };
+export type VoiceInputFailure = ReturnType<typeof messageFromError> & {
+  readonly code?: VoiceInputErrorCode | undefined;
+};
+
+export function resolveVoiceInputState(state: VoiceInputState, m: M): VoiceInputState {
+  return state.i18nMessage === undefined
+    ? state
+    : { ...state, error: resolveMarkedText(state.i18nMessage, m) };
+}
 
 export function voiceInputBlocksSubmission(state: VoiceInputState): boolean {
   return (
@@ -90,7 +107,7 @@ export type VoiceRecorderStatus = {
 export interface VoiceRecorder {
   readonly uri: string | null;
   prepareToRecordAsync(signal?: AbortSignal): Promise<void>;
-  record(options: { readonly forDuration: number }): void;
+  record(): void;
   stop(): Promise<void>;
 }
 
@@ -133,8 +150,17 @@ export type KeptVoiceRecording = {
   readonly recordedMs: number | null;
 };
 
+export type VoiceRecordingHandler = (
+  uri: string,
+  options: { readonly signal: AbortSignal; readonly durationMillis?: number },
+) => Promise<void | "cancelled">;
+
 export type VoiceInputControllerDependencies = {
   readonly recorder: VoiceRecorder;
+  readonly recordingDurationMillis?: () => number | undefined;
+  /** Chosen once per recording. A file attachment bypasses all transcription services. */
+  readonly getRecordingHandler?: () => VoiceRecordingHandler | null;
+  readonly canStart?: () => boolean;
   readonly getTranscriber: () => VoiceTranscriber | null;
   readonly requestPermission: () => Promise<{
     readonly granted: boolean;
@@ -169,14 +195,17 @@ export type VoiceInputControllerDependencies = {
   readonly onPostProcessingError?: (error: unknown) => void;
   /** Called once per dictation that got past preparation's first step, however it ended. */
   readonly onOutcome?: (report: VoiceDictationReport) => void;
+  /** An editor with uncommitted input can defer the final draft read until that input settles. */
+  readonly waitForDraft?: (signal: AbortSignal) => Promise<void> | undefined;
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: (
     text: string,
-    selection: { readonly start: number; readonly end: number },
+    selection: VoiceDraftSnapshot["selection"],
+    rebase?: (draft: VoiceDraftSnapshot, edit?: "paste") => TranscriptCommitResult,
   ) => void;
+  /** Fires before returning to idle, only after a recording or transcript reached the draft. */
+  readonly onDraftCommitted?: () => void;
   readonly onStateChange: (state: VoiceInputState) => void;
-  /** Resolves error copy in the UI language; English when omitted. */
-  readonly resolve?: M;
 };
 
 type TranscriptCommitResult =
@@ -219,6 +248,7 @@ export function resolveTranscriptCommit(
   current: VoiceDraftSnapshot | null,
   transcript: string,
   locale: string,
+  edit?: "paste",
 ): TranscriptCommitResult {
   if (!current || current.ownerKey !== captured.ownerKey) {
     return { kind: "stale" };
@@ -233,42 +263,93 @@ export function resolveTranscriptCommit(
   // An edit made while recording (a citation, a paste) is never replaced. The edit's position is
   // ambiguous over repeated text, so insert after the selection under both extreme alignments.
   const unchanged = text === captured.text;
+  // A select-all is usually left over from copying the draft, not a request to replace it.
+  const coversDraft = ({ start, end }: VoiceDraftSnapshot["selection"]) =>
+    text.length > 0 && start === 0 && end === text.length;
+  const keepsDraft = unchanged && coversDraft(captured.selection);
+  // Leave the transcript with the caret after it, unless a native paste still targets the selection.
+  const selection =
+    keepsDraft && !edit && coversDraft(current.selection)
+      ? { start: text.length, end: text.length }
+      : current.selection;
   const end = unchanged
     ? captured.selection.end
     : Math.max(
         mapPosition(captured.text, text, captured.selection.end, false),
         mapPosition(captured.text, text, captured.selection.end, true),
       );
-  const start = unchanged ? captured.selection.start : end;
+  const start = unchanged && !keepsDraft ? captured.selection.start : end;
+  const pasteSpansStart = edit === "paste" && selection.start < start && selection.end > start;
   const isEmptySelection = start === end;
   const language = locale.split(/[-_]/)[0]!.toLowerCase();
   let insertion = replacement;
   if (isEmptySelection && !WORD_SPACELESS_LANGUAGES.has(language)) {
     const auto = language === "auto";
-    let leftBase = start;
+    // Auto has no resolved locale: space known word-separated scripts without changing CJK.
+    // Bengali and Devanagari vowel signs also match \p{M}; (?!\p{M}) keeps the base match linear,
+    // and (?!\p{Pd}) keeps a Hebrew maqaf (a dash, not a word end) joined to the next word.
+    const caret = pasteSpansStart ? selection.end : start;
+    let leftBase = caret;
     while (leftBase > 0 && /\p{M}/u.test(text[leftBase - 1]!)) leftBase -= 1;
-    const left = text.slice(Math.max(0, leftBase - 2), start);
-    const right = text.slice(start, start + 2);
+    const left = text.slice(Math.max(0, leftBase - 3), caret);
+    const right = text.slice(caret, caret + 3);
     const leftEdge = auto
-      ? /(?:[\p{Script=Latin}0-9]\p{M}*|[.!?,:;)\]}'"])$/u
-      : /(?:\p{L}|\p{M}|\p{N}|[.!?,:;)\]}'"])$/u;
-    const rightEdge = auto ? /^[\p{Script=Latin}0-9([{'"]/u : /^[\p{L}\p{M}\p{N}([{'"]/u;
+      ? /(?:(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}0-9]\p{M}*|[.!?,:;)\]}'"।॥؟،؛۔])$/u
+      : /(?:\p{L}|\p{M}|\p{N}|[.!?,:;)\]}'"।॥؟،؛۔])$/u;
+    const rightEdge = auto
+      ? /^(?:[([{'"]|(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}0-9])/u
+      : /^[\p{L}\p{M}\p{N}([{'"]/u;
+    // Curly quotes and guillemets point either way across languages (»…« in German, ”…” in
+    // Swedish), so a mark closes when it hugs the text before it and opens when it hugs the text after.
+    // French spaces « and » from their word, so a no-break space still hugs, and in French any space does.
+    // A French « or ‹ before the caret always opens, so the dictated word is spaced from it.
+    const french = language === "fr";
+    const closesQuote = french
+      ? /(?:[^\s\p{Ps}\p{Pi}](?:[“”»›…]|\p{Zs}[»›])|[«‹])$/u
+      : /[^\s\p{Ps}\p{Pi}](?:[“”«»‹›…]|[\u00A0\u202F][»›])$/u;
+    const opensQuote = french
+      ? /^(?:[“”«»‹›„]|[«‹]\p{Zs})[\p{L}\p{N}]/u
+      : /^(?:[“”«»‹›„]|[«‹][\u00A0\u202F])[\p{L}\p{N}]/u;
     const leftNeedsBoundary =
-      (!auto || /^[\p{Script=Latin}\p{N}]/u.test(replacement)) &&
-      leftEdge.test(left) &&
+      (!auto ||
+        /^(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]/u.test(
+          replacement,
+        )) &&
+      (leftEdge.test(left) || (closesQuote.test(left) && !/^\p{P}/u.test(replacement))) &&
       (!right || /^\s/.test(right));
     const rightNeedsBoundary =
-      (!auto || /[\p{Script=Latin}\p{N}]\p{M}*$/u.test(replacement)) &&
-      rightEdge.test(right) &&
+      (!auto ||
+        /(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]\p{M}*$/u.test(
+          replacement,
+        )) &&
+      (rightEdge.test(right) || opensQuote.test(right)) &&
       (!left || /\s$/.test(left));
     insertion = `${leftNeedsBoundary ? " " : ""}${replacement}${rightNeedsBoundary ? " " : ""}`;
   }
 
+  // A native paste still needs to replace its whole selection. Keep the selected
+  // letters together immediately before the transcript until the paste succeeds.
+  if (pasteSpansStart) {
+    const tail = text.slice(end, selection.end);
+    return {
+      kind: "commit",
+      text: text.slice(0, start) + tail + insertion + text.slice(Math.max(end, selection.end)),
+      selection: { start: selection.start, end: start + tail.length },
+    };
+  }
   const result = replaceTextRange(text, start, end, insertion);
+  // A selection's end is exclusive. Never expand it across the transcript, or the next paste
+  // can erase the spoken words. A range split by the insertion becomes a caret after it.
+  const after = (position: number) => result.cursor + Math.max(0, position - end);
   return {
     kind: "commit",
     text: result.text,
-    selection: { start: result.cursor, end: result.cursor },
+    selection:
+      selection.start >= start
+        ? { start: after(selection.start), end: after(selection.end) }
+        : selection.end <= start
+          ? selection
+          : { start: result.cursor, end: result.cursor },
   };
 }
 
@@ -342,37 +423,44 @@ function withDetail(message: string, error: unknown): string {
   return detail ? `${message} ${detail}` : message;
 }
 
-function preparationFailure(error: unknown, resolve: M): VoiceInputFailure {
+function preparationFailure(error: unknown): VoiceInputFailure {
   if (error instanceof Error && error.message === "voice-operation-busy") {
     return {
-      message: resolve(msg("Voice transcription is still finishing. Try again shortly.")),
+      ...translatableMessage(msg("Voice transcription is still finishing. Try again shortly.")),
       code: "still-transcribing",
     };
   }
   if (errorCode(error) === "unsupported-locale") {
     return {
-      message: resolve(msg("Voice transcription is not available for this language.")),
+      ...translatableMessage(msg("Voice transcription is not available for this language.")),
       code: "language-unsupported",
     };
   }
   return isVoiceTranscriptionError(error) && error.message.trim()
-    ? { message: errorDisplayMessage(error, resolve) ?? error.message }
-    : { message: resolve(msg("Could not prepare voice transcription.")), code: "start-failed" };
+    ? messageFromError(error)
+    : {
+        ...translatableMessage(msg("Could not prepare voice transcription.")),
+        code: "start-failed",
+      };
 }
 
-function transcriptionFailure(error: unknown, resolve: M): VoiceInputFailure {
+function transcriptionFailure(error: unknown): VoiceInputFailure {
   if (error instanceof Error && error.message === "voice-operation-busy") {
     return {
-      message: resolve(msg("Voice transcription is still finishing. Try again shortly.")),
+      ...translatableMessage(msg("Voice transcription is still finishing. Try again shortly.")),
       code: "still-transcribing",
     };
   }
-  return isVoiceTranscriptionError(error)
-    ? { message: errorDisplayMessage(error, resolve) ?? error.message }
-    : {
-        message: resolve(msg("Could not transcribe this recording.")),
-        code: "transcription-failed",
-      };
+  if (isVoiceTranscriptionError(error)) {
+    const failure = messageFromError(error);
+    return error.code === "transcription-failed"
+      ? { ...failure, code: "transcription-failed" }
+      : failure;
+  }
+  return {
+    ...translatableMessage(msg("Could not transcribe this recording.")),
+    code: "transcription-failed",
+  };
 }
 
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
@@ -401,6 +489,7 @@ export class VoiceInputController {
   private operationToken = 0;
   private sessionToken: VoiceInputSession | null = null;
   private transcription: PreparedVoiceTranscription | null = null;
+  private recordingHandler: VoiceRecordingHandler | null = null;
   private liveTranscription: Promise<{ text: string | null } | { error: unknown }> | null = null;
   private transcriptionAbortController: AbortController | null = null;
   private postProcessingAbortController: AbortController | null = null;
@@ -424,14 +513,6 @@ export class VoiceInputController {
     this.dependencies = dependencies;
   }
 
-  private get resolve(): M {
-    return this.dependencies.resolve ?? mFallback;
-  }
-
-  private text(message: string): string {
-    return this.resolve(message);
-  }
-
   get currentState(): VoiceInputState {
     return this.state;
   }
@@ -450,11 +531,7 @@ export class VoiceInputController {
     if (this.state.phase !== "idle" && this.state.phase !== "error") return;
     const initiatingDraft = this.dependencies.readDraft();
     if (!initiatingDraft) {
-      this.setError(
-        this.text(msg("This draft is no longer available.")),
-        "retry",
-        "draft-unavailable",
-      );
+      this.setError(msg("This draft is no longer available."), "retry", "draft-unavailable");
       return;
     }
     let sessionToken: VoiceInputSession | null = null;
@@ -477,20 +554,18 @@ export class VoiceInputController {
       }
       sessionToken = acquireSession();
       if (!sessionToken) {
-        this.fail(
-          this.text(msg("Another voice recording is already active.")),
-          "retry",
-          "already-recording",
-        );
+        this.fail(msg("Another voice recording is already active."), "retry", "already-recording");
         return;
       }
       this.sessionToken = sessionToken;
       const abortController = new AbortController();
       this.transcriptionAbortController = abortController;
 
+      this.recordingHandler = this.dependencies.getRecordingHandler?.() ?? null;
       const retry = this.retryRecording;
       const retries =
         retry !== null &&
+        this.recordingHandler === null &&
         retry.ownerKey === initiatingDraft.ownerKey &&
         (retryRequested || retry.keptId === null);
       // A kept recording that is not retried stays with the keeper; anything else is deleted.
@@ -519,11 +594,7 @@ export class VoiceInputController {
           const transcriber = this.dependencies.getTranscriber();
           if (!transcriber) {
             this.holdKept("failed");
-            this.fail(
-              this.text(msg("Voice transcription is not available.")),
-              "retry",
-              "unavailable",
-            );
+            this.fail(msg("Voice transcription is not available."), "retry", "unavailable");
             return;
           }
           try {
@@ -532,7 +603,7 @@ export class VoiceInputController {
             );
           } catch (error) {
             if (this.isCurrent(operationToken)) {
-              const failure = preparationFailure(error, this.resolve);
+              const failure = preparationFailure(error);
               this.holdKept("failed", failure.message);
               this.failWith(failure, "retry", errorDetail(error));
             }
@@ -543,17 +614,18 @@ export class VoiceInputController {
         await this.finishRecording(true, this.recordingUri);
         return;
       }
-      const transcriber = this.dependencies.getTranscriber();
-      if (!transcriber) {
-        this.fail(this.text(msg("Voice transcription is not available.")), null, "unavailable");
+      const transcriber = this.recordingHandler ? null : this.dependencies.getTranscriber();
+      if (!transcriber && !this.recordingHandler) {
+        this.fail(msg("Voice transcription is not available."), null, "unavailable");
         return;
       }
 
       const permission = await this.dependencies.requestPermission();
       if (!this.isCurrent(operationToken)) return;
+      if (this.dependencies.canStart?.() === false) return this.cancel();
       if (!permission.granted) {
         this.fail(
-          this.text(msg("Microphone access is required for voice input.")),
+          msg("Microphone access is required for voice input."),
           permission.canAskAgain ? "retry" : "settings",
           "microphone-blocked",
         );
@@ -561,12 +633,13 @@ export class VoiceInputController {
       }
 
       try {
-        this.transcription = await runTranscriptionOperation(() =>
-          transcriber.prepare({ signal: abortController.signal }),
-        );
+        if (transcriber)
+          this.transcription = await runTranscriptionOperation(() =>
+            transcriber.prepare({ signal: abortController.signal }),
+          );
       } catch (error) {
         if (this.isCurrent(operationToken))
-          this.failWith(preparationFailure(error, this.resolve), "retry", errorDetail(error));
+          this.failWith(preparationFailure(error), "retry", errorDetail(error));
         return;
       }
       if (!this.isCurrent(operationToken)) return;
@@ -576,21 +649,18 @@ export class VoiceInputController {
       if (!this.isCurrent(operationToken)) return;
       await this.dependencies.recorder.prepareToRecordAsync(abortController.signal);
       if (!this.isCurrent(operationToken)) return;
+      if (this.dependencies.canStart?.() === false) return this.cancel();
       this.recordingUri = this.dependencies.recorder.uri;
       this.rememberRecordingUri(this.recordingUri);
 
       const capturedDraft = this.dependencies.readDraft();
       if (!capturedDraft || capturedDraft.ownerKey !== initiatingDraft.ownerKey) {
-        this.fail(
-          this.text(msg("This draft is no longer available.")),
-          "retry",
-          "draft-unavailable",
-        );
+        this.fail(msg("This draft is no longer available."), "retry", "draft-unavailable");
         return;
       }
       this.capturedDraft = capturedDraft;
-      this.beginKeeping(capturedDraft.ownerKey);
-      if (this.transcription.start && this.recordingUri) {
+      if (this.transcription) this.beginKeeping(capturedDraft.ownerKey);
+      if (this.transcription?.start && this.recordingUri) {
         const start = this.transcription.start;
         const uri = this.recordingUri;
         this.liveTranscription = runTranscriptionOperation(() =>
@@ -599,33 +669,34 @@ export class VoiceInputController {
           (text) => ({ text }),
           (error: unknown) => {
             if (this.isCurrent(operationToken) && this.state.phase === "recording") {
-              const failure = transcriptionFailure(error, this.resolve);
+              const failure = transcriptionFailure(error);
               this.markRecordingEnded();
               this.holdKept("failed", failure.message);
               this.report("failed", withDetail(failure.message, error));
-              void this.discardRecording(failure.message, failure.code);
+              void this.discardRecording(failure);
             }
             return { error };
           },
         );
       }
-      this.dependencies.recorder.record({ forDuration: VOICE_RECORDING_LIMIT_SECONDS });
+      this.dependencies.recorder.record();
       this.recordingStartedAt = performance.now();
       this.setState({ phase: "recording", error: null, errorAction: null });
     } catch (error) {
-      // Capture never started, so there is nothing worth retrying.
+      if (!this.isCurrent(operationToken)) return;
       if (this.kept && !this.kept.finished) this.discardKept();
-      if (this.isCurrent(operationToken))
-        this.fail(
-          isMicrophonePermissionError(error)
-            ? this.text(MICROPHONE_PERMISSION_ERROR)
-            : this.text(msg("Could not start voice recording.")),
-          "retry",
-          isMicrophonePermissionError(error) ? "microphone-blocked" : "start-failed",
-        );
+      if (isMicrophonePermissionError(error))
+        this.fail(MICROPHONE_PERMISSION_ERROR, "retry", "microphone-blocked");
+      else if (isMicrophoneNotFoundError(error))
+        this.fail(msg("No microphone found."), "settings", "microphone-missing");
+      else this.fail(msg("Could not start voice recording."), "retry", "start-failed");
     } finally {
       if (sessionToken && this.sessionToken === sessionToken) {
-        if (this.isCurrent(operationToken) && this.state.phase === "error") {
+        // Idle here is a failed start cancelled from inside `onStateChange`.
+        if (
+          this.isCurrent(operationToken) &&
+          (this.state.phase === "error" || this.state.phase === "idle")
+        ) {
           await this.releaseResources();
         } else if (!this.isCurrent(operationToken) && !this.finishing) {
           await this.releaseResources();
@@ -668,7 +739,7 @@ export class VoiceInputController {
         this.report("cancelled", reason);
         this.invalidateOperation();
         if (kept) {
-          this.setError(this.text(msg("Voice transcription was cancelled.")), "retry");
+          this.setError(msg("Voice transcription was cancelled."), "retry");
         } else {
           this.setState(IDLE_STATE);
         }
@@ -684,17 +755,13 @@ export class VoiceInputController {
   }
 
   interruptRecording(
-    message?: string,
+    failure: VoiceInputFailure = {
+      ...translatableMessage(msg("Voice recording was interrupted.")),
+      code: "interrupted",
+    },
     completedUri: string | null = null,
-    code?: VoiceInputErrorCode,
     reason?: string,
   ): Promise<void> | void {
-    const failure: VoiceInputFailure =
-      message === undefined
-        ? { message: this.text(msg("Voice recording was interrupted.")), code: "interrupted" }
-        : code === undefined
-          ? { message }
-          : { message, code };
     if (this.state.phase === "preparing") {
       // A retry interrupted while it prepares still has its finished recording.
       if (this.kept?.finished) this.holdKept("interrupted", failure.message);
@@ -709,16 +776,15 @@ export class VoiceInputController {
     this.recordingUri = completedUri ?? this.recordingUri;
     this.holdKept("interrupted", failure.message);
     this.report("interrupted", reason ?? failure.message);
-    return this.discardRecording(failure.message, failure.code);
+    return this.discardRecording(failure);
   }
 
   appMovedToBackground(): Promise<void> | void {
     return this.interruptRecording(
       this.state.phase === "preparing"
-        ? this.text(msg("Voice input stopped when the app moved to the background."))
+        ? translatableMessage(msg("Voice input stopped when the app moved to the background."))
         : undefined,
       null,
-      undefined,
       "app moved to the background",
     );
   }
@@ -727,7 +793,10 @@ export class VoiceInputController {
     if (this.state.phase !== "recording") return;
     if (status.url && this.recordingUri && status.url !== this.recordingUri) return;
     if (status.hasError) {
-      return this.interruptRecording(status.error ?? undefined, status.url);
+      return this.interruptRecording(
+        status.error === null ? undefined : { message: status.error },
+        status.url,
+      );
     }
     if (status.isFinished) {
       if (!status.url) {
@@ -790,9 +859,18 @@ export class VoiceInputController {
     this.markRecordingEnded();
     this.setState({ phase: "transcribing", error: null, errorAction: null });
 
+    let pendingRelease: Promise<void> | undefined;
     try {
+      let durationMillis: number | undefined;
+      if (this.recordingHandler && !alreadyStopped) {
+        // Native meters reset on stop. If unavailable, the WAV fallback carries its own duration.
+        try {
+          durationMillis = this.dependencies.recordingDurationMillis?.();
+        } catch {}
+      }
       if (!alreadyStopped) await this.dependencies.recorder.stop();
-      await this.releaseAudioSession();
+      if (this.recordingHandler) pendingRelease = this.releaseAudioSession();
+      else await this.releaseAudioSession();
       this.recordingUri = completedUri ?? this.dependencies.recorder.uri ?? this.recordingUri;
       this.rememberRecordingUri(this.recordingUri);
       await this.finishKeeping();
@@ -800,13 +878,27 @@ export class VoiceInputController {
       if (!this.isCurrent(operationToken)) return;
       const transcription = this.transcription;
       const recordingUri = this.recordingUri;
+      if (this.recordingHandler && recordingUri && this.transcriptionAbortController) {
+        if (this.dependencies.readDraft()?.ownerKey !== this.capturedDraft?.ownerKey) {
+          this.setError(msg("This draft is no longer available."), "retry", "draft-unavailable");
+          return;
+        }
+        const result = await this.recordingHandler(recordingUri, {
+          ...(durationMillis === undefined ? {} : { durationMillis }),
+          signal: this.transcriptionAbortController.signal,
+        });
+        if (!this.isCurrent(operationToken)) return;
+        if (result !== "cancelled") this.dependencies.onDraftCommitted?.();
+        this.setState(IDLE_STATE);
+        return;
+      }
       if (
         !transcription ||
         (!transcription.streaming && !recordingUri) ||
         !this.transcriptionAbortController ||
         !this.capturedDraft
       ) {
-        const message = this.text(msg("Could not finish voice recording."));
+        const message = msg("Could not finish voice recording.");
         this.holdKept("failed", message);
         this.fail(message, "retry", "finish-failed");
         return;
@@ -815,9 +907,12 @@ export class VoiceInputController {
       const signal = this.transcriptionAbortController.signal;
       const capturedDraft = this.capturedDraft;
       let transcript: string;
+      // A live start that resolved without text leaves the recorded file as the only source.
+      let fromFile = false;
       try {
         const live = this.liveTranscription ? await this.liveTranscription : null;
         if (live && "error" in live) throw live.error;
+        fromFile = live?.text == null && !transcription.streaming;
         transcript =
           live?.text ??
           (await runTranscriptionOperation(() =>
@@ -827,13 +922,12 @@ export class VoiceInputController {
           ));
       } catch (error) {
         if (this.isCurrent(operationToken)) {
-          const failure = transcriptionFailure(error, this.resolve);
+          const failure = transcriptionFailure(error);
           if (
             !this.holdKept("failed", failure.message) &&
             this.dependencies.retryFailedRecording &&
             errorCode(error) !== "preparation-failed" &&
-            !this.liveTranscription &&
-            !transcription.streaming &&
+            fromFile &&
             recordingUri
           ) {
             this.retryRecording = {
@@ -886,6 +980,11 @@ export class VoiceInputController {
         if (!this.isCurrent(operationToken)) return;
       }
 
+      const pendingInput = transcript.trim() ? this.dependencies.waitForDraft?.(signal) : undefined;
+      if (pendingInput) {
+        await pendingInput;
+        if (!this.isCurrent(operationToken)) return;
+      }
       const result = resolveTranscriptCommit(
         capturedDraft,
         this.dependencies.readDraft(),
@@ -894,26 +993,24 @@ export class VoiceInputController {
       );
       if (result.kind === "stale" && this.kept) {
         // The text has nowhere to go, so the keeper holds it with the recording.
-        const message = this.text(msg("This draft is no longer available."));
+        const message = msg("This draft is no longer available.");
         this.settleKept({ outcome: "draft-unavailable", message, text: transcript });
         this.recordingKept = true;
         this.report("draft-changed", null, transcript.length);
-        this.setError(message, null, "draft-unavailable", true);
+        this.setFailure({ ...translatableMessage(message), code: "draft-unavailable" }, null, true);
         return;
       }
       if (result.kind === "stale") {
         this.report("draft-changed", null, transcript.length);
         this.setError(
-          this.text(
-            msg("The draft changed while voice input was running. The transcript was not added."),
-          ),
+          msg("The draft changed while voice input was running. The transcript was not added."),
           "retry",
           "draft-changed",
         );
         return;
       }
       if (result.kind === "empty") {
-        const message = this.text(msg("No speech was detected."));
+        const message = msg("No speech was detected.");
         this.holdKept("empty", message);
         this.report("empty", null, transcript.length);
         this.setError(message, "retry", "no-speech");
@@ -921,32 +1018,39 @@ export class VoiceInputController {
       }
 
       this.report("inserted", null, transcript.length);
-      this.dependencies.commitDraft(result.text, result.selection);
+      const { locale } = transcription;
+      this.dependencies.commitDraft(result.text, result.selection, (draft, edit) =>
+        resolveTranscriptCommit(capturedDraft, draft, transcript, locale, edit),
+      );
       this.settleKept({ outcome: "inserted", text: transcript });
+      this.dependencies.onDraftCommitted?.();
       this.setState(IDLE_STATE);
     } catch (error) {
       if (this.isCurrent(operationToken)) {
-        const message = this.text(msg("Could not finish voice recording."));
+        if (this.recordingHandler && isVoiceTranscriptionError(error)) {
+          this.failWith(transcriptionFailure(error), "retry", errorDetail(error));
+          return;
+        }
+        const message = msg("Could not finish voice recording.");
         this.holdKept("failed", message);
         this.fail(message, "retry", "finish-failed", errorDetail(error));
       }
     } finally {
       this.finishing = false;
-      await this.releaseResources();
+      await this.releaseResources(pendingRelease);
     }
   }
 
-  private async discardRecording(
-    error: string | null,
-    errorCode?: VoiceInputErrorCode,
-  ): Promise<void> {
+  private async discardRecording(failure: VoiceInputFailure | null): Promise<void> {
     this.invalidateOperation();
-    if (error) this.setError(error, "retry", errorCode);
+    if (failure?.message) this.setFailure(failure, "retry");
     else this.setState(IDLE_STATE);
     await this.releaseResources();
   }
 
-  private async releaseResources(): Promise<void> {
+  private async releaseResources(pendingRelease?: Promise<void>): Promise<void> {
+    if (this.sessionToken) this.sessionToken.abandoned = true;
+    if (pendingRelease) await pendingRelease;
     this.transcriptionAbortController?.abort();
     this.postProcessingAbortController?.abort();
     this.rememberRecordingUri(this.recordingUri);
@@ -970,6 +1074,7 @@ export class VoiceInputController {
     this.sessionToken = null;
     this.capturedDraft = null;
     this.transcription = null;
+    this.recordingHandler = null;
     this.transcriptionAbortController = null;
     this.postProcessingAbortController = null;
     this.skipPostProcessingRequested = false;
@@ -1099,19 +1204,23 @@ export class VoiceInputController {
     error: string,
     errorAction: VoiceInputState["errorAction"],
     errorCode?: VoiceInputErrorCode,
-    keptRecording = this.retryRecording !== null && this.retryRecording.keptId !== null,
   ): void {
-    this.setState({
-      phase: "error",
-      error,
-      errorAction,
-      ...(errorCode === undefined ? {} : { errorCode }),
-      ...(keptRecording ? { keptRecording: true as const } : {}),
-    });
+    this.setFailure({ ...translatableMessage(error), code: errorCode }, errorAction);
   }
 
-  private setFailure(failure: VoiceInputFailure, errorAction: VoiceInputState["errorAction"]) {
-    this.setError(failure.message, errorAction, failure.code);
+  private setFailure(
+    failure: VoiceInputFailure,
+    errorAction: VoiceInputState["errorAction"],
+    keptRecording = this.retryRecording !== null && this.retryRecording.keptId !== null,
+  ) {
+    this.setState({
+      phase: "error",
+      error: failure.message,
+      errorAction,
+      ...(failure.code === undefined ? {} : { errorCode: failure.code }),
+      ...(failure.i18nMessage === undefined ? {} : { i18nMessage: failure.i18nMessage }),
+      ...(keptRecording ? { keptRecording: true as const } : {}),
+    });
   }
 
   private fail(
@@ -1120,8 +1229,7 @@ export class VoiceInputController {
     errorCode?: VoiceInputErrorCode,
     detail?: string,
   ): void {
-    this.report("failed", detail ? `${error} ${detail}` : error);
-    this.setError(error, errorAction, errorCode);
+    this.failWith({ ...translatableMessage(error), code: errorCode }, errorAction, detail);
   }
 
   private failWith(
@@ -1129,7 +1237,8 @@ export class VoiceInputController {
     errorAction: VoiceInputState["errorAction"],
     detail?: string,
   ): void {
-    this.fail(failure.message, errorAction, failure.code, detail);
+    this.report("failed", detail ? `${failure.message} ${detail}` : failure.message);
+    this.setFailure(failure, errorAction);
   }
 
   // Runs before the state change, so the report names the phase the dictation ended in.
@@ -1158,6 +1267,9 @@ export class VoiceInputController {
   }
 
   private setState(state: VoiceInputState): void {
+    if ((state.phase === "idle" || state.phase === "error") && this.sessionToken) {
+      this.sessionToken.abandoned = true;
+    }
     this.state = state;
     this.dependencies.onStateChange(state);
   }

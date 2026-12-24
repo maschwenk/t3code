@@ -15,7 +15,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 
 /**
- * CEO mode walks the user through stalled threads one card at a time: the server keeps the line
+ * CTO mode walks the user through stalled threads one card at a time: the server keeps the line
  * (the stalled threads, in order), writes each card's brief a few cards ahead, and turns a card
  * action into the commands a notification quick reply sends.
  */
@@ -33,16 +33,16 @@ export const CeoLineReason = Schema.Literals([
 ]);
 export type CeoLineReason = typeof CeoLineReason.Type;
 
-/** What CEO mode does to the thread after a picked option's message, if any, is sent. */
+/** What CTO mode does to the thread after a picked option's message, if any, is sent. */
 export const CeoOptionThen = Schema.Literals(["keep", "snooze", "settle"]);
 export type CeoOptionThen = typeof CeoOptionThen.Type;
 
 export const CEO_OPTION_LABEL_MAX_LENGTH = 48;
 export const CEO_OPTION_OUTSIDE_EFFECT_MAX_LENGTH = 240;
 export const CEO_BRIEF_MAX_OPTIONS = 4;
-/** Why a card whose question CEO mode has not read takes only skip and open. */
+/** Why a card whose question CTO mode has not read takes only skip and open. */
 export const CEO_QUESTION_UNREAD_REASON =
-  "CEO mode can't read what this thread asks yet. Open the thread to answer it.";
+  "CTO mode can't read what this thread asks yet. Open the thread to answer it.";
 
 // The card JSON calls `after` "then"; in code that name would make every option look like a promise.
 export const CeoBriefOption = Schema.Struct({
@@ -181,6 +181,8 @@ export const CeoPendingQuestion = Schema.Struct({
   text: Schema.String,
   /** Set when one single-choice question can be answered from the card. */
   questionId: Schema.NullOr(Schema.String),
+  /** One answered part is insufficient to retire a whole request. */
+  multipleQuestions: Schema.optionalKey(Schema.Boolean),
   /** That question's choices; a `choice` action answers with one directly. */
   choices: Schema.Array(Schema.Struct({ label: Schema.String })),
   /** A typed or spoken reply, or an option's message, answers the question itself. */
@@ -203,7 +205,7 @@ export const CeoBriefState = Schema.Union([
 ]);
 export type CeoBriefState = typeof CeoBriefState.Type;
 
-/** One stalled thread as CEO mode shows it. */
+/** One stalled thread as CTO mode shows it. */
 export const CeoCard = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
@@ -219,7 +221,7 @@ export const CeoCard = Schema.Struct({
   skipped: Schema.Boolean,
   question: Schema.NullOr(CeoPendingQuestion),
   /**
-   * The thread waits on a question or approval CEO mode has not read yet, or cannot read. Until it
+   * The thread waits on a question or approval CTO mode has not read yet, or cannot read. Until it
    * can, the card takes only skip and open; the rest is refused with `CEO_QUESTION_UNREAD_REASON`.
    */
   questionUnread: Schema.Boolean,
@@ -241,6 +243,8 @@ export type CeoPendingAction = typeof CeoPendingAction.Type;
 /** A one-line note about the line, kept for a few minutes. */
 export const CeoNote = Schema.Struct({
   id: TrimmedNonEmptyString,
+  /** Correlate commit and undo results across devices, even for repeated picks on one thread. */
+  actionId: Schema.optionalKey(TrimmedNonEmptyString),
   at: IsoDateTime,
   threadId: ThreadId,
   title: Schema.String,
@@ -430,7 +434,7 @@ export class CeoModeError extends Schema.TaggedError<CeoModeError>()("CeoModeErr
 }) {
   override get message(): string {
     return this.reason === "disabled"
-      ? "CEO mode is off on this machine. Turn it on in Settings, Labs."
-      : "CEO mode could not read the threads on this machine.";
+      ? "CTO mode is off on this machine. Turn it on in Settings, Labs."
+      : "CTO mode could not read the threads on this machine.";
   }
 }

@@ -3,8 +3,9 @@ import {
   type CeoLineReason,
   type CeoLooseEnd,
   CEO_QUESTION_UNREAD_REASON,
-} from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+} from "@t3tools/contracts/ceoMode";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -13,7 +14,6 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
 import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
-import { relativeTime } from "../../lib/time";
 import {
   ceoBriefNotice,
   ceoCardChoices,
@@ -42,6 +42,7 @@ export function CeoCardContent(props: {
   readonly onChoice: (choice: CeoCardChoice) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const nowMs = useNowMinuteMs();
   const { card } = props;
   const text = ceoCardText(card);
@@ -75,8 +76,8 @@ export function CeoCardContent(props: {
         </View>
         <AppText textRole="caption" className="text-foreground-muted">
           {brief
-            ? gt`Brief · ${{ age: relativeTime(brief.writtenAt, nowMs) }}`
-            : relativeTime(card.since, nowMs)}
+            ? gt`Brief · ${{ age: formatCompactRelativeTime(brief.writtenAt, m, nowMs) }}`
+            : formatCompactRelativeTime(card.since, m, nowMs)}
         </AppText>
         <Pressable
           className="ml-auto py-2"

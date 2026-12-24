@@ -1,4 +1,4 @@
-import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts";
+import { CEO_QUESTION_UNREAD_REASON } from "@t3tools/contracts/ceoMode";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -63,7 +63,7 @@ export function CeoFixedActions(props: {
       <FixedAction
         icon="arrow.up.right"
         label={gt({ context: "verb, open a thread" })`Open`}
-        hint={gt`Leaves CEO mode and opens the thread.`}
+        hint={gt`Leaves CTO mode and opens the thread.`}
         onPress={props.onOpen}
       />
       <FixedAction

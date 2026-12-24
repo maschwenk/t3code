@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off - Dependency-free host-side installer with no Effect runtime, like setup-worktree.ts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console -- Dependency-free host-side installer with no Effect runtime, like setup-worktree.ts.
 /** Build this checkout as "T3 Code (Fork)" (own bundle id, no update feed) and install it into
  * /Applications, saving a restore point first. macOS only; flags in docs/operations/06_fork.md.
  * `--rollback [<name>]` undoes an install; `--list-restore-points` lists them. */
@@ -71,8 +71,9 @@ const FIRST_RESTART_CHECK_MS = 2 * 60_000;
 // It runs again this long after the relaunch, to catch continued turns that fail or work that
 // never came back.
 const FINAL_RESTART_CHECK_MS = 10 * 60_000;
-// Database updates on a large T3 home can take minutes before the relaunched server starts.
-const SERVER_START_WAIT_MS = 600_000;
+// Database updates run before the relaunched server starts: 48 of them took 9 minutes on a 30 GB
+// database. Giving up early skips the checks that restart the agents this install interrupted.
+const SERVER_START_WAIT_MS = 30 * 60_000;
 const PGREP_ATTEMPTS = 5;
 const SERVER_RUNTIME_FILE = NodePath.join(USERDATA_DIR, "server-runtime.json");
 const BACKGROUND_INSTALL_FLAG = "--background-install";

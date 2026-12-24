@@ -1,6 +1,7 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../test/render";
@@ -9,6 +10,9 @@ const state = vi.hoisted(() => ({
   preview: vi.fn(),
   openLink: vi.fn(),
   projects: undefined as ReadonlyArray<unknown> | undefined,
+  threadShells: undefined as
+    | Readonly<Record<string, { projectId: string; worktreePath: string | null }>>
+    | undefined,
 }));
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => state.preview }));
 vi.mock("../browser/useOpenLink", () => ({ useOpenLink: () => state.openLink }));
@@ -21,7 +25,8 @@ vi.mock("../state/entities", async (original) => ({
   readProjects: () => state.projects ?? [project],
   useProjects: () => [project],
   readProject: () => project,
-  readThreadShell: () => ({ projectId: "project", worktreePath: null }),
+  readThreadShell: (ref: ScopedThreadRef) =>
+    state.threadShells?.[scopedThreadKey(ref)] ?? { projectId: "project", worktreePath: null },
 }));
 vi.mock("../state/server", async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -58,8 +63,14 @@ const project = {
 const commitUrl = `https://github.com/Effect-TS/effect/commit/${"a".repeat(40)}?plain=1#diff-original`;
 const pullRequestUrl = "https://github.com/Effect-TS/effect/pull/86";
 
-function CommitLink({ url = commitUrl }: { url?: string }) {
-  const open = useOpenChangeRequestLink(threadRef);
+function CommitLink({
+  url = commitUrl,
+  targetRef = threadRef,
+}: {
+  url?: string;
+  targetRef?: ScopedThreadRef;
+}) {
+  const open = useOpenChangeRequestLink(targetRef);
   return (
     <a href={url} onClick={(event) => open(event, url)}>
       Commit
@@ -78,6 +89,7 @@ function ThreadPullRequestLink() {
 
 function setup() {
   state.projects = undefined;
+  state.threadShells = undefined;
   state.preview.mockReset().mockResolvedValue(AsyncResult.success({ sources: [] }));
   state.openLink.mockReset().mockResolvedValue(undefined);
   __setClientSettingsForTests({

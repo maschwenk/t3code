@@ -1,4 +1,4 @@
-import type { PreviewExtension } from "@t3tools/contracts";
+import type { PreviewExtension } from "@t3tools/contracts/previewExtensions";
 import { useGT } from "gt-react";
 import { Puzzle } from "lucide-react";
 import { type MouseEvent, useEffect, useState } from "react";

@@ -1,4 +1,6 @@
-import type { ModelSelection, NextStepPill, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
+import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NextStepExample } from "@t3tools/provider-core/server/textGeneration";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -9,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { NextStepPill as NextStepPillSchema } from "@t3tools/contracts";
+import { NextStepPill as NextStepPillSchema } from "@t3tools/contracts/nextSteps";
 
 import packageJson from "../../package.json" with { type: "json" };
 

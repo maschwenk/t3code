@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -9,8 +9,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import { userFacingSourceControlDetail } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -243,7 +244,10 @@ function harness(input: {
   const layer = Layer.mergeAll(
     host,
     appSignedOut,
-    Layer.mock(GitHubRest.GitHubRest)(input.api ?? {}),
+    Layer.mock(GitHubRest.GitHubRest)({
+      withRepositoryAccount: (_input, effect) => effect,
+      ...input.api,
+    }),
     policy,
     Layer.succeed(HttpClient.HttpClient, graphQlHttp(graphql, graphqlCalls)),
     NodeServices.layer,
@@ -362,32 +366,35 @@ describe("GitHubSourceControlProvider repository resolution", () => {
   );
 });
 
+const restNode = (number: number, mergedAt: string | null) => ({
+  number,
+  title: `PR ${number}`,
+  html_url: `https://github.com/acme/web/pull/${number}`,
+  state: mergedAt === null ? "open" : "closed",
+  merged_at: mergedAt,
+  closed_at: mergedAt,
+  updated_at: "2026-01-02T00:00:00Z",
+  base: { ref: "main", repo: { full_name: "acme/web", default_branch: "main" } },
+  head: {
+    ref: "main",
+    sha: "f".repeat(40),
+    repo: { name: "web", full_name: "me/web", owner: { login: "me", type: "User" } },
+  },
+});
+
 describe("GitHubSourceControlProvider change request lookups by head", () => {
   const remotes = remotesOutput(["origin", "git@github.com:acme/web.git"]);
 
   it.effect("filters an owner:branch selector by owner through REST", () => {
     const paths: string[] = [];
-    const restNode = (number: number, mergedAt: string | null) => ({
-      number,
-      title: `PR ${number}`,
-      html_url: `https://github.com/acme/web/pull/${number}`,
-      state: mergedAt === null ? "open" : "closed",
-      merged_at: mergedAt,
-      closed_at: mergedAt,
-      updated_at: "2026-01-02T00:00:00Z",
-      base: { ref: "main", repo: { full_name: "acme/web" } },
-      head: {
-        ref: "main",
-        sha: "f".repeat(40),
-        repo: { name: "web", full_name: "me/web", owner: { login: "me", type: "User" } },
-      },
-    });
+    const reserves: Array<boolean | undefined> = [];
     const { layer, graphqlCalls } = harness({
       remotes,
       api: {
         rest: (input) =>
           Effect.sync(() => {
             paths.push(input.path);
+            reserves.push(input.allowReserve);
             return restResponse([restNode(8, null), restNode(7, "2026-01-01T00:00:00Z")]);
           }),
       },
@@ -417,13 +424,17 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
         ["open", "closed"],
       );
       assert.include(paths[0], "repos/acme/web/pulls?head=me%3Amain");
-      yield* gh.listChangeRequests({
-        cwd: "/repo",
-        headSelector: "me:main",
-        state: "open",
-        repository: "me/web",
-      });
+      yield* gh
+        .listChangeRequests({
+          cwd: "/repo",
+          headSelector: "me:main",
+          state: "open",
+          repository: "me/web",
+        })
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true));
       assert.include(paths[2], "repos/me/web/pulls?head=me%3Amain");
+      // Background open lookups leave the quota reserve to the user's own actions.
+      assert.deepStrictEqual(reserves, [false, false, true]);
       assert.lengthOf(graphqlCalls, 0);
     }).pipe(Effect.provide(layer));
   });
@@ -455,7 +466,9 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
           .pipe(Effect.flip, Effect.forkChild);
       const missing = yield* read("missing");
       yield* TestClock.adjust("500 millis");
-      assert.include((yield* Fiber.join(missing)).detail, "No GitHub credential on the server");
+      const noCredential = yield* Fiber.join(missing);
+      assert.include(noCredential.detail, "No GitHub credential on the server");
+      assert.strictEqual(noCredential.reason, "missing-tool");
       signedIn = true;
       const limited = yield* read("limited");
       yield* TestClock.adjust("500 millis");
@@ -465,7 +478,63 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
         "rate limit exceeded. Requests resume at 1970-01-01 00:02:03 UTC.",
       );
       assert.propertyVal(error.cause, "retryAt", 123_000);
+      assert.strictEqual(error.reason, "rate-limited");
     }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("names why GitHub would not open a pull request", () => {
+    let refusal: GitHubRequestPolicy.GitHubApiError =
+      new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "createPullRequest",
+        status: 422,
+        githubErrors: ["No commits between main and feature"],
+      });
+    const { layer } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      api: { rest: () => Effect.fail(refusal) },
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
+      yield* fs.writeFileString(bodyFile, "Body");
+      const gh = yield* GitHubSourceControlProvider.make;
+      const create = gh
+        .createChangeRequest({
+          cwd: "/repo",
+          baseRefName: "main",
+          headSelector: "feature",
+          title: "Title",
+          bodyFile,
+        })
+        .pipe(Effect.flip);
+      const invalid = yield* create;
+      assert.strictEqual(invalid.reason, "invalid");
+      assert.strictEqual(
+        invalid.detail,
+        "GitHub returned an error: No commits between main and feature",
+      );
+      refusal = new GitHubRequestPolicy.GitHubApiRequestError({
+        host: "github.com",
+        operation: "createPullRequest",
+        cause: new Error("ECONNRESET"),
+      });
+      assert.strictEqual((yield* create).reason, "unreachable");
+      // GraphQL refuses on an HTTP 200, naming the refusal in the errors' types.
+      refusal = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "createPullRequest",
+        status: 200,
+        githubErrorTypes: ["FORBIDDEN"],
+      });
+      assert.strictEqual((yield* create).reason, "forbidden");
+      refusal = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "createPullRequest",
+        status: 500,
+      });
+      assert.isUndefined((yield* create).reason);
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 });
 
@@ -507,7 +576,8 @@ describe("GitHubSourceControlProvider writes", () => {
         rest: (input) =>
           Effect.sync(() => {
             requests.push(input);
-            return restResponse({ number: 1 }, 201);
+            // The first reply names no more than its number.
+            return restResponse(requests.length === 1 ? { number: 1 } : restNode(9, null), 201);
           }),
       },
     });
@@ -516,13 +586,14 @@ describe("GitHubSourceControlProvider writes", () => {
       const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
       yield* fs.writeFileString(bodyFile, "Body");
       const gh = yield* GitHubSourceControlProvider.make;
-      yield* gh.createChangeRequest({
+      const unread = yield* gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "me:feature",
         title: "Title",
         bodyFile,
       });
+      assert.isUndefined(unread);
       assert.strictEqual(requests[0]!.method, "POST");
       assert.strictEqual(requests[0]!.path, "repos/acme/web/pulls");
       assert.strictEqual(requests[0]!.allowReserve, true);
@@ -533,7 +604,7 @@ describe("GitHubSourceControlProvider writes", () => {
         body: "Body",
         maintainer_can_modify: true,
       });
-      yield* gh.createChangeRequest({
+      const opened = yield* gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "me:feature",
@@ -542,6 +613,11 @@ describe("GitHubSourceControlProvider writes", () => {
         draft: true,
       });
       assert.strictEqual((requests[1]!.body as { draft?: unknown }).draft, true);
+      assert.include(opened, {
+        number: 9,
+        url: "https://github.com/acme/web/pull/9",
+        intoDefaultBranch: true,
+      });
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 
@@ -853,50 +929,6 @@ it("reports every gh login and leads with the account Settings pin", () => {
     { host: "github.com", account: "work", active: false, authenticated: true },
     { host: "ghe.acme.test", account: "jm", active: true, authenticated: false, error: "expired" },
   ]);
-});
-
-it("reports unauthenticated when Settings turn off every signed-in host", () => {
-  const auth = GitHubSourceControlProvider.parseGitHubAuth(multiAccountStatus(), {
-    hosts: { "github.com": { enabled: false } },
-    tokens: {},
-    signIns: {},
-    apiHosts: {},
-  });
-  assert.strictEqual(auth.status, "unauthenticated");
-  assert.deepStrictEqual(
-    auth.detail,
-    Option.some(
-      "Every GitHub host gh is signed in to is turned off in Settings → Source control & issues.",
-    ),
-  );
-});
-
-it("names the environment token that overrides the Settings choice", () => {
-  const auth = GitHubSourceControlProvider.parseGitHubAuth(
-    multiAccountStatus([
-      {
-        state: "success",
-        active: false,
-        host: "github.com",
-        login: "bot",
-        tokenSource: "GH_TOKEN",
-      },
-    ]),
-    {
-      hosts: { "github.com": { account: "work", enabled: true } },
-      tokens: {},
-      signIns: {},
-      apiHosts: {},
-    },
-  );
-  assert.deepStrictEqual(auth.account, Option.some("bot"));
-  assert.deepStrictEqual(
-    auth.detail,
-    Option.some(
-      "Using GH_TOKEN from the server environment; it overrides the account chosen in Settings.",
-    ),
-  );
-  assert.strictEqual(auth.accounts?.[2]?.environmentVariable, "GH_TOKEN");
 });
 
 it.live.each(["git@code.example.test:team/project.git"])(

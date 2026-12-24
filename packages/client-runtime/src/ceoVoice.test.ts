@@ -1,12 +1,12 @@
+import { CeoModeError } from "@t3tools/contracts/ceoMode";
 import {
-  CeoModeError,
   CeoVoiceError,
   type CeoVoiceClientEvent,
   type CeoVoiceConnectInput,
   type CeoVoiceSendInput,
   type CeoVoiceServerEvent,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoVoice";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import { describe, expect, it } from "vite-plus/test";
@@ -406,6 +406,26 @@ describe("createCeoVoiceSession: the working cue", () => {
     expect(h.audio.cue).toEqual([true, false]);
   });
 
+  it("shows a request still in progress after muting, without beeping until it finishes", () => {
+    const h = harness();
+    h.state("live");
+    const working = (value: boolean) =>
+      h.connections[0]!.emit({
+        type: "state",
+        state: "live",
+        muted: true,
+        note: null,
+        working: value,
+      });
+    h.session.mute();
+    working(true);
+    h.clock.advance(15000);
+    expect(h.session.getView().working).toBe(true);
+    expect(h.audio.cue).toEqual([]);
+    working(false);
+    expect(h.session.getView().working).toBe(false);
+  });
+
   it("never starts for noise the voice heard no words in", () => {
     const h = harness();
     h.state("live");
@@ -575,7 +595,7 @@ describe("createCeoVoiceSession: ending", () => {
     h.connections[0]!.end({
       kind: "failed",
       reason: "not_configured",
-      message: "CEO mode voice needs a realtime voice endpoint and key.",
+      message: "CTO mode voice needs a realtime voice endpoint and key.",
     });
     h.clock.advance(60_000);
     expect(h.connections).toHaveLength(1);

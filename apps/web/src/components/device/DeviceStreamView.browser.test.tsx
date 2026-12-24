@@ -1,11 +1,17 @@
 import { RegistryContext } from "@effect/atom-react";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import "~/index.css";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
-
-import { useComposerDraftStore } from "~/composerDraftStore";
+import { userEvent } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
+import { DeviceStreamView } from "./DeviceStreamView";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { DeviceControlsRail } from "./DeviceControlsRail";
+import type { DeviceViewControls } from "./DeviceStreamView";
+import type { DeviceControls } from "./useDeviceControls";
+import { useDeviceRecording } from "./useDeviceRecording";
 
 vi.mock(import("~/state/device"), async (original) => ({
   ...(await original()),
@@ -14,10 +20,6 @@ vi.mock(import("~/state/device"), async (original) => ({
 vi.mock(import("./DevicePhoneViewport"), () => ({
   DevicePhoneViewport: () => <></>,
 }));
-import { DeviceControlsRail } from "./DeviceControlsRail";
-import { DeviceStreamView, type DeviceViewControls } from "./DeviceStreamView";
-import type { DeviceControls } from "./useDeviceControls";
-import { useDeviceRecording } from "./useDeviceRecording";
 
 const access = { httpBase: "http://test", wsBase: "ws://test", query: {}, credentials: true };
 function setup(hub: { screenshot?: Blob; ax?: unknown } = {}) {
@@ -262,4 +264,25 @@ it("records a tap from the rail and hands its step and frames to the composer, u
   expect(draft?.prompt).toContain(`Start: ${start}`);
   expect(draft?.prompt).toContain(`1. Tapped button "Settings" → ${tap}`);
   expect(draft?.prompt).toContain("No video: this browser streams the device as still images");
+});
+
+it("lets Tab and Shift+Tab leave the screen while input is unavailable", async () => {
+  using input = setup();
+  await using screen = await render(
+    <>
+      <button type="button">Before</button>
+      {input.view()}
+      <button type="button">After</button>
+    </>,
+    options,
+  );
+  await act(() => input.configure(true));
+  await expect.element(screen.getByText("Input disconnected", { exact: true })).toBeVisible();
+  const deviceScreen = screen.getByRole("application");
+  deviceScreen.element().focus();
+  await userEvent.tab();
+  await expect.element(screen.getByRole("button", { name: "After" })).toHaveFocus();
+  deviceScreen.element().focus();
+  await userEvent.tab({ shift: true });
+  await expect.element(screen.getByRole("button", { name: "Before" })).toHaveFocus();
 });

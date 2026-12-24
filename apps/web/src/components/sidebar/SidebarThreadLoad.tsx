@@ -5,16 +5,15 @@ import {
   formatThreadLoadMemory,
   formatThreadLoadUsd,
 } from "@t3tools/client-runtime/thread-load-format";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
-  type ThreadId,
   type ThreadLoadChild,
   type ThreadLoadEntry,
   type ThreadLoadProcess,
   type ThreadLoadReason,
   type ThreadLoadUsage,
   threadLoadEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { T, useGT } from "gt-react";
 import type { ReactNode } from "react";

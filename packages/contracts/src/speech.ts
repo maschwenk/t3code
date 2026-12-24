@@ -1,23 +1,18 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
   Schema.isMaxLength(4096),
   Schema.isPattern(/^(?![a-z][a-z\d+.-]*:\/\/)[!-~]+$/i),
 );
 
-export const CloudSpeechProvider = Schema.Literals(["openai", "xai", "openrouter"]);
+export const CloudSpeechProvider = Schema.Literals(["openai", "xai", "openrouter", "elevenlabs"]);
 export type CloudSpeechProvider = typeof CloudSpeechProvider.Type;
-/** Every cloud key an environment can hold: the transcription providers, plus ElevenLabs for read aloud. */
-export const CloudSpeechKeyProvider = Schema.Literals([
-  "openai",
-  "xai",
-  "openrouter",
-  "elevenlabs",
-]);
-export type CloudSpeechKeyProvider = typeof CloudSpeechKeyProvider.Type;
+export const CloudSpeechKeyProvider = CloudSpeechProvider;
+export type CloudSpeechKeyProvider = CloudSpeechProvider;
 export const CLOUD_SPEECH_LABELS = {
   openai: "OpenAI",
   xai: "Grok Voice Transcribe",
@@ -39,6 +34,59 @@ export const CloudSpeechKeys = Schema.Struct({
 });
 export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
 
+/**
+ * Starts signing in with OpenRouter, which creates a key for this environment. With a callback
+ * URL, OpenRouter returns there; without one, it shows a code to paste instead.
+ */
+export const OpenRouterSignInRequest = Schema.Struct({
+  callbackUrl: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048))),
+});
+export const OpenRouterSignIn = Schema.Struct({
+  authorizationUrl: Schema.String,
+  state: Schema.String,
+});
+export type OpenRouterSignIn = typeof OpenRouterSignIn.Type;
+export const OpenRouterSignInCode = Schema.Struct({
+  state: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  code: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+});
+export const OpenRouterSignInStatusRequest = Schema.Struct({
+  state: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+});
+/** Where a started sign-in stands: still open, done, refused by OpenRouter, or gone. */
+export const OpenRouterSignInStatus = Schema.Struct({
+  status: Schema.Literals(["pending", "signed-in", "rejected", "unavailable", "expired"]),
+});
+export type OpenRouterSignInStatus = typeof OpenRouterSignInStatus.Type;
+
+// Provider failures can carry credential details. Keep the cause out of HTTP responses.
+const SpeechErrorCause = Schema.optionalKey(Schema.Never).pipe(
+  Schema.decodeTo(
+    Schema.optionalKey(Schema.Unknown),
+    SchemaTransformation.transformOptional<unknown, never>({
+      decode: Option.none,
+      encode: Option.none,
+    }),
+  ),
+);
+
+export class OpenRouterSignInError extends Schema.TaggedError<OpenRouterSignInError>()(
+  "OpenRouterSignInError",
+  { reason: Schema.Literals(["expired", "rejected", "unavailable"]), cause: SpeechErrorCause },
+  { httpApiStatus: 422 },
+) {
+  override get message() {
+    switch (this.reason) {
+      case "expired":
+        return "This OpenRouter sign-in expired. Sign in again.";
+      case "rejected":
+        return "OpenRouter didn’t accept this sign-in. Sign in again.";
+      case "unavailable":
+        return "Couldn’t reach OpenRouter. Try again.";
+    }
+  }
+}
+
 /** An exact `author/model` slug. Router shortcuts such as `:nitro` or `openrouter/auto` are not models. */
 export const CloudSpeechModelId = Schema.String.check(
   Schema.isMinLength(3),
@@ -46,6 +94,8 @@ export const CloudSpeechModelId = Schema.String.check(
   Schema.isPattern(/^(?!openrouter\/)[a-z\d][a-z\d.-]*\/[a-z\d][a-z\d._-]*$/i),
 );
 export type CloudSpeechModelId = typeof CloudSpeechModelId.Type;
+/** The OpenRouter model dictation starts with; it is changed in voice settings afterwards. */
+export const DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL = "openai/whisper-large-v3-turbo";
 export const CloudSpeechModel = Schema.Struct({ id: CloudSpeechModelId, name: Schema.String });
 export type CloudSpeechModel = typeof CloudSpeechModel.Type;
 export const CloudSpeechModels = Schema.Struct({ models: Schema.Array(CloudSpeechModel) });
@@ -54,7 +104,9 @@ export type CloudSpeechModels = typeof CloudSpeechModels.Type;
 export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
   "CloudSpeechError",
   {
-    provider: CloudSpeechKeyProvider,
+    provider: CloudSpeechProvider,
+    operation: Schema.optionalKey(Schema.Literal("speak")),
+    cause: SpeechErrorCause,
     reason: Schema.Literals([
       "missing-key",
       "key-changed",
@@ -69,12 +121,14 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
 ) {
   override get message() {
     const name = CLOUD_SPEECH_PROVIDER_NAMES[this.provider];
-    const speaking = this.provider === "elevenlabs";
+    const speaking = this.operation === "speak";
     switch (this.reason) {
       case "missing-key":
         return `Add your ${name} API key in Settings → Voice.`;
       case "key-changed":
-        return `The ${name} key changed before your recording was sent. Try again.`;
+        return speaking
+          ? `The ${name} key changed before your reply was sent. Try again.`
+          : `The ${name} key changed before your recording was sent. Try again.`;
       case "unreadable-key":
         return `Couldn’t read the ${name} API key. Unlock the vault on the selected environment or update the key in Settings → Voice. No ${speaking ? "text" : "audio"} was sent to ${name}.`;
       case "rejected-key":
@@ -228,7 +282,7 @@ export type EnvironmentSpeechModelDownload = typeof EnvironmentSpeechModelDownlo
 export const EnvironmentSpeechModelRequest = Schema.Struct({ modelId: SpeechModelId });
 /** A model file, or a folder to search for them, on the environment's own disk. */
 export const EnvironmentSpeechModelLinkRequest = Schema.Struct({
-  path: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+  path: NonBlankString.check(Schema.isMaxLength(4096)),
 });
 
 export const EnvironmentSpeechState = Schema.Literals(["missing-model", "ready", "transcribing"]);
@@ -243,12 +297,20 @@ const SupportedSpeechStatus = Schema.Struct({
   supportsStreaming: Schema.Boolean,
   supportsBufferedStreaming: Schema.optionalKey(Schema.Boolean),
   supportsModelLinking: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The live `SPEECH_STREAM_PATH` socket reads `audioEncoding: "pcm16"` and `partialText: false` in
+   * its start message. Uploads are separate: the environment's `voicePcm16` capability covers them.
+   */
+  supportsStreamPcm16: Schema.optionalKey(Schema.Boolean),
+  /** Preparing the selected model can share its load with a recording that starts meanwhile. */
+  supportsConcurrentPreparation: Schema.optionalKey(Schema.Boolean),
   supportsTranslation: Schema.Boolean,
   languages: Schema.optionalKey(Schema.Array(Schema.String)),
   supportsLanguageDetection: Schema.optionalKey(Schema.Boolean),
   acceleration: SpeechAcceleration,
   benchmarkTier: SpeechBenchmarkTier,
   modelUnloadTimeout: SpeechModelUnloadTimeout,
+  modelLoadState: Schema.optionalKey(Schema.Literals(["unloaded", "loaded", "busy"])),
   gpuDevices: Schema.Array(SpeechGpuDevice),
 });
 const SupportedSpeechStatusWire = SupportedSpeechStatus.mapFields((fields) => ({
@@ -404,10 +466,21 @@ Preserve the original language, wording, word order, answers, numbers, and negat
 export const SPEECH_STREAM_PATH = "/ws/voice";
 const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_STREAM_MAX_CHUNK_BYTES = SPEECH_SAMPLE_RATE * 4;
-export const SPEECH_STREAM_MAX_QUEUED_BYTES = SPEECH_SAMPLE_RATE * 4 * 5 * 60;
+
+/** 16 kHz mono little-endian samples. Float32 is the default every server accepts. */
+export const SpeechAudioEncoding = Schema.Literals(["float32", "pcm16"]);
+export type SpeechAudioEncoding = typeof SpeechAudioEncoding.Type;
 
 export const SpeechStreamCommand = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("start"), options: SpeechTranscriptionOptions }),
+  Schema.Struct({
+    type: Schema.Literal("start"),
+    options: SpeechTranscriptionOptions,
+    audioEncoding: SpeechAudioEncoding.pipe(
+      Schema.withDecodingDefault(Effect.succeed("float32" as const)),
+    ),
+    /** False acknowledges each chunk with `text: null`, for clients that show no live text. */
+    partialText: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  }),
   Schema.Struct({ type: Schema.Literal("finish") }),
 ]);
 

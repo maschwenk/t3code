@@ -135,7 +135,11 @@ describe("AcpClientTerminals", () => {
           const created = yield* terminals.create({
             sessionId: "session",
             command: process.execPath,
-            args: ["-e", `process.stdout.write(${JSON.stringify(text)});`],
+            // One write per timer tick so the buffer trims across many chunks.
+            args: [
+              "-e",
+              `const t = ${JSON.stringify(text)}; let i = 0; const w = () => { if (i < t.length) { process.stdout.write(t[i++]); setTimeout(w); } }; w();`,
+            ],
             outputByteLimit: limit,
           });
           yield* terminals.waitForExit({ sessionId: "session", terminalId: created.terminalId });
@@ -145,9 +149,7 @@ describe("AcpClientTerminals", () => {
             terminalId: created.terminalId,
           });
           expect(output.truncated).toBe(true);
-          expect(output.output.endsWith("TAIL")).toBe(true);
-          expect(Buffer.byteLength(output.output)).toBeLessThanOrEqual(limit);
-          expect(output.output).not.toContain("\uFFFD");
+          expect(output.output).toBe(text.slice(-limit));
         }),
       ),
   );
@@ -192,6 +194,7 @@ describe("AcpClientTerminals", () => {
       const child = ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,
@@ -232,6 +235,10 @@ describe("AcpClientTerminals", () => {
         const child = ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Deferred.await(exited),
+          exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+            _tag: "Exited",
+            code,
+          })),
           isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
           // Model a process that only exits when the spawner escalates after its deadline.
           kill: (options) =>

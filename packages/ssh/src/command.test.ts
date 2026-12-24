@@ -8,7 +8,8 @@ import * as Result from "effect/Result";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
 import { SshCommandError } from "./errors.ts";
@@ -24,6 +25,7 @@ const makeFailedProcess = (input: { readonly stdout: string; readonly stderr?: s
     stderr: stderrStream,
     all: Stream.empty,
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -142,6 +144,7 @@ describe("ssh command", () => {
           ),
           all: Stream.empty,
           exitCode: Effect.never,
+          exitStatus: Effect.never,
           isRunning: Effect.succeed(true),
           kill: () => Effect.void,
           stdin: Sink.drain,

@@ -1,12 +1,19 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   chunkTerminalWrite,
   retainTerminalSnapshotHistory,
+  retainedTerminalHistory,
   skipTerminalSnapshotContinuation,
   TERMINAL_WRITE_MAX_LENGTH,
+  TerminalAttachInput,
+  TerminalOpenInput,
   terminalSequenceStateAfter,
 } from "./terminal.ts";
+
+const decodeTerminalOpenInput = Schema.decodeSync(TerminalOpenInput);
+const decodeTerminalAttachInput = Schema.decodeSync(TerminalAttachInput);
 
 describe("terminal snapshot replay after a clipped CSI", () => {
   it("keeps line breaks the terminal executed inside the CSI", () => {
@@ -35,6 +42,17 @@ describe("terminal snapshot replay after a clipped CSI", () => {
   });
 });
 
+describe("retainedTerminalHistory", () => {
+  it("keeps a new escape sequence after a clipped sequence and still consumes ST", () => {
+    expect(retainedTerminalHistory("\u001b]0;title\u001b[?2004hREADY", 15)).toBe(
+      "\u001b[?2004hREADY",
+    );
+    expect(retainedTerminalHistory("\u001b[3\r\n1\u001b[mREADY", 11)).toBe("\r\n\u001b[mREADY");
+    expect(retainedTerminalHistory("\u001b[3\r\n1\u001b", 4)).toBe("\r\n\u001b");
+    expect(retainedTerminalHistory("\u001b]0;title\u001b\\READY", 10)).toBe("READY");
+  });
+});
+
 describe("chunkTerminalWrite", () => {
   it("splits oversized writes so every chunk fits the contract", () => {
     const chunks = chunkTerminalWrite("y".repeat(TERMINAL_WRITE_MAX_LENGTH * 2 + 5));
@@ -44,5 +62,20 @@ describe("chunkTerminalWrite", () => {
       5,
     ]);
     expect(chunks.join("")).toHaveLength(TERMINAL_WRITE_MAX_LENGTH * 2 + 5);
+  });
+});
+
+describe("terminal path edge whitespace", () => {
+  it("keeps edge spaces in open and attach cwd and worktreePath", () => {
+    const input = {
+      threadId: "thread-1",
+      terminalId: "term-1",
+      cwd: "/tmp/wt ",
+      worktreePath: "/tmp/wt ",
+    };
+    for (const decoded of [decodeTerminalOpenInput(input), decodeTerminalAttachInput(input)]) {
+      expect(decoded.cwd).toBe("/tmp/wt ");
+      expect(decoded.worktreePath).toBe("/tmp/wt ");
+    }
   });
 });

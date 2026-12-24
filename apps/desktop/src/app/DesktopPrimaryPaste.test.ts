@@ -18,6 +18,7 @@ const spawnerWithStdout = (
       ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -57,6 +58,11 @@ describe("readGtkPrimaryPasteEnabled", () => {
       assert.isTrue(yield* read(spawnerWithStdout(Stream.make(encoder.encode("true\n")))));
       // A missing schema prints nothing on stdout.
       assert.isTrue(yield* read(spawnerWithStdout(Stream.empty)));
+      const gsettingsOff = spawnerWithStdout((command) =>
+        command === "gsettings" ? Stream.make(encoder.encode("false\n")) : Stream.empty,
+      );
+      assert.isFalse(yield* read(gsettingsOff, "ubuntu:Gnome"));
+      assert.isTrue(yield* read(gsettingsOff, "not-gnome"));
     }),
   );
 

@@ -1,11 +1,11 @@
 import type { CeoVoiceStreamEnd } from "@t3tools/client-runtime/ceo-voice";
-import {
-  type CeoVoiceClientEvent,
-  type CeoVoiceConnectInput,
-  type CeoVoiceSendInput,
-  type CeoVoiceServerEvent,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  CeoVoiceClientEvent,
+  CeoVoiceConnectInput,
+  CeoVoiceSendInput,
+  CeoVoiceServerEvent,
+} from "@t3tools/contracts/ceoVoice";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { act, type ReactElement, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

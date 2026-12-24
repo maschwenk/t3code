@@ -95,14 +95,14 @@ export const make = Effect.gen(function* () {
   ) {
     const app = yield* api.appCredential(host);
     if (Option.isNone(app)) return Option.none<A>();
-    const response = yield* api.rest({ host, operation, path, allowReserve: true }).pipe(
-      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-        host,
-        ...(app.value.apiHost === undefined ? {} : { apiHost: app.value.apiHost }),
-        token: app.value.token,
-        credentialFingerprint: app.value.fingerprint,
-      }),
-    );
+    const response = yield* api
+      .rest({ host, operation, path, allowReserve: true })
+      .pipe(
+        Effect.provideService(
+          GitHubRequestPolicy.PinnedGitHubCredential,
+          GitHubRequestPolicy.pinCredential(host, app.value),
+        ),
+      );
     return Option.some(yield* Schema.decodeEffect(schema)(response.body));
   });
 
@@ -205,10 +205,12 @@ export const make = Effect.gen(function* () {
     "GitHubAppAccess.credentialFor",
   )(function* (host, repository) {
     // Pinned work cannot be handed on, so only confirmed app access keeps the app credential.
-    if ((yield* coverageFor(host, repository)) === "covered") return yield* api.credential(host);
+    if ((yield* coverageFor(host, repository)) === "covered") {
+      return yield* api.credential(host, { repository });
+    }
     return yield* api
-      .credential(host, { personal: true })
-      .pipe(Effect.catch(() => api.credential(host)));
+      .credential(host, { personal: true, repository })
+      .pipe(Effect.catch(() => api.credential(host, { repository })));
   });
 
   return GitHubAppAccess.of({ reach, viewer, credentialFor });

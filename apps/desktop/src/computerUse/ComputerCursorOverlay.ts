@@ -1,4 +1,7 @@
-import { computerCursorGlideMs, type DesktopTelemetryShowComputerCursor } from "@t3tools/contracts";
+import {
+  computerCursorGlideMs,
+  type DesktopTelemetryShowComputerCursor,
+} from "@t3tools/contracts/resourceTelemetry";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

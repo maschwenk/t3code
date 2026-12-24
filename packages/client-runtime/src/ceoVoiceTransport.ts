@@ -1,16 +1,15 @@
-import {
-  CeoModeError,
-  CeoVoiceError,
-  EnvironmentAuthorizationError,
-  type EnvironmentId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { CeoModeError } from "@t3tools/contracts/ceoMode";
+import { CeoVoiceError } from "@t3tools/contracts/ceoVoice";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
-import type { Atom, AtomRegistry } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { CeoVoiceSendOutcome, CeoVoiceStreamEnd, CeoVoiceTransport } from "./ceoVoice.ts";
 import type * as EnvironmentRegistry from "./connection/registry.ts";

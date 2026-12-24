@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host-side dev tool; hashes the home path to name its token file and serves the bake-off page.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-side dev tool; hashes the home path to name its token file and serves the bake-off page.
 // Drives the running dev app's computer-use tools from a shell, for agents
 // whose own process lacks the macOS Accessibility and Screen Recording grants.
 // See docs/operations/development.md#computer-use.
@@ -15,12 +15,19 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Argument, Command, Flag } from "effect/cli";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 class DevHarnessError extends Schema.TaggedError<DevHarnessError>()("DevHarnessError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 const fail = (message: string) => Effect.fail(new DevHarnessError({ message }));
@@ -137,7 +144,8 @@ const makeHarness = Effect.fn("computerUseDev.makeHarness")(function* (
     Effect.flatMap(decodeJson),
     Effect.flatMap(Schema.decodeUnknownEffect(RuntimeState)),
     Effect.mapError(
-      () => new DevHarnessError({ message: `No running dev server found in ${runtimePath}.` }),
+      (cause) =>
+        new DevHarnessError({ cause, message: `No running dev server found in ${runtimePath}.` }),
     ),
   );
   if (runtime.devUrl === undefined)
@@ -196,14 +204,18 @@ const makeHarness = Effect.fn("computerUseDev.makeHarness")(function* (
       }),
       HttpClientRequest.bodyJson(body),
       Effect.flatMap(httpClient.execute),
-      Effect.mapError(() => new DevHarnessError({ message: `Could not reach ${runtime.origin}.` })),
+      Effect.mapError(
+        (cause) => new DevHarnessError({ cause, message: `Could not reach ${runtime.origin}.` }),
+      ),
     );
 
   const readRpc = Effect.fn("ComputerUseDev.readRpc")(function* (
     response: HttpClientResponse.HttpClientResponse,
   ) {
     const text = yield* response.text.pipe(
-      Effect.mapError(() => new DevHarnessError({ message: "Could not read the MCP response." })),
+      Effect.mapError(
+        (cause) => new DevHarnessError({ cause, message: "Could not read the MCP response." }),
+      ),
     );
     if (response.status < 200 || response.status >= 300)
       return yield* fail(`MCP request failed (${response.status}): ${text}`);
@@ -217,7 +229,9 @@ const makeHarness = Effect.fn("computerUseDev.makeHarness")(function* (
           .join("");
     const decoded = yield* decodeJson(payload).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(RpcResponse)),
-      Effect.mapError(() => new DevHarnessError({ message: `Unexpected MCP response: ${text}` })),
+      Effect.mapError(
+        (cause) => new DevHarnessError({ cause, message: `Unexpected MCP response: ${text}` }),
+      ),
     );
     if (decoded.error) return yield* fail(decoded.error.message);
     return decoded.result;
@@ -504,7 +518,7 @@ JSON.stringify({
 ]).pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(UserState))),
   Effect.mapError(
-    () => new DevHarnessError({ message: "Could not read the pointer and front app." }),
+    (cause) => new DevHarnessError({ cause, message: "Could not read the pointer and front app." }),
   ),
 );
 

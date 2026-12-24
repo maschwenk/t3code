@@ -1,11 +1,11 @@
-import { EnvironmentId } from "@t3tools/contracts";
-import { decodeSpeechPcmRequest } from "@t3tools/shared/speech";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentSession } from "../../state/session";
 import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
+import { decodeSpeechPcmRequest } from "@t3tools/shared/speech";
+import { environmentSession } from "../../state/session";
 
 const READY_STATUS = {
   supported: true,

@@ -1,12 +1,10 @@
 import {
   isDelegatedAppThread,
-  type NextStepOffer,
-  type NextStepPill,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { NextStepOffer, NextStepPill } from "@t3tools/contracts/nextSteps";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { defaultNextStepPillsModelSelection } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

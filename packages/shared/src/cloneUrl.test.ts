@@ -1,24 +1,105 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cloneUrlForProtocol, cloneUrlRepositoryPath } from "./cloneUrl.ts";
+import {
+  cloneUrlForProtocol,
+  cloneUrlRepositoryPath,
+  withoutRemoteUrlCredentials,
+} from "./cloneUrl.ts";
+
+describe("withoutRemoteUrlCredentials", () => {
+  it.each([
+    ["https://user:pa@ss@git.example.com/repo.git?token=1", "https://git.example.com/repo.git"],
+    ["ssh://git@git.example.com/repo.git", "ssh://git@git.example.com/repo.git"],
+    ["ssh://git:pa@ss@git.example.com:2222/repo.git", "ssh://git@git.example.com:2222/repo.git"],
+    ["git+ssh://git:secret@git.example.com/repo.git", "git+ssh://git@git.example.com/repo.git"],
+    ["ssh+git://git:secret@git.example.com/repo.git", "ssh+git://git@git.example.com/repo.git"],
+    ["notssh://token@git.example.com/repo.git", "notssh://git.example.com/repo.git"],
+    ["sshx://token@git.example.com/repo.git", "sshx://git.example.com/repo.git"],
+    ["ftp://user:secret@git.example.com/repo.git", "ftp://git.example.com/repo.git"],
+    ["ftps://user:secret@git.example.com/repo.git", "ftps://git.example.com/repo.git"],
+    ["git://git.example.com/repo.git", "git://git.example.com/repo.git"],
+    ["ftp://git.example.com/repo.git?token=1", "ftp://git.example.com/repo.git"],
+    [
+      "ssh://git:secret@git.example.com/repo.git?token=1",
+      "ssh://git@git.example.com/repo.git?token=1",
+    ],
+    ["ftp://user:pa#ss@git.example.com/repo.git", "ftp://git.example.com/repo.git"],
+    ["ftp://user:pa?ss@git.example.com/repo.git", "ftp://git.example.com/repo.git"],
+    ["https://user:pa#ss@git.example.com/repo.git", "https://git.example.com/repo.git"],
+    ["ssh://git:pa#ss@git.example.com/repo.git", "ssh://git@git.example.com/repo.git"],
+    ["ssh://git:pa?ss@git.example.com/repo.git", "ssh://git@git.example.com/repo.git"],
+    ["ssh://git@git.example.com/repo.git?x=1", "ssh://git@git.example.com/repo.git?x=1"],
+    ["  https://user:secret@git.example.com/repo.git", "https://git.example.com/repo.git"],
+    ["git@git.example.com:team/repo.git", "git@git.example.com:team/repo.git"],
+    [
+      "helper::https://user:secret@git.example.com/repo.git",
+      "helper::https://git.example.com/repo.git",
+    ],
+    [
+      "helper::ftp://user:secret@git.example.com/repo.git",
+      "helper::ftp://git.example.com/repo.git",
+    ],
+  ])("cleans %s", (remote, expected) => {
+    expect(withoutRemoteUrlCredentials(remote)).toBe(expected);
+  });
+});
 
 describe("cloneUrlForProtocol", () => {
-  it.each(["git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo"])(
-    "uses Azure's HTTPS host and repository path for %s",
-    (url) => {
-      expect(cloneUrlForProtocol(url, "https")).toBe(
-        "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
-      );
-    },
-  );
+  it.each([
+    "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo/",
+  ])("uses Azure's HTTPS host and repository path for %s", (url) => {
+    expect(cloneUrlForProtocol(url, "https")).toBe(
+      "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
+    );
+  });
 
   it.each([
-    "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
-    "https://Fabrikam@dev.azure.com/Fabrikam/Project1/_git/fab_repo",
-  ])("uses Azure's SSH host and repository path for %s", (url) => {
-    expect(cloneUrlForProtocol(url, "ssh")).toBe(
+    [
+      "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
       "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    ],
+    [
+      "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo/",
+      "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    ],
+    [
+      "https://Fabrikam@dev.azure.com/Fabrikam/Project1/_git/fab_repo",
+      "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    ],
+    [
+      "https://dev.azure.com/Fabrikam/_git/MyProject",
+      "git@ssh.dev.azure.com:v3/Fabrikam/MyProject/MyProject",
+    ],
+  ])("uses Azure's SSH host and repository path for %s", (url, expected) => {
+    expect(cloneUrlForProtocol(url, "ssh")).toBe(expected);
+  });
+
+  it("switches legacy visualstudio.com remotes between Azure's SSH and HTTPS forms", () => {
+    expect(
+      cloneUrlForProtocol("https://Fabrikam.visualstudio.com/Project1/_git/fab_repo", "ssh"),
+    ).toBe("Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/Project1/fab_repo");
+    expect(
+      cloneUrlForProtocol(
+        "https://Fabrikam.visualstudio.com/DefaultCollection/Project1/_git/fab_repo",
+        "ssh",
+      ),
+    ).toBe("Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/Project1/fab_repo");
+    expect(
+      cloneUrlForProtocol(
+        "https://Fabrikam.visualstudio.com/DefaultCollection/_git/MyProject",
+        "ssh",
+      ),
+    ).toBe("Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/MyProject/MyProject");
+    expect(cloneUrlForProtocol("https://Fabrikam.visualstudio.com/_git/MyProject", "ssh")).toBe(
+      "Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/MyProject/MyProject",
     );
+    expect(
+      cloneUrlForProtocol(
+        "Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/Project1/fab_repo",
+        "https",
+      ),
+    ).toBe("https://Fabrikam.visualstudio.com/Project1/_git/fab_repo");
   });
 
   it("switches Bitbucket Cloud between its SSH and HTTPS hosts", () => {
@@ -65,6 +146,9 @@ describe("cloneUrlForProtocol", () => {
     }
     expect(cloneUrlForProtocol("ssh://git@host.example/team/repo%20name#1?.git", "https")).toBe(
       "https://host.example/team/repo%20name%231%3F.git",
+    );
+    expect(cloneUrlForProtocol("ssh://git@host.example/team/my spec#100%.git", "https")).toBe(
+      "https://host.example/team/my%20spec%23100%25.git",
     );
   });
 

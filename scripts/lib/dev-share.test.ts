@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { type DevShareError, DevServePortTakenError, shareDevServer } from "./dev-share.ts";
 
@@ -30,15 +30,13 @@ const spawnerLayer = (input: {
   readonly calls?: Array<ReadonlyArray<string>>;
 }) => {
   const live = new Set(input.liveLoopbackPorts ?? []);
-  const unused = Effect.die("unused in dev-share tests");
-  const net = Layer.succeed(NetService.NetService, {
-    hasListenerOnHost: (port: number) => Effect.succeed(live.has(port)),
-    canListenOnHost: () => unused,
-    probeListenOnHost: () => unused,
-    isPortAvailableOnLoopback: () => unused,
-    reserveLoopbackPort: () => unused,
-    findAvailablePort: () => unused,
-  });
+  const net = Layer.succeed(
+    NetService.NetService,
+    NetService.NetService.of({
+      ...NetService.make(),
+      hasListenerOnHost: (port: number) => Effect.succeed(live.has(port)),
+    }),
+  );
   const spawner = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
     ChildProcessSpawner.make((command) => {
@@ -57,6 +55,10 @@ const spawnerLayer = (input: {
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.exitCode)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(result.exitCode),
+          }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -74,9 +76,8 @@ const spawnerLayer = (input: {
 };
 
 describe("shareDevServer", () => {
-  // Vite binds `localhost`, which modern Node resolves to `::1` first, so a
-  // 127.0.0.1 target would proxy to a loopback nothing listens on.
-  it.effect("proxies to the localhost name Vite binds, not 127.0.0.1", () =>
+  // Vite binds 127.0.0.1; a `localhost` target could reach another account's ::1 listener.
+  it.effect("proxies to the numeric loopback Vite binds, not the localhost name", () =>
     Effect.gen(function* () {
       const calls: Array<ReadonlyArray<string>> = [];
       yield* shareDevServer({ webPort: 5788 }).pipe(
@@ -84,7 +85,7 @@ describe("shareDevServer", () => {
       );
 
       const serveCall = calls.find((args) => args.includes("--bg"));
-      assert.deepEqual(serveCall, ["serve", "--bg", "--https=5788", "http://localhost:5788"]);
+      assert.deepEqual(serveCall, ["serve", "--bg", "--https=5788", "http://127.0.0.1:5788"]);
     }),
   );
 

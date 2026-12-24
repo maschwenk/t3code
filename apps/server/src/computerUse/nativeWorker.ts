@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This isolated CLI worker runs before an Effect runtime exists.
+// oxlint-disable effecttsgo/node-builtin-import -- This isolated CLI worker runs before an Effect runtime exists.
 import type { Element } from "@crowecawcaw/xa11y";
 import * as Schema from "effect/Schema";
 import * as NodeChildProcess from "node:child_process";
@@ -821,7 +821,7 @@ async function runPointer(
     warp: native.warp,
     moveTo: (point) => input.moveTo([point.x, point.y]),
     sleep: (ms) => NodeTimersPromises.setTimeout(ms),
-    // @effect-diagnostics-next-line globalDate:off -- The worker has no Effect runtime.
+    // oxlint-disable-next-line effecttsgo/global-date -- The worker has no Effect runtime.
     now: () => Date.now(),
   };
   const outcome = await deliverPointer(

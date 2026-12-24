@@ -14,6 +14,7 @@ const bitbucket = "https://bitbucket.org/workspace/repo/pull-requests/7";
 const azure = "https://dev.azure.com/org/project/_git/repo/pullrequest/7";
 
 const url = "https://github.com/owner/repo/pull/7";
+const githubDigest = "a".repeat(64);
 it.each(["discussion_r123", "r123"])("resolves review comment alias %s", (hash) => {
   expect(parsePullRequestAnchor(`${url}#${hash}`)).toEqual({
     kind: "timeline",
@@ -21,12 +22,9 @@ it.each(["discussion_r123", "r123"])("resolves review comment alias %s", (hash) 
   });
   expect(pullRequestAnchorMatchesUrl("discussion_r123", `${url}#${hash}`)).toBe(true);
 });
-it.each(["pullrequestreview-123", "issuecomment-123", "note_123"])(
-  "preserves timeline anchor %s",
-  (anchor) => {
-    expect(parsePullRequestAnchor(`${url}#${anchor}`)).toEqual({ kind: "timeline", anchor });
-  },
-);
+it.each(["pullrequestreview-123", "issuecomment-123"])("preserves timeline anchor %s", (anchor) => {
+  expect(parsePullRequestAnchor(`${url}#${anchor}`)).toEqual({ kind: "timeline", anchor });
+});
 it.each(["b".repeat(64)])("reads file and cross-side line ranges for %s", (digest) => {
   expect(parsePullRequestAnchor(`${url}/files#diff-${digest}`)).toEqual({
     kind: "diff",
@@ -63,7 +61,12 @@ it("keeps the commit scope of a PR diff permalink", () => {
   const upperSha = sha.toUpperCase();
   expect(pullRequestLinkCommit(`${url}/commits/${sha}#diff-abcR5`)).toBe(sha);
   expect(pullRequestLinkCommit(`${url}/commits/${upperSha}#diff-abcR5`)).toBe(sha);
+  expect(pullRequestLinkCommit(`${url}/changes/${sha}`)).toBe(sha);
+  expect(pullRequestLinkCommit(`${url}/changes/${upperSha}#diff-abcR5`)).toBe(sha);
+  expect(pullRequestLinkCommit(`${url}/changes/${sha}..${"b".repeat(40)}`)).toBeNull();
+  expect(pullRequestLinkCommit(`${url}/files/${sha}`)).toBeNull();
   expect(pullRequestLinkCommit(`${forgejo}/commits/${sha}#diff-abcR5`)).toBe(sha);
+  expect(pullRequestLinkCommit(`${bitbucket}/commits/${sha}`)).toBe(sha);
   expect(pullRequestLinkCommit(`${url}/files#diff-abcR5`)).toBeNull();
   expect(pullRequestLinkCommit(`${gitlab}/diffs?commit_id=${sha}#${"b".repeat(40)}`)).toBe(sha);
   expect(pullRequestLinkCommit(`${gitlab}/diffs?commit_id=${upperSha}#${"b".repeat(40)}`)).toBe(
@@ -85,7 +88,7 @@ it("reads GitLab file and line anchors, letting a removed old line win", () => {
   expect(parsePullRequestAnchor(`${gitlab}/diffs#${digest}`)).toEqual(diff(null));
   expect(parsePullRequestAnchor(`${gitlab}/diffs#diff-content-${digest}`)).toEqual(diff(null));
   expect(parsePullRequestAnchor(`${gitlab}/diffs?file=${digest}`)).toEqual(diff(null));
-  expect(parsePullRequestAnchor(`${gitlab}/diffs?file=${digest}#note_5`)).toEqual({
+  expect(parsePullRequestAnchor(`${gitlab}/diffs?file=${digest}#NOTE_5`)).toEqual({
     kind: "timeline",
     anchor: "note_5",
   });
@@ -114,7 +117,13 @@ it.each([
   [`${azure}?_a=files`, "code"],
   [`${gitlab}/diffs`, "code"],
 ] as const)("keeps unknown and missing hashes in the tab %s names", (path, kind) => {
-  for (const hash of ["", "#unknown", "#diff-abcR0", "#diff-abcR9999999999999999999", "#%ZZ"]) {
+  for (const hash of [
+    "",
+    "#unknown",
+    `#diff-${githubDigest}R0`,
+    `#diff-${githubDigest}R9999999999999999999`,
+    "#%ZZ",
+  ]) {
     expect(parsePullRequestAnchor(`${path}${hash}`)).toEqual({ kind });
   }
   expect(parsePullRequestAnchor(`${path}#issuecomment-123`)).toEqual({

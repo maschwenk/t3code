@@ -9,14 +9,15 @@ import {
   exitCodeBlockOnClosingFence,
   exitCodeBlockOnTrailingBlankLines,
   indentedNewlineInCodeBlock,
-} from "./composer-code-block";
+} from "@t3tools/client-runtime/composer-editor/code-block";
 import StarterKit from "@tiptap/starter-kit";
 
 import {
+  buildTiptapContent,
   ComposerCodeBlockExtension,
   ComposerListExtensions,
   serializeEditorDoc,
-} from "./composer-rich-text-doc";
+} from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 
 const extensions = [
   StarterKit.configure({ codeBlock: false, trailingNode: false }),
@@ -106,6 +107,22 @@ describe("indentCodeBlock", () => {
     const editor = codeEditor("  one\n  two", { from: 2, to: 9 });
     indentCodeBlock(editor.state, "out", (tr) => editor.view.dispatch(tr));
     expect(textOf(editor)).toBe("one\ntwo");
+  });
+
+  it.each([
+    ["LF", "```\na\n\nb\n```", "```\n  a\n\n  b\n```"],
+    ["CRLF", "```\r\na\r\n\r\nb\r\n```", "```\r\n  a\r\n\r\n  b\r\n```"],
+  ])("leaves %s blank lines empty when indenting imported code", (_, raw, sent) => {
+    const editor = new Editor({
+      extensions,
+      content: { type: "doc", content: buildTiptapContent(raw, () => null, { blocks: true }) },
+    });
+    const code = editor.state.doc.firstChild!.textContent;
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1, 1 + code.length)),
+    );
+    indentCodeBlock(editor.state, "in", (tr) => editor.view.dispatch(tr));
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(sent);
   });
 
   it("reports handled when outdenting can go no further, so Tab never escapes the editor", () => {

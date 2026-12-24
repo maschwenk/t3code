@@ -5,8 +5,8 @@ import type {
   CeoNote,
   CeoPlanBurn,
   CeoRecord,
-} from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+} from "@t3tools/contracts/ceoMode";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 /** An answer within this long of the one before keeps the combo going, as on the server. */
@@ -229,7 +229,7 @@ export function ceoLiveDay(fleet: CeoDayView, seen: CeoSeenToday | null): CeoDay
 /** The line a new record is celebrated with. */
 export function ceoRecordText(
   record: { readonly record: CeoRecordKind; readonly value: number },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (record.record) {
     case "peakWorking":
@@ -333,7 +333,7 @@ export function ceoPlanGauges(plans: ReadonlyArray<CeoPlanBurn>): CeoPlanGauge[]
 }
 
 /** The gauge's one line: where use lands at the reset, or what is used when that is unknown. */
-export function ceoPlanGaugeText(gauge: CeoPlanGauge, resolve: M = mFallback): string {
+export function ceoPlanGaugeText(gauge: CeoPlanGauge, resolve: M = mSource): string {
   const projected = gauge.plan.projectedPercent;
   if (projected === null) return resolve(msg`${{ used: gauge.used }}% used`);
   if (gauge.plan.pace === "ahead" || projected > 100) {

@@ -1,4 +1,4 @@
-import type { CeoRecord } from "@t3tools/contracts";
+import type { CeoRecord } from "@t3tools/contracts/ceoMode";
 import {
   CEO_COMBO_GAP_MS,
   type CeoCombo,

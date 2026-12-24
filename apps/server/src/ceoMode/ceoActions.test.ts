@@ -1,10 +1,6 @@
-import {
-  type CeoPendingQuestion,
-  type OrchestrationV2Command,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { CeoPendingQuestion } from "@t3tools/contracts/ceoMode";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
@@ -326,7 +322,21 @@ describe("card actions", () => {
     const byMessage = card({ question: { ...severalParts, answeredBy: "message" } });
     const reply = planCeoAction({ kind: "reply", text: "Use staging" }, byMessage);
     assert.strictEqual(committed(reply).summary, "Sent: Use staging");
-    assert.strictEqual(command(reply, 0, { runs: ended })?.type, "message.dispatch");
+    const queued = Array.from({ length: 7 }, (_, i) => ({
+      id: RunId.make(`queued:${i}`),
+      ordinal: 3 + i,
+      status: "queued" as const,
+      startedAt: null,
+    }));
+    const view = { runs: [...ended, ...queued], question: pendingQuestion };
+    assert.strictEqual(command(reply, 0, view)?.type, "message.dispatch");
+    const option = planCeoAction({ kind: "option", index: 0 }, byMessage);
+    assert.strictEqual(command(option, 0, view)?.type, "message.dispatch");
+    assert.isNull(command(option, 0, { runs: ended }));
+    assert.isNull(
+      command(option, 0, { ...view, question: { ...pendingQuestion, pending: false } }),
+    );
+    assert.isNull(command(option, 0, { ...view, runs: [...newerRunStarted, ...queued] }));
     const settle = command(planCeoAction({ kind: "settle" }, byMessage), 0, { runs: ended });
     assert.strictEqual(settle?.type, "thread.settle");
   });

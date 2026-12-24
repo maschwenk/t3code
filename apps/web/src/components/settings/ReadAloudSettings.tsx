@@ -5,13 +5,13 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { CloudSpeechApiKey } from "@t3tools/contracts/speech";
 import {
-  AuthSettingsWriteScope,
-  CloudSpeechApiKey,
   isSecretReference,
-  type SecretProviderId,
   type SettingsSecretValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
@@ -46,7 +46,7 @@ export function ReadAloudSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   return (
-    <SettingsSection id="voice-read-aloud" title={gt`Read aloud`}>
+    <SettingsSection id="voice-read-aloud" title={gt`Read aloud on your phone`}>
       {speaking.length === 0 ? (
         <SettingsRow
           {...searchableSetting("read-aloud-voice")}

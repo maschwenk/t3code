@@ -1,11 +1,11 @@
-import { EnvironmentId, type IssueDetail } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { IssueDetail } from "@t3tools/contracts/issue";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
-
+import { act, render } from "../../../test/render";
 const detail = vi.hoisted(() => ({
   tracker: "github",
   host: "github.com",
@@ -58,6 +58,9 @@ const state = vi.hoisted(() => ({
   comment: vi.fn(async (_value: unknown): Promise<AsyncResult.AsyncResult<void, string>> =>
     AsyncResult.success(undefined),
   ),
+  update: vi.fn(async (_value: unknown): Promise<AsyncResult.AsyncResult<void, string>> =>
+    AsyncResult.success(undefined),
+  ),
 }));
 
 vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
@@ -68,12 +71,18 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
     useAtomCommand: ((command, options) =>
       command.label === issueEnvironment.comment.label
         ? state.comment
-        : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
+        : command.label === issueEnvironment.update.label
+          ? state.update
+          : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
   };
 });
-vi.mock(import("./IssueThreadLinks"), () => ({ IssueThreadLinks: (() => null) as never }));
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => true,
+}));
 vi.mock(import("~/state/issues"), async (original) => {
   const { Atom } = await import("effect/reactivity");
+  const Cause = await import("effect/Cause");
   const actual = await original();
   const detailAtom = Atom.make(AsyncResult.success(detail));
   const serviceDeskDetail = {
@@ -101,7 +110,7 @@ vi.mock(import("~/state/issues"), async (original) => {
     AsyncResult.success({
       labels: [
         { name: "bug", color: "d73a4a", description: null },
-        { name: "docs", color: "0075ca", description: null },
+        { name: "docs", color: "0075ca", description: "API مفتاح الوصول إلى الخدمة" },
       ],
       assignees: [
         { id: "1", login: "alice", name: null, avatarUrl: null },
@@ -109,6 +118,9 @@ vi.mock(import("~/state/issues"), async (original) => {
       ],
       truncated: false,
     }),
+  );
+  const failedAtom = Atom.make(
+    AsyncResult.failure(Cause.fail("This tracker has no working credentials.")),
   );
   const allowed = Atom.make(true);
   return {
@@ -120,7 +132,9 @@ vi.mock(import("~/state/issues"), async (original) => {
           ? serviceDeskAtom
           : input.key === "SUP-13"
             ? otherIssueAtom
-            : detailAtom) as never,
+            : input.key === "404"
+              ? failedAtom
+              : detailAtom) as never,
       candidates: (() => candidatesAtom) as never,
       comment: { ...actual.issueEnvironment.comment, permissionAtom: () => allowed },
     },
@@ -135,7 +149,60 @@ const reference = {
   key: "7",
 };
 
+function setComments(comments: IssueDetail["comments"]) {
+  state.openLink.mockClear();
+  (detail as { comments: unknown }).comments = comments;
+}
+
 describe("IssueDetailPanel", () => {
+  it("returns focus to Edit title after submitting the title", async () => {
+    setComments([]);
+    state.update.mockClear();
+    await using _screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    const editTitleButton = page.getByRole("button", { name: "Edit title" });
+    const input = page.getByRole("textbox", { name: "Issue title" });
+    for (const title of [null, "", "Renamed issue"]) {
+      await act(() => (editTitleButton.element() as HTMLElement).click());
+      await expect.element(input).toHaveFocus();
+      if (title !== null) {
+        await userEvent.clear(input);
+        if (title) await userEvent.type(input, title);
+      }
+      await userEvent.keyboard("{Enter}");
+      await expect.element(input).not.toBeInTheDocument();
+      await expect.element(editTitleButton).toHaveFocus();
+    }
+    expect(state.update).toHaveBeenCalledOnce();
+    expect(state.update).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ title: "Renamed issue" }) }),
+    );
+  });
+
+  it("leaves focus alone when it moved elsewhere while the title saved", async () => {
+    setComments([]);
+    const saved = Promise.withResolvers<AsyncResult.AsyncResult<void, string>>();
+    state.update.mockClear().mockImplementationOnce(() => saved.promise);
+    await using _screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    const input = page.getByRole("textbox", { name: "Issue title" });
+    const editDescriptionButton = page.getByRole("button", { name: "Edit description" });
+    await act(() =>
+      (page.getByRole("button", { name: "Edit title" }).element() as HTMLElement).click(),
+    );
+    await userEvent.clear(input);
+    await userEvent.type(input, "Renamed issue");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(state.update).toHaveBeenCalledOnce());
+    await act(() => (editDescriptionButton.element() as HTMLElement).focus());
+
+    await act(async () => saved.resolve(AsyncResult.success(undefined)));
+    await expect.element(input).not.toBeInTheDocument();
+    await expect.element(editDescriptionButton).toHaveFocus();
+  });
+
   it("keeps an unsent draft and its audience across issues until it posts", async () => {
     state.comment.mockClear();
     state.comment.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("Try again")));
@@ -154,6 +221,8 @@ describe("IssueDetailPanel", () => {
     const reply = screen.getByRole("button", { name: "Reply to customer" });
 
     await userEvent.fill(field, body);
+    await userEvent.keyboard("{Control>}{Alt>}{Enter}{/Alt}{/Control}");
+    expect(state.comment).not.toHaveBeenCalled();
     await internal.click();
     await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
 
@@ -170,9 +239,51 @@ describe("IssueDetailPanel", () => {
 
     await send.click();
     await expect.element(field).toHaveValue("");
+    await expect.element(field).toHaveFocus();
     await expect.element(internal).toBeInTheDocument();
     expect(state.comment).toHaveBeenLastCalledWith(
       expect.objectContaining({ input: expect.objectContaining({ body, audience: "public" }) }),
     );
+  });
+
+  it("lays a right-to-left issue title out right to left", async () => {
+    setComments([]);
+    const title = detail.title;
+    (detail as { title: string }).title = "إصلاح تحميل الصور في صفحة الإعدادات (v2)";
+    try {
+      await using _screen = await render(
+        <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+      );
+      await expect
+        .element(page.getByRole("heading", { level: 2, name: /إصلاح تحميل الصور/ }))
+        .toHaveAttribute("dir", "rtl");
+    } finally {
+      (detail as { title: string }).title = title;
+    }
+  });
+
+  it("lays a mostly right-to-left label description out right to left", async () => {
+    setComments([]);
+    await using _screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    await page.getByRole("combobox", { name: "Change labels" }).click();
+    const description = page.getByText("API مفتاح الوصول إلى الخدمة", { exact: true });
+    await expect.element(description).toBeVisible();
+    expect(getComputedStyle(description.element()).direction).toBe("rtl");
+  });
+
+  it("offers the issue on GitHub when it fails to load", async () => {
+    await using _screen = await render(
+      <IssueDetailPanel
+        environmentId={"env-1" as never}
+        reference={{ ...reference, host: "github.com", key: "404" }}
+        url="https://github.com/owner/repo/issues/404#issuecomment-1"
+      />,
+    );
+    await expect.element(page.getByText("Could not load this issue")).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "Open on GitHub" }))
+      .toHaveAttribute("href", "https://github.com/owner/repo/issues/404#issuecomment-1");
   });
 });

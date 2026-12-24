@@ -1,6 +1,6 @@
 import { getElementContext } from "react-grab/primitives";
-
-import { installPasskeyBridge, refuseModalPasskeys } from "./PasskeyBridge.ts";
+import { installPasskeyBridge } from "./PasskeyBridge.ts";
+import { refuseModalPasskeys } from "./PasskeyBridge.ts";
 
 export interface PageWorldHost {
   /** Absent when this guest has no passkey bridge. */
@@ -18,6 +18,8 @@ export interface PageWorldHost {
 export function installPageWorld(host: PageWorldHost) {
   if (host.invokePasskey) installPasskeyBridge(host.invokePasskey);
   else if (host.refuseModalPasskeys) refuseModalPasskeys();
+  // Browsers ignore close() in a tab no script opened; Electron would destroy the guest and its tab.
+  window.close = () => {};
   return {
     elementContext: async (element: Element) => {
       const context = await getElementContext(element);

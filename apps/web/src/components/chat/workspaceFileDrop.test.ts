@@ -33,6 +33,6 @@ describe("splitTransferredFiles", () => {
           },
         ],
       }),
-    ).toEqual({ files: [emptyFile, image], folders: [folder] });
+    ).toEqual({ files: [emptyFile, image], folders: [folder], unreadyImages: 0 });
   });
 });

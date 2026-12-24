@@ -1,4 +1,4 @@
-import type { ManagedPolicyDocument } from "@t3tools/contracts";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -6,7 +6,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as NetService from "@t3tools/shared/Net";
 
@@ -161,6 +161,10 @@ it.effect(
                 ChildProcessSpawner.makeHandle({
                   pid: ChildProcessSpawner.ProcessId(1),
                   exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(0),
+                  }),
                   isRunning: Effect.succeed(false),
                   kill: () => Effect.void,
                   unref: Effect.succeed(Effect.void),
@@ -222,6 +226,15 @@ it.effect(
                           isStatus ? status.exitCode : (answers.offExitCode ?? 0),
                         ),
                       ),
+                exitStatus:
+                  isStatus && answers.statusHangs === true
+                    ? Effect.never
+                    : Effect.succeed({
+                        _tag: "Exited",
+                        code: ChildProcessSpawner.ExitCode(
+                          isStatus ? status.exitCode : (answers.offExitCode ?? 0),
+                        ),
+                      }),
                 isRunning: Effect.succeed(false),
                 kill: () => Effect.void,
                 unref: Effect.succeed(Effect.void),
@@ -379,6 +392,25 @@ it.effect(
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make(() =>
             Effect.die(Object.assign(new Error("spawn tailscale ENOTDIR"), { code: "ENOTDIR" })),
+          ),
+        ),
+      );
+      // Effect's spawner types that throw.
+      yield* ManagedLimits.closeTailscaleServeTo(desktopAndLocal, {
+        host: "127.0.0.1",
+        port: 3773,
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "BadResource",
+                module: "ChildProcess",
+                method: "spawn",
+                cause: Object.assign(new Error("spawn ENOTDIR"), { code: "ENOTDIR" }),
+              }),
+            ),
           ),
         ),
       );

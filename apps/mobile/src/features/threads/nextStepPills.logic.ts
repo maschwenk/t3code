@@ -1,4 +1,4 @@
-import type { NextStepOffer, NextStepPill } from "@t3tools/contracts";
+import type { NextStepOffer, NextStepPill } from "@t3tools/contracts/nextSteps";
 
 export interface NextStepRow {
   /** The model's pills; empty while it works or when it had none. */

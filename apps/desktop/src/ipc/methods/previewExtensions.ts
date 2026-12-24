@@ -7,7 +7,7 @@ import {
   DesktopPreviewExtensionsListInputSchema,
   PreviewExtension,
   PreviewExtensionCandidateProfile,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/previewExtensions";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

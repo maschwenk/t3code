@@ -1,10 +1,8 @@
-import {
-  CommandId,
-  MessageId,
-  type ThreadId,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestSnapshot,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ThreadPullRequestLink,
+  ThreadPullRequestSnapshot,
+} from "@t3tools/contracts/threadPullRequest";
 import type {
   WatchReviewResult,
   WatchReviewSubject,

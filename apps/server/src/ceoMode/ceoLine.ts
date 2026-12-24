@@ -1,12 +1,14 @@
+import type {
+  CeoBriefContent,
+  CeoLineReason,
+  CeoPendingQuestion,
+} from "@t3tools/contracts/ceoMode";
 import {
-  type CeoBriefContent,
-  type CeoLineReason,
   isListedThreadLineage,
   OrchestrationV2AutoSettlementSource,
   type OrchestrationV2ThreadShell,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -245,6 +247,37 @@ export function buildLine(input: LineInput): ReadonlyArray<LineCard> {
     ...rest.filter(leftSettled).map((entry) => ({ ...entry, skipped: false })),
     ...skipped.map((entry) => ({ ...entry, skipped: true })),
   ];
+}
+
+/**
+ * A cancelled turn can leave a request open even after the same decision was made elsewhere.
+ * Require the writer's checked fact and its source. Never infer consent from prose, or suppress
+ * a live form or approval. "yes-stale" is the spelling in older stored briefs.
+ */
+export function resolvedDecision(
+  question: CeoPendingQuestion | null,
+  brief: CeoBriefContent,
+): "complete" | "followup" | null {
+  if (
+    question?.kind !== "question" ||
+    question.answeredBy !== "message" ||
+    question.multipleQuestions ||
+    brief.confidence !== "high"
+  )
+    return null;
+  const facts = brief.factsDigest.split(";").map((fact) => fact.trim());
+  if (!facts.includes("pending-question=resolved") && !facts.includes("pending-question=yes-stale"))
+    return null;
+  const evidence = brief.looseEnds.filter((end) => end.kind === "question");
+  if (evidence.length !== 1 || !evidence[0]?.coveredBy?.trim() || !evidence[0].evidence.trim())
+    return null;
+  return brief.verdict === "settle" &&
+    brief.needs.trim().toLowerCase() === "nothing" &&
+    brief.options.length === 0 &&
+    brief.unverified.length === 0 &&
+    brief.looseEnds.every((end) => end.kind !== "resource" && end.coveredBy?.trim())
+    ? "complete"
+    : "followup";
 }
 
 /** Whether a brief's pick settles and sends nothing, or, with no pick, its verdict is to settle. */

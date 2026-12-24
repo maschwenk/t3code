@@ -15,8 +15,10 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Argument, Command } from "effect/cli";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { ScenarioError } from "./shell.ts";
 
@@ -53,9 +55,11 @@ export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: st
     directory: path.join(home, "bin"),
     name: "cursor",
     source: [
-      'import { writeFileSync } from "node:fs";',
+      'import { renameSync, writeFileSync } from "node:fs";',
       "const lines = process.argv.slice(2).map((arg) => `${arg}\\n`);",
-      'writeFileSync(new URL("../editor-args.txt", import.meta.url), lines.join(""));',
+      'const temp = new URL("../editor-args.txt.tmp", import.meta.url);',
+      'writeFileSync(temp, lines.join(""));',
+      'renameSync(temp, new URL("../editor-args.txt", import.meta.url));',
     ].join("\n"),
   });
   const noModel = writeFakeCli({
@@ -185,6 +189,7 @@ const startApp = Effect.fn("startApp")(function* (input: {
       );
       return 1;
     }).pipe(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- polls until the web server binds somewhere; raced against the server and web exit codes below
       Effect.retry({
         schedule: Schedule.spaced("1 second"),
         while: (error) => error._tag === "ScenarioError",

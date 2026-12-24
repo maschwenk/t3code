@@ -1,10 +1,10 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import type { CompletionNotificationTriageInput } from "@t3tools/contracts/notificationTriage";
 import type {
-  CompletionNotificationTriageInput,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

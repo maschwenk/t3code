@@ -1,4 +1,4 @@
-import type { CeoActResult, CeoCard, CeoModeError } from "@t3tools/contracts";
+import type { CeoActResult, CeoCard, CeoModeError } from "@t3tools/contracts/ceoMode";
 import * as Effect from "effect/Effect";
 
 import type { CeoVoiceClaudeError, ClaudeMessage, ClaudeReply } from "./CeoVoiceClaude.ts";
@@ -59,8 +59,17 @@ export const runVoiceTurn = Effect.fn("CeoVoice.turn")(function* (
       return failed(`the reply stopped early (${stopReason})`);
     }
     if (toolCalls.length === 0) {
+      // A model can narrate success instead of calling the tool. No action was taken here.
+      const claimsAction =
+        /^(?:done|sent|settled|snoozed|consider it done)\b|\bi(?:['’]ve| have)? (?:just )?(?:did (?:it|that|this)|sent|answered|settled|snoozed|replied|merged|posted|delivered)\b/i.test(
+          text.trim(),
+        );
       return {
-        say: text === "" ? "Sorry, say that again?" : text,
+        say: claimsAction
+          ? "I didn't take an action on that request."
+          : text === ""
+            ? "Sorry, say that again?"
+            : text,
         acted: null,
         calls,
         failure: null,

@@ -1,4 +1,4 @@
-import type { NextStepPill } from "@t3tools/contracts";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";

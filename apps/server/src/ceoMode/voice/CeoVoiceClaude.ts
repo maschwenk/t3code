@@ -1,7 +1,7 @@
 import type {
   ServerSettings as ServerSettingsValue,
   TextGeneratorConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { defaultCeoVoiceModelSelection } from "@t3tools/shared/serverSettings";
 import * as Clock from "effect/Clock";
@@ -12,7 +12,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerConfig from "../../config.ts";
 import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
@@ -111,7 +113,7 @@ const REQUEST_BASE = {
 };
 
 /**
- * Claude for CEO mode's voice: through the Anthropic text generator in settings when there is
+ * Claude for CTO mode's voice: through the Anthropic text generator in settings when there is
  * one, else through the Claude CLI the way next-step pills run it, so a fresh install works.
  */
 export class CeoVoiceClaude extends Context.Service<
@@ -160,7 +162,7 @@ const make = Effect.gen(function* () {
     }
     const reply = yield* decodeReply(json).pipe(
       Effect.mapError(() =>
-        failed("The Anthropic text generator sent a reply CEO mode can't read."),
+        failed("The Anthropic text generator sent a reply CTO mode can't read."),
       ),
     );
     const endedAt = yield* Clock.currentTimeMillis;

@@ -1,4 +1,4 @@
-import type { CeoFleetThread, CeoLine } from "@t3tools/contracts";
+import type { CeoFleetThread, CeoLine } from "@t3tools/contracts/ceoMode";
 import {
   CEO_LAUNCH_TTL_MS,
   type CeoLaunch,

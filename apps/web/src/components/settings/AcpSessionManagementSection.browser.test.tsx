@@ -1,11 +1,8 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { AcpRegistryOperationError } from "@t3tools/contracts/acpRegistry";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -162,6 +159,24 @@ function setup() {
   });
   dialogs.confirm.mockReset().mockResolvedValue(true);
 }
+
+it("keeps Delete off and Import retryable after a failed history copy", async () => {
+  setup();
+  commands.import.mockResolvedValueOnce(
+    AsyncResult.fail(
+      new AcpRegistryOperationError({
+        reason: "session_import_failed",
+        message: "Could not import the ACP session history.",
+        threadId: ThreadId.make("thread-history-pending"),
+      }),
+    ),
+  );
+  await using screen = await renderSection();
+  await screen.click("List sessions");
+  await screen.click("Import");
+  await expect.element(screen.getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
+});
 
 it.each([true, false])(
   "enables project actions after projects arrive (sessions: %s)",

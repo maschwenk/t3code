@@ -1,12 +1,11 @@
-import {
-  type CeoDay,
-  type CeoFleetStats,
-  type CeoLine,
-  type CeoNote,
-  type CeoPlanBurn,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type {
+  CeoDay,
+  CeoFleetStats,
+  CeoLine,
+  CeoNote,
+  CeoPlanBurn,
+} from "@t3tools/contracts/ceoMode";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 

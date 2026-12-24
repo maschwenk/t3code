@@ -1,15 +1,14 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { KiroSettings } from "@t3tools/provider-kiro/settings";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { checkKiroProviderStatus } from "@t3tools/provider-kiro/testing";
 
@@ -22,20 +21,19 @@ interface CliOutput {
 }
 
 function processHandle(output: CliOutput) {
-  const answered = Effect.void;
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(900_000_002),
-    exitCode: Effect.as(answered, ChildProcessSpawner.ExitCode(output.code)),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(output.code)),
+    exitStatus: Effect.succeed({
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(output.code),
+    }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
     stdin: Sink.drain,
-    stdout: Stream.unwrap(
-      Effect.as(
-        answered,
-        output.stdout.length === 0 ? Stream.empty : Stream.succeed(encoder.encode(output.stdout)),
-      ),
-    ),
+    stdout:
+      output.stdout.length === 0 ? Stream.empty : Stream.succeed(encoder.encode(output.stdout)),
     stderr: Stream.empty,
     all: Stream.empty,
     getInputFd: () => Sink.drain,
@@ -78,6 +76,7 @@ const acpProcess = (template: unknown) =>
     return ChildProcessSpawner.makeHandle({
       pid: ChildProcessSpawner.ProcessId(900_000_003),
       exitCode: Deferred.await(exited),
+      exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited", code })),
       isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
       kill: () => terminate,
       unref: Effect.succeed(Effect.void),
@@ -121,7 +120,7 @@ const check = (
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, cli.spawner),
     );
     return { snapshot, invoked: cli.invoked };
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  }).pipe(Effect.provide(NodeServices.layer));
 
 describe("KiroProvider", () => {
   // `whoami` outputs recorded from Kiro CLI 2.27.0.

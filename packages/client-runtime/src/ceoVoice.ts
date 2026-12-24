@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalDate:off - A real-time audio loop fed by native and Web Audio callbacks, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- A real-time audio loop fed by native and Web Audio callbacks, outside an Effect runtime.
 
 import {
   CEO_VOICE_MAX_EVENTS_PER_SEND,
@@ -7,8 +7,9 @@ import {
   type CeoVoiceMode,
   type CeoVoiceSendInput,
   type CeoVoiceServerEvent,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoVoice";
+import type { CeoNote } from "@t3tools/contracts/ceoMode";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 /**
  * CEO mode's voice on a client, minus the audio hardware and the socket, which each platform
@@ -87,6 +88,14 @@ export interface CeoVoiceAction {
   readonly actionId: string | null;
   /** On this device's clock, so a skewed clock can't hide or stretch the undo window. */
   readonly undoUntilMs: number | null;
+}
+
+/** Only the exact action's receipt proves delivery. Losing an undo button proves nothing. */
+export function ceoVoiceReceipt(action: CeoVoiceAction, notes: readonly CeoNote[]) {
+  if (action.outcome !== "pending" || action.actionId === null) return undefined;
+  return notes.find(
+    (note) => note.actionId === action.actionId && note.threadId === action.threadId,
+  );
 }
 
 export interface CeoVoiceUsage {
@@ -365,6 +374,8 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
   // The working cue: from the end of a request until the first word of the answer.
   let waitingSince: number | null = null;
   let heardWords = false;
+  let cuePlaying = false;
+  let processing = false;
   let cancelCueCheck: (() => void) | null = null;
 
   const checkCue = () => {
@@ -380,10 +391,12 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       !speech.speaking &&
       elapsed >= WORKING_CUE_AFTER_MS &&
       elapsed < WORKING_CUE_MAX_MS;
-    if (on !== view.working) {
+    if (on !== cuePlaying) {
+      cuePlaying = on;
       options.audio.setWorkingCue(on);
-      setView({ working: on });
     }
+    const working = on || (processing && view.phase === "live" && !speech.speaking && !closed);
+    if (working !== view.working) setView({ working });
     if (elapsed === null || closed) return;
     const next =
       elapsed < WORKING_CUE_AFTER_MS
@@ -411,6 +424,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
   const onServerEvent = (event: CeoVoiceServerEvent) => {
     switch (event.type) {
       case "state": {
+        processing = event.working === true;
         ready = true;
         if (event.state === "live") reconnects = 0;
         if (event.state !== "asleep") sendingWhileAsleep = false;
@@ -494,6 +508,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
     closeStream = null;
     ready = false;
     dead = true;
+    processing = false;
     queue = queue.filter((entry) => entry.event.type === "typed");
     // What this stream queued must not play over the next one, nor be reported to it.
     options.audio.clear();
@@ -667,7 +682,7 @@ export function createCeoVoiceSession(options: CeoVoiceSessionOptions): CeoVoice
       queue = [];
       closeStream?.();
       closeStream = null;
-      if (view.working) options.audio.setWorkingCue(false);
+      if (cuePlaying) options.audio.setWorkingCue(false);
       options.audio.clear();
       setView({ phase: "ended", working: false, playing: false, reconnecting: false });
     },

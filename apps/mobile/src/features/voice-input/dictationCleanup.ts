@@ -1,7 +1,7 @@
 import type { VoiceTranscriptionEngine } from "@t3tools/client-runtime/voice-input";
-import type { SpeechCustomWords } from "@t3tools/contracts";
+import type { SpeechCustomWords } from "@t3tools/contracts/speech";
 import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { DEFAULT_DICTATION_STYLE, type DictationStyle } from "../../lib/dictationStyle";
 import { dictationCleanup } from "../../native/dictationCleanup";

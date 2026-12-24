@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { renderCodexInlineDirectivesAsMarkdown } from "@t3tools/shared/codexMarkdownDirectives";
 import {
   markdownForNativeParsing,
   markdownForNativeRendering,
@@ -12,10 +13,34 @@ import { markdownImageSources } from "./markdownImageSources";
 import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "./markdownMedia";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { parseEnrichedMarkdown as parseMarkdown } from "./parseEnrichedMarkdown.test-support";
 
 describe("HTML in native Markdown", () => {
+  it.each([
+    [":codex-followup[# Draft]", ["# Draft"]],
+    ["Intro<br>:codex-followup[# Draft]", ["Intro", "# Draft"]],
+    [":codex-followup[   ## Draft]", ["## Draft"]],
+    [":codex-followup[---]", ["---"]],
+    [":codex-followup[***]", ["***"]],
+    [":codex-followup[ _ _ _]", ["_ _ _"]],
+  ])("keeps a Codex follow-up label literal in %j", async (directive, expectedText) => {
+    const source = `${directive}{prompt="Draft it"}`;
+    const markdown = renderCodexInlineDirectivesAsMarkdown(source);
+    for (const native of [
+      markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
+      markdownForNativeParsing(markdown),
+    ]) {
+      const tree = await parseMarkdown(native);
+      expect(tree.children?.map(({ type }) => type)).toEqual(["Paragraph"]);
+      expect(
+        tree.children?.[0]?.children
+          ?.filter(({ type }) => type === "Text")
+          .map(({ content }) => content),
+      ).toEqual(expectedText);
+    }
+  });
+
   it("preserves screenshot URLs and captions from GitHub HTML image embeds", () => {
     expect(
       markdownHtmlContent(
@@ -72,6 +97,42 @@ describe("HTML in native Markdown", () => {
       { children: [{ value: "• One\n• Two\n" }, { type: "strong" }] },
       { children: [{ type: "inlineCode", value: "<br>" }] },
     ]);
+  });
+
+  it("reads a </br> end tag as a line break, as an HTML parser does", () => {
+    expect(markdownWithHtml("Line one</br>line two")).toBe("Line one  \nline two");
+    expect(markdownWithHtml("| Status |\n| --- |\n| A</BR >B |")).toBe(
+      "| Status |\n| --- |\n| A&#10;B |",
+    );
+    expect(markdownWithHtml("<br-label>New</br-label> release")).toBe("New release");
+  });
+
+  it.each([
+    ["Line 1<BR/>\r\nLine 2", ["Line 1", "LineBreak", "Line 2"]],
+    ["Line 1\n<br>Line 2", ["Line 1", "LineBreak", "Line 2"]],
+    ["Line 1<br><br>Line 2", ["Line 1", "LineBreak", "LineBreak", "Line 2"]],
+    ["Line 1<br> <br>Line 2", ["Line 1", "LineBreak", "LineBreak", "Line 2"]],
+    ["Line 1<br>\n  <br>\n  Line 2", ["Line 1", "LineBreak", "LineBreak", "Line 2"]],
+    ["<br>Line 2", ["LineBreak", "Line 2"]],
+  ])("keeps an HTML link whole when %j breaks its line", async (label, expected) => {
+    const link = `<a href="https://example.com">${label}</a>`;
+    for (const [markdown, links] of [
+      [`See ${link} and ${link}`, 2],
+      [`<a href="https://example.com">\n  ${label}\n</a>`, 1],
+      [`<div align="center">\n  ${link}\n</div>`, 1],
+    ] as const) {
+      const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+      const tree = await parseMarkdown(native);
+      expect(tree.children).toHaveLength(1);
+      const rendered = tree.children?.[0]?.children
+        ?.filter(({ type }) => type === "Link")
+        .map((node) =>
+          node.children
+            ?.filter(({ type }) => type !== "SoftBreak")
+            .map(({ type, content }) => (type === "Text" ? content : type)),
+        );
+      expect(rendered).toEqual(Array.from({ length: links }, () => expected));
+    }
   });
 
   it("keeps anchor text unlinked for unsafe hrefs", () => {
@@ -186,13 +247,19 @@ describe("Windows paths in native Markdown", () => {
   it("keeps backslashes in Windows image and link destinations", async () => {
     const image = String.raw`C:\work\.t3\_build\shot.png`;
     const link = String.raw`\\server\share\.t3\notes.md`;
+    const ampLeaf = String.raw`C:\work\&report.pdf`;
+    const htmlAmpLeaf = String.raw`C:\work\&report.png`;
+    const htmlLeadingNewlineAmp = String.raw`C:\work\a&b.png`;
     const markdown = [
       `![shot](${image} "Shot")`,
       String.raw`![paren](C:\a\)b.png)`,
       `[notes](<${link}>)`,
+      `[Report](${ampLeaf})`,
       `<img src="${image}">`,
       String.raw`![amp](C:\R&D\.t3\a&amp;b.png)`,
       String.raw`<img src="C:\R&amp;D\.t3\b.png">`,
+      String.raw`<img src="C:\work\&amp;report.png">`,
+      `<img src="\n${String.raw`C:\work\a&amp;b.png`}">`,
       "> ![quoted](\n> " + image + ")",
     ].join("\n\n");
 
@@ -208,8 +275,26 @@ describe("Windows paths in native Markdown", () => {
     const paren = String.raw`C:\a\)b.png`;
     const amp = String.raw`C:\R&D\.t3\a&b.png`;
     const htmlAmp = String.raw`C:\R&D\.t3\b.png`;
-    expect(urls).toEqual([image, paren, link, image, amp, htmlAmp, image]);
-    expect(markdownImageSources(markdown)).toEqual([image, paren, amp, htmlAmp]);
+    expect(urls).toEqual([
+      image,
+      paren,
+      link,
+      ampLeaf,
+      image,
+      amp,
+      htmlAmp,
+      htmlAmpLeaf,
+      htmlLeadingNewlineAmp,
+      image,
+    ]);
+    expect(markdownImageSources(markdown)).toEqual([
+      image,
+      paren,
+      amp,
+      htmlAmp,
+      htmlAmpLeaf,
+      htmlLeadingNewlineAmp,
+    ]);
   });
 });
 

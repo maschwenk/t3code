@@ -1,11 +1,9 @@
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ComposerContextId,
-  EnvironmentId,
-  MessageId,
-  ThreadId,
   type OrchestrationMessageContext,
-  type ServerProviderSkill,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
+import type { ServerProviderSkill } from "@t3tools/contracts/server";
 import { collectComposerInlineTokens } from "@t3tools/shared/composerInlineTokens";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -23,8 +21,8 @@ import {
   referencedComposerContext,
   uploadedComposerContext,
   serializeComposerMessageForServer,
-  pullRequestComposerContext,
 } from "./composerContext";
+import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 
 const terminal = {
   version: 1 as const,

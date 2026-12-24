@@ -1,4 +1,3 @@
-// @effect-diagnostics globalTimers:off - Browser audio callbacks, outside an Effect runtime.
 import {
   type CeoVoiceAction,
   type CeoVoiceSession,
@@ -7,7 +6,7 @@ import {
   createCeoVoiceSession,
 } from "@t3tools/client-runtime/ceo-voice";
 import { createCeoVoiceTransport } from "@t3tools/client-runtime/ceo-voice-transport";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../../../connection/runtime";

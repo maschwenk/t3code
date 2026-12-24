@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the fake `op` reads the template the driver wrote.
+// oxlint-disable effecttsgo/node-builtin-import -- the fake `op` reads the template the driver wrote.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, describe, it } from "@effect/vitest";
@@ -10,7 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeFS from "node:fs";
 
 import { OnePasswordAccount } from "../shared/definition.ts";
@@ -39,13 +39,15 @@ function fakeOp(answer: (args: ReadonlyArray<string>) => OpResult) {
           invocations.push(args);
           Deferred.doneUnsafe(spawned, Effect.void);
           const result = answer(args);
+          const exitCode = result.hang
+            ? Effect.never
+            : Effect.sleep(result.delay ?? 0).pipe(
+                Effect.as(ChildProcessSpawner.ExitCode(result.code ?? 0)),
+              );
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(1),
-            exitCode: result.hang
-              ? Effect.never
-              : Effect.sleep(result.delay ?? 0).pipe(
-                  Effect.as(ChildProcessSpawner.ExitCode(result.code ?? 0)),
-                ),
+            exitCode,
+            exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

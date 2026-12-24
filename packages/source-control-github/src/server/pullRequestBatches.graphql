@@ -1,7 +1,7 @@
 # One pull request per operation. `GraphQLResolver.aliased` repeats each under an alias per
 # pull request, so a batch is one request and a missing pull request fails only its own slice.
 
-fragment PullRequestSummaryFields on PullRequest {
+fragment PullRequestSummaryFieldsBase on PullRequest {
   number
   title
   url
@@ -24,6 +24,21 @@ fragment PullRequestSummaryFields on PullRequest {
       name
     }
   }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          state
+        }
+      }
+    }
+  }
+}
+
+# GitHub charges for a connection once per place that selects it, so the reviews are written out
+# whole here and in the legacy variant, which has no `isMinimized`, and not split over fragments.
+fragment PullRequestSummaryFields on PullRequest {
+  ...PullRequestSummaryFieldsBase
   latestReviews(first: 20) {
     nodes {
       state
@@ -33,13 +48,10 @@ fragment PullRequestSummaryFields on PullRequest {
       }
     }
   }
-  commits(last: 1) {
+  latestOpinionatedReviews(first: 20) {
     nodes {
-      commit {
-        statusCheckRollup {
-          state
-        }
-      }
+      state
+      isMinimized
     }
   }
 }
@@ -52,7 +64,28 @@ query PullRequestSummary($owner: String!, $name: String!, $number: Int!) {
   }
 }
 
-# github.com only: Enterprise Server rejects documents naming `stack` or `stackEntry`.
+query PullRequestSummaryLegacy($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ...PullRequestSummaryFieldsBase
+      latestReviews(first: 20) {
+        nodes {
+          state
+          author {
+            login
+          }
+        }
+      }
+      latestOpinionatedReviews(first: 20) {
+        nodes {
+          state
+        }
+      }
+    }
+  }
+}
+
+# github.com only: Enterprise Server has no pull request stacks.
 query PullRequestSummaryWithStacks($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -65,6 +98,20 @@ query PullRequestSummaryWithStacks($owner: String!, $name: String!, $number: Int
       stackEntry {
         position
       }
+    }
+  }
+}
+
+# Recheck a cold listing in one read without reviews, checks or diff stats.
+query PullRequestMergeability($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      id
+      state
+      mergeable
+      updatedAt
+      headRefName
+      baseRefName
     }
   }
 }
@@ -105,43 +152,55 @@ query PullRequestWatchFingerprint(
 ) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state
-      mergeable
-      headRefOid
-      comments(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
-        totalCount
-        nodes {
-          lastEditedAt
-        }
-      }
-      reviews(last: 100) {
-        totalCount
-        nodes {
-          lastEditedAt
-        }
-      }
-      reviewThreads {
-        totalCount
-      }
+      ...WatchFields
       # totalCount ignores itemTypes and counts every timeline item; filteredCount honours it.
       mergeQueueRemovals: timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])
         @include(if: $mergeQueue) {
         filteredCount
       }
-      commits(last: 1) {
-        nodes {
-          commit {
-            statusCheckRollup {
-              contexts {
-                checkRunCountsByState {
-                  state
-                  count
-                }
-                statusContextCountsByState {
-                  state
-                  count
-                }
-              }
+    }
+  }
+}
+
+query PullRequestWatchFingerprintLegacy($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ...WatchFields
+    }
+  }
+}
+
+fragment WatchFields on PullRequest {
+  state
+  mergeable
+  headRefOid
+  comments(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    totalCount
+    nodes {
+      lastEditedAt
+    }
+  }
+  reviews(last: 100) {
+    totalCount
+    nodes {
+      lastEditedAt
+    }
+  }
+  reviewThreads {
+    totalCount
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          contexts {
+            checkRunCountsByState {
+              state
+              count
+            }
+            statusContextCountsByState {
+              state
+              count
             }
           }
         }

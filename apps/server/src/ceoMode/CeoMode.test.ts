@@ -6,19 +6,17 @@ import {
   type CeoFleetStats,
   type CeoLine,
   type CeoStreamItem,
-  type ModelSelection,
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2UserInputQuestion,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  RuntimeRequestId,
-  type ServerSettings as Settings,
-  ThreadId,
-  type ThreadPullRequestLink,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { RunId, RuntimeRequestId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { assert, describe, it } from "@effect/vitest";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -52,7 +50,7 @@ interface Sent {
   readonly source: "web" | "mobile";
 }
 
-/** The threads CEO mode reads, what it sent into them, and the briefs it asked for. */
+/** The threads CTO mode reads, what it sent into them, and the briefs it asked for. */
 class World extends Context.Service<
   World,
   {
@@ -66,7 +64,7 @@ class World extends Context.Service<
     /** Command types the orchestrator turns down from now on. */
     readonly rejects: Set<OrchestrationV2Command["type"]>;
     readonly changes: Queue.Queue<CeoThreadSource.CeoThreadChange>;
-    /** Replaces a thread's shell and tells CEO mode, as the orchestrator's events do. */
+    /** Replaces a thread's shell and tells CTO mode, as the orchestrator's events do. */
     readonly update: (shell: OrchestrationV2ThreadShell) => Effect.Effect<void>;
   }
 >()("t3/ceoMode/CeoMode.test/World") {}
@@ -78,7 +76,7 @@ const NOT_ASKED: CeoThreadSource.CeoRequestView = {
   questions: null,
 };
 
-/** The fake world, and the thread source CEO mode reads it through. */
+/** The fake world, and the thread source CTO mode reads it through. */
 const layerWorld = (
   initial: ReadonlyArray<OrchestrationV2ThreadShell>,
   replies: ReadonlyMap<string, string>,
@@ -134,7 +132,7 @@ const layerWorld = (
         update,
       });
 
-      // What the orchestrator does with each command CEO mode sends.
+      // What the orchestrator does with each command CTO mode sends.
       const apply = (command: OrchestrationV2Command): Effect.Effect<void> => {
         if (
           command.type !== "message.dispatch" &&
@@ -177,7 +175,7 @@ const layerWorld = (
         }
         world.sent.push({ command, source: from });
         yield* apply(command);
-        // A slow orchestrator: the command's events reach CEO mode before the send returns.
+        // A slow orchestrator: the command's events reach CTO mode before the send returns.
         if (sendDelay !== undefined) yield* Effect.sleep(sendDelay);
         return "sent" as const;
       });
@@ -347,7 +345,7 @@ const layerWriter = (
     }),
   );
 
-/** Stops CEO mode at its next settings read, partway through whatever it was doing. */
+/** Stops CTO mode at its next settings read, partway through whatever it was doing. */
 class SettingsHold extends Context.Service<
   SettingsHold,
   {
@@ -359,7 +357,7 @@ class SettingsHold extends Context.Service<
   }
 >()("t3/ceoMode/CeoMode.test/SettingsHold") {}
 
-/** Test settings whose changes reach CEO mode, as the real service's do. */
+/** Test settings whose changes reach CTO mode, as the real service's do. */
 const layerSettings = (overrides: Parameters<typeof ServerSettings.layerTest>[0]) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -463,7 +461,7 @@ function layerCeoMode(
   );
 }
 
-/** Runs `test` against CEO mode started at `NOW_MS` with these threads. */
+/** Runs `test` against CTO mode started at `NOW_MS` with these threads. */
 const withCeoMode = <A, E>(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   test: Effect.Effect<
@@ -491,7 +489,7 @@ const lines = (ceo: CeoMode.CeoMode["Service"]) =>
     Stream.map((item) => item.line),
   );
 
-/** The line once it meets `ready`, waiting for CEO mode to get there. */
+/** The line once it meets `ready`, waiting for CTO mode to get there. */
 const lineWhere = (ceo: CeoMode.CeoMode["Service"], ready: (line: CeoLine) => boolean) =>
   lines(ceo).pipe(Stream.filter(ready), Stream.runHead, Effect.map(Option.getOrThrow));
 
@@ -506,11 +504,11 @@ const fleetWhere = (ceo: CeoMode.CeoMode["Service"], ready: (fleet: CeoFleetStat
     Effect.map(Option.getOrThrow),
   );
 
-/** Keeps CEO mode open, as a client showing it does. */
+/** Keeps CTO mode open, as a client showing it does. */
 const open = (ceo: CeoMode.CeoMode["Service"]) =>
   ceo.subscribe.pipe(Stream.runDrain, Effect.forkScoped);
 
-/** Lets CEO mode take in thread changes, which it reads in short batches. */
+/** Lets CTO mode take in thread changes, which it reads in short batches. */
 const deliverChanges = Effect.gen(function* () {
   for (let round = 0; round < 4; round++) {
     yield* Effect.yieldNow;
@@ -556,7 +554,7 @@ const asking = threadShell("asking", {
   pendingRuntimeRequest: { id: ASKED, kind: "user_input", createdAt: minutesAgo(5) },
 });
 
-/** A thread waiting on a request whose question CEO mode can't read. */
+/** A thread waiting on a request whose question CTO mode can't read. */
 const opaque = threadShell("opaque", {
   status: "waiting",
   activityRunStatus: "waiting",
@@ -605,7 +603,7 @@ const askedView: CeoThreadSource.CeoRequestView = {
   questions: [whichDatabase],
 };
 
-/** What CEO mode sent into one thread. */
+/** What CTO mode sent into one thread. */
 const sentTo = (world: World["Service"], threadId: string) =>
   world.sent.flatMap(({ command }) =>
     "threadId" in command && command.threadId === threadId ? [command] : [],
@@ -672,7 +670,7 @@ const learned = Effect.gen(function* () {
 
 describe("CeoMode", () => {
   it.effect(
-    "writes briefs for the front of the line before anyone opens CEO mode, and writes one again only when its thread gets a new run",
+    "writes briefs for the front of the line before anyone opens CTO mode, and writes one again only when its thread gets a new run",
     () =>
       withCeoMode(
         [finished("a", 1), finished("b", 2), finished("c", 3)],
@@ -846,7 +844,7 @@ describe("CeoMode", () => {
         Effect.gen(function* () {
           const ceo = yield* CeoMode.CeoMode;
           const world = yield* World;
-          // Nobody opens CEO mode until the end, so its own timer starts every try.
+          // Nobody opens CTO mode until the end, so its own timer starts every try.
           yield* Queue.take(world.requests);
           const triesAfter = (wait: Parameters<typeof TestClock.adjust>[0]) =>
             Effect.gen(function* () {
@@ -863,7 +861,7 @@ describe("CeoMode", () => {
           assert.strictEqual(yield* triesAfter("2 minutes"), 4);
           assert.strictEqual(yield* triesAfter("1 day"), 4);
 
-          // A client that opens CEO mode afterwards sees the failure and starts no fifth try.
+          // A client that opens CTO mode afterwards sees the failure and starts no fifth try.
           yield* open(ceo);
           const line = yield* lineWhere(ceo, (next) => next.cards.length === 1);
           assert.strictEqual(line.cards[0]?.brief.status, "failed");
@@ -1056,6 +1054,7 @@ describe("CeoMode", () => {
             (next) => next.cards.length === 1 && next.pending.length === 0,
           );
           assert.strictEqual(back.notes.at(-1)?.kind, "undone");
+          assert.strictEqual(back.notes.at(-1)?.actionId, first.actionId);
 
           const second = yield* ceo.act(tap(back, 0, { kind: "option", index: 0 }, "tap-2"));
           if (second.outcome !== "pending")
@@ -1070,6 +1069,10 @@ describe("CeoMode", () => {
             next.notes.some((note) => note.kind === "sent"),
           );
           assert.deepStrictEqual(done.cards, []);
+          assert.strictEqual(
+            done.notes.find((note) => note.kind === "sent")?.actionId,
+            second.actionId,
+          );
           assert.strictEqual(world.sent.length, 1);
           const [sent] = world.sent;
           assert.strictEqual(sent?.source, "mobile");
@@ -1113,7 +1116,7 @@ describe("CeoMode", () => {
           const result = yield* ceo.act(
             tap(line, 0, { kind: "reply", text: "also update the changelog" }, "reply-1"),
           );
-          assert.strictEqual(result.outcome, "pending");
+          if (result.outcome !== "pending") throw new Error("expected a pending reply");
 
           // The user types into the thread before the undo window ends.
           yield* world.update(
@@ -1125,6 +1128,10 @@ describe("CeoMode", () => {
             next.notes.some((note) => note.kind === "stale"),
           );
           assert.deepStrictEqual(world.sent, []);
+          assert.strictEqual(
+            after.notes.find((note) => note.kind === "stale")?.actionId,
+            result.actionId,
+          );
           assert.deepStrictEqual(after.cards, []);
         }),
       ),
@@ -1487,6 +1494,121 @@ describe("CeoMode", () => {
       }),
   );
 
+  it.effect.each([
+    { state: "resolved", digest: "pending-question=resolved", live: false, followup: false },
+    {
+      state: "other work",
+      digest: "pr=merged;pending-question=yes-stale",
+      live: false,
+      followup: true,
+    },
+    { state: "partial", digest: "pending-question=resolved", live: false, followup: false },
+    { state: "live form", digest: "pending-question=resolved", live: true, followup: false },
+    { state: "unconfirmed", digest: "pending-question=yes", live: false, followup: false },
+  ])(
+    "reconciles a saved brief against the actual pending question ($state)",
+    ({ state, digest, live, followup }) =>
+      Effect.gen(function* () {
+        const fullRead = yield* Deferred.make<void>();
+        const item = askedView.item;
+        if (!item || item.type !== "user_input_request") throw new Error("Missing request");
+        const questions =
+          state === "partial"
+            ? [...item.questions, { ...whichDatabase, id: "q2", question: "When should it run?" }]
+            : item.questions;
+        const source = live
+          ? asking
+          : threadShell("asking", {
+              status: "cancelled",
+              pendingRuntimeRequest: asking.pendingRuntimeRequest,
+            });
+        yield* withCeoMode(
+          [source, finished("next", 1)],
+          Effect.gen(function* () {
+            const store = yield* CeoStore.CeoStore;
+            const world = yield* World;
+            yield* store.putBrief({
+              threadId: source.id,
+              briefKey: ceoBriefKey(source),
+              fromRunId: source.latestRunId,
+              writtenAt: DateTime.formatIso(minutesAgo(30)),
+              writer: { kind: "agent", modelSelection: null, durationMs: 1000 },
+              verdict: followup ? "decide" : "settle",
+              confidence: "high",
+              headline: "The migration ran on staging.",
+              needs: followup ? "Back up the logs?" : "nothing",
+              pendingQuestion: followup ? whichDatabase.question : null,
+              options: followup ? [ship] : [],
+              recommended: followup ? 0 : null,
+              spokenText: whichDatabase.question,
+              snoozeUntil: null,
+              wakeReason: null,
+              factsDigest: digest,
+              looseEnds: [
+                {
+                  kind: "question",
+                  what: "Migration target",
+                  evidence: "User chose staging",
+                  coveredBy: "Parent thread",
+                },
+              ],
+              unverified: [],
+            });
+            const ceo = yield* CeoMode.CeoMode;
+            yield* open(ceo);
+            yield* Deferred.succeed(fullRead, undefined);
+            const line = yield* lineWhere(
+              ceo,
+              (next) =>
+                next.cards.some((c) => c.threadId === "next" && c.brief.status === "ready") &&
+                next.cards.every((c) => !c.questionUnread),
+            );
+            const current = line.cards.find((c) => c.threadId === source.id);
+            if (state === "resolved") {
+              assert.isUndefined(current);
+              assert.strictEqual(line.toGo, 1);
+              yield* world.update(
+                runningShell({ ...source, pendingRuntimeRequest: null }, "run:new"),
+              );
+              yield* deliverChanges;
+              yield* world.update({ ...source, latestRunId: RunId.make("run:new") });
+              yield* deliverChanges;
+              const back = yield* lineWhere(ceo, (next) =>
+                next.cards.some((c) => c.threadId === source.id),
+              );
+              assert.strictEqual(back.cards[0]?.question?.requestId, ASKED);
+            } else if (followup) {
+              assert.strictEqual(current?.reason, "idle");
+              assert.isNull(current?.question);
+              if (current?.brief.status !== "ready") throw new Error("Missing saved brief");
+              assert.isNull(current.brief.brief.pendingQuestion);
+              assert.strictEqual(current.brief.brief.spokenText, "The migration ran on staging.");
+              assert.strictEqual(current.brief.brief.needs, "Back up the logs?");
+              assert.deepStrictEqual(current.brief.brief.options, [ship]);
+            } else {
+              assert.strictEqual(current?.reason, "waiting");
+              assert.strictEqual(current?.question?.requestId, ASKED);
+            }
+            assert.deepStrictEqual(world.sent, []);
+          }),
+          {
+            fullRead,
+            asked: new Map([
+              [
+                ASKED,
+                {
+                  ...askedView,
+                  item: { ...item, questions },
+                  questions,
+                  answer: live ? "live" : "message",
+                },
+              ],
+            ]),
+          },
+        );
+      }),
+  );
+
   it.effect(
     "snoozes a card waiting on the user's answer after the undo window, and turns down a settle at once",
     () =>
@@ -1755,7 +1877,7 @@ describe("CeoMode", () => {
           [finished("a", 1), finished("b", 2)],
           Effect.gen(function* () {
             const ceo = yield* CeoMode.CeoMode;
-            // Someone opens CEO mode while it is still reading the threads for the first time.
+            // Someone opens CTO mode while it is still reading the threads for the first time.
             const opened = yield* ceo.subscribe.pipe(
               Stream.runHead,
               Effect.map(Option.getOrThrow),

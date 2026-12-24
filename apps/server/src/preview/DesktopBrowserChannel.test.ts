@@ -1,22 +1,10 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeStream from "@effect/platform-node/NodeStream";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { vi } from "vite-plus/test";
 
-import * as ServerConfig from "../config.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
-
-vi.mock("@effect/platform-node/NodeStream", () => ({ fromReadable: vi.fn() }));
-vi.mock("node:net", () => ({
-  Socket: class {
-    destroy() {}
-  },
-}));
 
 /** Runs `test` against a channel whose desktop events are the lines `send` writes. */
 const withChannel = <A>(
@@ -27,27 +15,16 @@ const withChannel = <A>(
 ) =>
   Effect.gen(function* () {
     const input = yield* Queue.unbounded<Uint8Array>();
-    vi.mocked(NodeStream.fromReadable).mockReturnValue(Stream.fromQueue(input));
-    const config = yield* ServerConfig.ServerConfig;
     const send = (event: object) =>
       Queue.offer(input, new TextEncoder().encode(`${JSON.stringify(event)}\n`));
     return yield* DesktopBrowserChannel.DesktopBrowserChannel.pipe(
       Effect.flatMap((channel) => test(channel, send)),
-      Effect.provide(
-        DesktopBrowserChannel.layer.pipe(
-          Layer.provide(
-            ServerConfig.layer({ ...config, desktopBrowserFd: 41, desktopBrowserControlFd: 42 }),
-          ),
-        ),
+      Effect.provideServiceEffect(
+        DesktopBrowserChannel.DesktopBrowserChannel,
+        DesktopBrowserChannel.makeFromInput(Stream.fromQueue(input), () => Effect.void),
       ),
     );
-  }).pipe(
-    Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "desktop-browser-channel-" }).pipe(
-        Layer.provide(NodeServices.layer),
-      ),
-    ),
-  );
+  });
 
 it.effect("protects unknown desktop visibility until an explicit hidden report arrives", () =>
   withChannel((channel, send) =>
@@ -60,9 +37,11 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       expect(channel.isShown(key)).toBe(true);
 
       yield* send({ type: "shown", ...key, shown: false });
+      yield* send({ type: "recording", ...key, recording: true });
       yield* send({ type: "attached", threadId: key.threadId, tabId: "sentinel-1" });
       yield* channel.awaitAttached({ threadId: key.threadId, tabId: "sentinel-1" }, "5 seconds");
       expect(channel.isShown(key)).toBe(false);
+      expect(channel.isRecording(key)).toBe(true);
 
       const shown = yield* channel.awaitShown(key, "5 seconds").pipe(Effect.forkChild);
       yield* send({ type: "shown", ...key, shown: true });
@@ -74,6 +53,7 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       yield* send({ type: "attached", threadId: key.threadId, tabId: "sentinel-3" });
       yield* channel.awaitAttached({ threadId: key.threadId, tabId: "sentinel-3" }, "5 seconds");
       expect(channel.isShown(key)).toBe(true);
+      expect(channel.isRecording(key)).toBe(false);
     }),
   ),
 );

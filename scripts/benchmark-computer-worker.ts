@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalPerformance:off globalConsole:off -- Standalone CLI benchmark.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone CLI benchmark.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 

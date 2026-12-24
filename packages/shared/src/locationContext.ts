@@ -2,7 +2,7 @@ import type {
   ComposerContextRecord,
   OrchestrationMessageContext,
   UnknownContextRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

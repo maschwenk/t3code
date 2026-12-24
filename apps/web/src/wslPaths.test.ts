@@ -13,6 +13,16 @@ describe("parseWslUncPath", () => {
       distro: "Ubuntu-22.04",
       linuxPath: "/home/josh/repo",
     });
+    expect(parseWslUncPath("\\\\wsl$\\Debian Dev\\tmp\\demo")).toEqual({
+      distro: "Debian Dev",
+      linuxPath: "/tmp/demo",
+    });
+  });
+
+  it("keeps trailing whitespace that is part of the picked folder's name", () => {
+    expect(parseWslUncPath("\\\\wsl.localhost\\Ubuntu\\home\\me\\demo ")?.linuxPath).toBe(
+      "/home/me/demo ",
+    );
   });
 });
 

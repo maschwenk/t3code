@@ -1,4 +1,4 @@
-import type { DirectPushLiveActivityRegistrationRequest } from "@t3tools/contracts";
+import type { DirectPushLiveActivityRegistrationRequest } from "@t3tools/contracts/directPush";
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 

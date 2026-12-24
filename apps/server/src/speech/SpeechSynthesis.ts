@@ -1,12 +1,12 @@
-// @effect-diagnostics nodeBuiltinImport:off - sherpa-onnx is a CommonJS native addon and its model ships as a tar.bz2.
+// oxlint-disable effecttsgo/node-builtin-import -- sherpa-onnx is a CommonJS native addon and its model ships as a tar.bz2.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import * as NodeUtil from "node:util";
 import type {
   CloudSpeechError,
   EnvironmentSpeechSynthesisRequest,
-  ServerSettingsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -159,7 +159,7 @@ const make = Effect.gen(function* () {
 
   return SpeechSynthesis.of({
     speak: Effect.fn("SpeechSynthesis.speak")(function* (request) {
-      if (!(yield* cloud.configured).elevenlabs) return yield* speakLocally(request.text);
+      if (!(yield* cloud.configured()).elevenlabs) return yield* speakLocally(request.text);
       const { pcm, sampleRate } = yield* cloud.speak(request);
       return wrapPcm16(pcm, sampleRate);
     }),

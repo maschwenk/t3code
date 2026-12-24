@@ -1,5 +1,7 @@
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import type { DeviceSummary, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { DeviceSummary } from "@t3tools/contracts/device";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { part, plural, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -8,7 +10,8 @@ import { renewDeviceHubAccess } from "~/state/device";
 import { type DeviceRecorder, startDeviceRecorder } from "./deviceRecorder";
 import { type DeviceActionBody, describeDeviceAction } from "./deviceRecording.logic";
 import { handOffDeviceRecording } from "./deviceRecordingHandoff";
-import { deviceScreenKey, observeDeviceInput } from "./deviceStreamSession";
+import { observeDeviceInput } from "./deviceStreamSession";
+import { deviceScreenKey } from "./deviceStreamScreen";
 
 /** Keeps the video under the attachment limit at the recorder's bitrate. */
 const MAX_DEVICE_RECORDING_MS = 3 * 60_000;

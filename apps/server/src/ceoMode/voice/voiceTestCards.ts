@@ -1,12 +1,10 @@
-import {
-  type CeoBrief,
-  type CeoBriefOption,
-  type CeoCard,
-  type CeoPendingQuestion,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type {
+  CeoBrief,
+  CeoBriefOption,
+  CeoCard,
+  CeoPendingQuestion,
+} from "@t3tools/contracts/ceoMode";
+import { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { HOME_PROJECT } from "../testkit.ts";
 

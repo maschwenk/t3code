@@ -1,4 +1,8 @@
-import type { OrchestrationV2QuietRun, OrchestrationV2Run, RunId } from "@t3tools/contracts";
+import type {
+  OrchestrationV2QuietRun,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 
 type QuietRunInput = Pick<

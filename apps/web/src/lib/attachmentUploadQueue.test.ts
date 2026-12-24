@@ -1,6 +1,7 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 import {
@@ -12,6 +13,7 @@ import {
 } from "../composerDraftStore";
 
 const mocks = vi.hoisted(() => ({
+  checkHttpOrigin: Symbol("check-http-origin"),
   connectionStateAtom: vi.fn(),
   createAssetUrl: vi.fn(),
   createUploadUrl: Symbol("create-upload-url"),
@@ -20,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   runAtomCommand: vi.fn(),
   readEnvironmentScope: vi.fn(),
   readPreparedConnection: vi.fn(),
+  readVoiceRecording: vi.fn(),
   // Verification and minting run as Effects; tests steer them with the settled results above.
   settledEffect: (
     Effect: typeof import("effect/Effect"),
@@ -52,7 +55,10 @@ vi.mock("../rpc/atomRegistry", async () => {
 });
 
 vi.mock("../connection/catalog", () => ({
-  environmentCatalog: { stateAtom: mocks.connectionStateAtom },
+  environmentCatalog: {
+    stateAtom: mocks.connectionStateAtom,
+    checkHttpOrigin: mocks.checkHttpOrigin,
+  },
 }));
 
 vi.mock("../state/assets", () => ({
@@ -77,6 +83,11 @@ vi.mock("../state/attachments", async () => {
 vi.mock("../state/session", () => ({
   readEnvironmentScope: mocks.readEnvironmentScope,
   readPreparedConnection: mocks.readPreparedConnection,
+}));
+
+vi.mock("./voiceRecordingStore", () => ({
+  forgetVoiceRecording: vi.fn(),
+  readVoiceRecording: mocks.readVoiceRecording,
 }));
 
 import {
@@ -145,6 +156,10 @@ class TestXmlHttpRequest {
     this.status = status;
     this.listeners.get("load")?.();
   }
+
+  fail(): void {
+    this.listeners.get("error")?.();
+  }
 }
 
 const firstEnvironment = EnvironmentId.make("environment-1");
@@ -201,6 +216,7 @@ describe("attachmentUploadQueue", () => {
     mocks.runAtomCommand.mockReset();
     mocks.readEnvironmentScope.mockReset().mockReturnValue(true);
     mocks.readPreparedConnection.mockReset();
+    mocks.readVoiceRecording.mockReset().mockResolvedValue(null);
     mocks.readPreparedConnection.mockReturnValue({ httpBaseUrl: "https://environment.test/" });
     mocks.runAtomCommand.mockImplementation(
       async (
@@ -427,6 +443,49 @@ describe("attachmentUploadQueue", () => {
     }
   });
 
+  it("re-uploads an expired voice recording from its saved bytes after a reload", async () => {
+    const draftId = DraftId.make("draft-expired-recording");
+    const bytes = new File([new Uint8Array([1, 2, 3])], "recording-1.wav", { type: "audio/wav" });
+    const file: ComposerFileAttachment = {
+      type: "file",
+      id: "recording",
+      name: bytes.name,
+      mimeType: bytes.type,
+      sizeBytes: bytes.size,
+      file: null,
+      uploadedAttachmentId: "pending-expired-wav",
+      uploadEnvironmentId: firstEnvironment,
+    };
+    mocks.readVoiceRecording.mockResolvedValue(bytes);
+    mocks.executeAtomQuery.mockResolvedValueOnce({
+      _tag: "Failure",
+      error: { _tag: "AssetAttachmentNotFoundError" },
+    });
+    useComposerDraftStore.getState().addFiles(draftId, [file]);
+
+    try {
+      startAttachmentUpload({ environmentId: firstEnvironment, image: file, draftTarget: draftId });
+      await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+      const settled = awaitAttachmentUploads([file.id]);
+      TestXmlHttpRequest.requests[0]!.complete();
+      await settled;
+
+      expect(readAttachmentUpload(file.id)).toMatchObject({
+        status: "ready",
+        attachmentId: "pending-environment-1-recording-1.wav",
+      });
+      expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.files).toMatchObject([
+        {
+          id: file.id,
+          uploadedAttachmentId: "pending-environment-1-recording-1.wav",
+          uploadEnvironmentId: firstEnvironment,
+        },
+      ]);
+    } finally {
+      useComposerDraftStore.getState().clearComposerContent(draftId);
+    }
+  });
+
   it("keeps the persisted upload when retrying after a transient verification failure", async () => {
     const draftId = DraftId.make("draft-transient-verification");
     const file: ComposerFileAttachment = {
@@ -511,5 +570,54 @@ describe("attachmentUploadQueue", () => {
     await Promise.resolve();
     TestXmlHttpRequest.requests[4]!.complete();
     await awaitAttachmentUploads([images[3]!.id]);
+  });
+
+  it("checks the HTTP origin on transport error and auto-retries after route failover, not on HTTP status rejection", async () => {
+    const image = makeImage("image-stale-dns");
+    const statusImage = makeImage("image-http-500");
+
+    startAttachmentUpload({ environmentId: firstEnvironment, image: statusImage });
+    await Promise.resolve();
+    const statusSettled = awaitAttachmentUploads([statusImage.id]);
+    TestXmlHttpRequest.requests[0]!.complete(500);
+    await statusSettled;
+    expect(mocks.runAtomCommand).not.toHaveBeenCalledWith(
+      expect.anything(),
+      mocks.checkHttpOrigin,
+      expect.anything(),
+      expect.anything(),
+    );
+    releaseAttachmentUpload(statusImage.id);
+
+    startAttachmentUpload({ environmentId: firstEnvironment, image });
+    await Promise.resolve();
+    const failedSettled = awaitAttachmentUploads([image.id]);
+    TestXmlHttpRequest.requests[1]!.fail();
+    await failedSettled;
+
+    expect(readAttachmentUpload(image.id)).toMatchObject({
+      status: "failed",
+      environmentId: firstEnvironment,
+    });
+    expect(mocks.runAtomCommand).toHaveBeenCalledWith(
+      expect.anything(),
+      mocks.checkHttpOrigin,
+      firstEnvironment,
+      { reportFailure: false, reportDefect: false },
+    );
+
+    // Simulates supervisor switching to a working route (connected -> connecting -> connected).
+    mocks.readPreparedConnection.mockReturnValue({ httpBaseUrl: "https://renamed.test/" });
+    setConnected(firstEnvironment, false);
+    setConnected(firstEnvironment, true);
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(3));
+    expect(TestXmlHttpRequest.requests[2]!.url).toContain("https://renamed.test/");
+    const retriedSettled = awaitAttachmentUploads([image.id]);
+    TestXmlHttpRequest.requests[2]!.complete();
+    await retriedSettled;
+    expect(readAttachmentUpload(image.id)).toMatchObject({
+      status: "ready",
+      environmentId: firstEnvironment,
+    });
   });
 });

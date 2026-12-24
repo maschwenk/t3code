@@ -1,13 +1,17 @@
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ProjectId, ThreadId, type PullRequestRef } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { readPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
 import { ToastProvider } from "../ui/toast";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
+import { PullRequestSpeedActions, PullRequestSpeedModeProvider } from "./PullRequestSpeedActions";
 import { usePullRequestActionRunner, usePullRequestHandoffs } from "./usePullRequestActions";
 
 const state = vi.hoisted(() => ({
@@ -15,6 +19,18 @@ const state = vi.hoisted(() => ({
   newThread: vi.fn(),
   prepareThread: vi.fn(),
 }));
+vi.mock(import("~/state/pullRequests"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const allowed = Atom.make(true);
+  return {
+    ...actual,
+    pullRequestEnvironment: {
+      ...actual.pullRequestEnvironment,
+      runAction: { ...actual.pullRequestEnvironment.runAction, permissionAtom: () => allowed },
+    },
+  };
+});
 vi.mock(import("~/state/use-atom-command"), () => ({
   useAtomCommand: (() => state.runAction) as never,
 }));
@@ -52,6 +68,43 @@ function setup() {
   state.newThread.mockReset();
   state.prepareThread.mockReset();
 }
+
+it("blocks immediate actions when the window missed Shift being released", async () => {
+  setup();
+  const onCloseSweepStart = vi.fn();
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <PullRequestSpeedModeProvider>
+        <PullRequestSpeedActions
+          entry={{
+            environmentId: EnvironmentId.make("environment"),
+            projectId: ProjectId.make("project"),
+            host: "github.com",
+            repository: "owner/repo",
+            number: 1,
+            state: "open",
+            isDraft: false,
+          }}
+          hostActions={new Set(["close", "merge"])}
+          terminology={sourceControlClients.get(undefined).changeRequest}
+          onCloseSweepStart={onCloseSweepStart}
+        />
+      </PullRequestSpeedModeProvider>
+    </SharedTooltipProvider>,
+  );
+  await act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", shiftKey: true }));
+  });
+  const close = screen.getByRole("button", { name: "Close #1" }).element();
+  const merge = screen.getByRole("button", { name: "Merge #1" }).element();
+  await act(() => {
+    merge.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    close.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+  });
+  expect(state.runAction).not.toHaveBeenCalled();
+  expect(onCloseSweepStart).not.toHaveBeenCalled();
+  await expect.element(close).not.toBeVisible();
+});
 
 it("keeps pending merges with their pull request when navigating between threads", async () => {
   setup();
@@ -107,7 +160,7 @@ it("keeps pending merges with their pull request when navigating between threads
   await expect.element(button).toHaveTextContent("Merge");
 });
 
-function FixChecksButton() {
+function FixChecksButton({ mode = "worktree" }: { mode?: "worktree" | "local" }) {
   const { handoff, startHandoff } = usePullRequestHandoffs({
     environmentId: EnvironmentId.make("environment"),
     detail: {
@@ -120,19 +173,22 @@ function FixChecksButton() {
     <button
       type="button"
       disabled={handoff !== null}
-      onClick={() => void startHandoff("fix", { prompt: "Fix the checks" })}
+      onClick={() => void startHandoff("fix", { prompt: "Fix the checks" }, mode)}
     >
       Fix
     </button>
   );
 }
 
-it.each(["button", "escape"] as const)(
-  "stops a pull request handoff when its loading toast is dismissed via %s",
-  async (dismissVia) => {
+it.each([
+  ["button", "worktree"],
+  ["button", "local"],
+] as const)(
+  "stops a pull request handoff when its loading toast is dismissed via %s (%s)",
+  async (dismissVia, mode) => {
     setup();
-    const draftId = DraftId.make(`draft-dismiss-${dismissVia}`);
-    const threadId = ThreadId.make(`thread-dismiss-${dismissVia}`);
+    const draftId = DraftId.make(`draft-dismiss-${dismissVia}-${mode}`);
+    const threadId = ThreadId.make(`thread-dismiss-${dismissVia}-${mode}`);
     const prepared = deferred<{
       _tag: "Success";
       value: {
@@ -153,7 +209,7 @@ it.each(["button", "escape"] as const)(
     state.prepareThread.mockReturnValueOnce(prepared.promise);
     await using screen = await render(
       <ToastProvider>
-        <FixChecksButton />
+        <FixChecksButton mode={mode} />
       </ToastProvider>,
     );
 
@@ -164,6 +220,8 @@ it.each(["button", "escape"] as const)(
     await vi.waitFor(() => {
       expect(state.prepareThread).toHaveBeenCalledTimes(1);
     });
+    const waitingSend = readPendingWorkspaceDefault(draftId);
+    expect(waitingSend).not.toBeNull();
     if (dismissVia === "button") {
       await userEvent.click(toast.getByRole("button", { name: "Dismiss notification" }));
     } else {
@@ -172,6 +230,15 @@ it.each(["button", "escape"] as const)(
       await userEvent.keyboard("{Escape}");
     }
     await expect.element(toast).not.toBeInTheDocument();
+    await expect.element(fixButton).toBeDisabled();
+    if (mode === "worktree") {
+      await expect(waitingSend).resolves.toBe(false);
+      expect(readPendingWorkspaceDefault(draftId)).toBeNull();
+    } else {
+      // A local checkout still moves the project's ref, so the draft's send keeps waiting.
+      expect(readPendingWorkspaceDefault(draftId)).toBe(waitingSend);
+    }
+
     await act(async () => {
       prepared.resolve({
         _tag: "Success",
@@ -186,6 +253,7 @@ it.each(["button", "escape"] as const)(
     });
 
     await expect.element(fixButton).toBeEnabled();
+    await expect(waitingSend).resolves.toBe(false);
     await vi.waitFor(() => {
       expect(useComposerDraftStore.getState().getDraftSession(draftId)?.branch ?? null).toBeNull();
       expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt ?? "").toBe("");
@@ -197,10 +265,12 @@ function CheckOutButton({
   number = 1,
   label = "Check out",
   prompt,
+  onResult,
 }: {
   number?: number;
   label?: string;
   prompt?: string;
+  onResult?: (result: "failed" | undefined) => void;
 }) {
   const { handoff, startHandoff } = usePullRequestHandoffs({
     environmentId: EnvironmentId.make("environment"),
@@ -214,7 +284,9 @@ function CheckOutButton({
     <button
       type="button"
       disabled={handoff !== null}
-      onClick={() => void startHandoff("checkout", prompt === undefined ? null : { prompt })}
+      onClick={() =>
+        void startHandoff("checkout", prompt === undefined ? null : { prompt }).then(onResult)
+      }
     >
       {label}
     </button>
@@ -280,4 +352,18 @@ it("moves the draft the user typed into during a checkout onto the checkout", as
     worktreePath: "/repo-worktrees/pr-1",
   });
   expect(readPendingWorkspaceDefault(opened)).toBeNull();
+});
+
+it("reports a failed checkout so the prompt link can offer it again", async () => {
+  setup();
+  state.newThread.mockRejectedValueOnce(new Error("no thread"));
+  const onResult = vi.fn();
+  await using screen = await render(
+    <ToastProvider>
+      <CheckOutButton onResult={onResult} />
+    </ToastProvider>,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Check out" }));
+  await expect.poll(() => onResult.mock.calls).toEqual([["failed"]]);
 });

@@ -113,7 +113,11 @@ export const daily = (
     kind: "schedule",
     // From what the schedule reads, not how it was written: `"9:00"` and `"09:00"` are one time.
     id: dailyId(time, days),
-    schedule: { type: "fixed_time", timeOfDay, ...(weekdays === undefined ? {} : { weekdays }) },
+    schedule: {
+      type: "fixed_time",
+      timeOfDay,
+      ...(weekdays === undefined ? {} : { weekdays: days }),
+    },
   };
 };
 
@@ -155,12 +159,6 @@ export const checkTriggers = (
   }
 };
 
-// The first tuple element identifies opened triggers in existing run keys.
-export const openedRunKeyPrefixes = (workflow: string) =>
-  (["issues", "pullRequests"] as const).map(
-    (kind) => `trigger:${workflow}/[${JSON.stringify(kind)},`,
-  );
-
 const openedId = (
   kind: OpenedTrigger["kind"],
   options: Pick<OpenedTrigger, "project" | "labels" | "query">,
@@ -180,7 +178,11 @@ export const issuesOpened = (options: {
   readonly query?: string;
 }): Trigger<Issue> => {
   checkOptions("issues.opened", options, ["project", "labels", "query"]);
-  return { kind: "issues", id: openedId("issues", options), ...options };
+  const trigger = {
+    ...options,
+    ...(options.labels === undefined ? {} : { labels: [...options.labels] }),
+  };
+  return { kind: "issues", id: openedId("issues", trigger), ...trigger };
 };
 
 /**

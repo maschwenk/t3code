@@ -1,6 +1,6 @@
 import { endedRunForNextSteps, offeredNextSteps } from "@t3tools/client-runtime/state/next-steps";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { NextStepOffer } from "@t3tools/contracts";
+import type { NextStepOffer } from "@t3tools/contracts/nextSteps";
 
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";

@@ -1,15 +1,12 @@
-import {
-  type CeoBriefOption,
-  type CeoBriefState,
-  type CeoCard,
-  type CeoLine,
-  type CeoLooseEnd,
-  type CeoPendingQuestion,
-  ProjectId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type {
+  CeoBriefOption,
+  CeoBriefState,
+  CeoCard,
+  CeoLine,
+  CeoLooseEnd,
+  CeoPendingQuestion,
+} from "@t3tools/contracts/ceoMode";
+import { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -535,10 +532,21 @@ describe("what the voice did, in the session's count", () => {
     const tally = createCeoSessionTally();
     tally.seeLine(lineOf([acted]));
     // The action leaves the line before the voice's event about it arrives.
-    tally.seeLine(lineOf([]));
+    const receipt = (actionId: string) => ({
+      id: actionId,
+      actionId,
+      title: acted.title,
+      threadId: acted.threadId,
+      at: acted.since,
+      kind: "sent" as const,
+      text: "Sent",
+    });
+    tally.seeLine({ ...lineOf([]), notes: [receipt("action-1")] });
     tally.countVoice(voiceDid("Run it in production", "action-1"));
     tally.countVoice(voiceDid("Run it in production", "action-1"));
     tally.countVoice(voiceDid("Call it done", "action-2"));
+    expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 0, snoozed: 0 });
+    tally.seeLine({ ...lineOf([]), notes: [receipt("action-1"), receipt("action-2")] });
     tally.count("action-3", "snoozed");
     expect(tally.getSnapshot()).toEqual({ sent: 1, settled: 1, snoozed: 1 });
     tally.undone("action-1");

@@ -3,10 +3,10 @@ import {
   CeoBriefContent,
   type CeoBriefOption,
   type CeoBriefVerdict,
-  type ModelSelection,
-  type OrchestrationV2ThreadShell,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ceoMode";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type {
   ProviderTextGeneration,
@@ -25,7 +25,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
@@ -83,7 +83,7 @@ export const layerThreadTools = Layer.effect(
       open: Effect.fn("BriefThreadTools.open")(function* (threadId) {
         const session = yield* Effect.acquireRelease(
           auth.issueMcpClientSession({
-            label: "CEO mode brief writer",
+            label: "CTO mode brief writer",
             access: "read-only",
             peerLink: false,
             client: { deviceType: "bot" },

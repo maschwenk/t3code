@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native messaging hosts are child processes driven by extension IPC, outside any Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Native messaging hosts are child processes driven by extension IPC, outside any Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

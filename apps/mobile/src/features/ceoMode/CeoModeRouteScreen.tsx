@@ -5,13 +5,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type CeoActInput,
-  type CeoCard,
-  type CeoCardAction,
-  EnvironmentId,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { CeoActInput, CeoCard, CeoCardAction } from "@t3tools/contracts/ceoMode";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
@@ -68,7 +64,7 @@ import { useCeoVoice } from "./voice/useCeoVoice";
 
 type CeoModeRouteScreenProps = StaticScreenProps<{ readonly environmentId: string }>;
 
-/** CEO mode's full-screen card view for one machine. Swiping down, or the chevron, leaves it. */
+/** CTO mode's full-screen card view for one machine. Swiping down, or the chevron, leaves it. */
 export function CeoModeRouteScreen({ route }: CeoModeRouteScreenProps) {
   const navigation = useNavigation();
   const environmentId = EnvironmentId.make(route.params.environmentId);
@@ -164,7 +160,7 @@ function CeoModeScreen(props: {
     active: mode !== "text",
     muted: mode === "readAloud",
     soundsMuted,
-    title: gt`CEO mode`,
+    title: gt`CTO mode`,
     onMuteChange: (next) => changeMode(next ? "readAloud" : "voice"),
   });
   if (voice.session !== null && !voiceUsed) setVoiceUsed(true);
@@ -412,6 +408,7 @@ function CeoModeScreen(props: {
           muted={mode === "readAloud"}
           paused={voice.paused}
           voiceCardTitle={voiceCardTitle}
+          notes={line?.notes ?? []}
           undoableIds={new Set(undoable.map((action) => action.actionId))}
           undoneIds={voiceUndone}
           onUndo={(actionId) => void undoAction(actionId)}
@@ -520,7 +517,7 @@ function CeoModeOff(props: { readonly onLeave: () => void }) {
   return (
     <View className="flex-1 items-center justify-center gap-4 px-8">
       <AppText textRole="body" className="text-center text-foreground-muted">
-        {gt`CEO mode was turned off on this machine.`}
+        {gt`CTO mode was turned off on this machine.`}
       </AppText>
       <Button label={gt`Back to threads`} onPress={props.onLeave} />
     </View>

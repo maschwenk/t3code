@@ -1,17 +1,15 @@
-import type {
-  BranchNamingOptions,
-  CeoBriefCardJson,
-  ChatAttachment,
-  ModelSelection,
-  NextStepPill,
-  ProjectId,
-  PullRequestReviewGuide,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
+import type { BranchNamingOptions } from "@t3tools/contracts/settings";
+import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
-
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
 import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
+import type { CeoBriefCardJson } from "@t3tools/contracts/ceoMode";
+import type { NextStepPill } from "@t3tools/contracts/nextSteps";
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -57,6 +55,8 @@ export interface BranchNameGenerationInput {
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
+  /** Limits the model's answer, and separately any wait for a provider update. Startup is not counted. */
+  responseTimeout?: `${number} ${Duration.Unit}` | undefined;
 }
 
 export interface BranchNameGenerationResult {
@@ -94,6 +94,22 @@ export interface CompletionTriageInput {
 
 export interface CompletionTriageResult {
   notify: boolean;
+}
+
+export interface ThreadIconPickInput {
+  cwd: string;
+  title: string;
+  /** `icons` answers with one of `candidates`; `emoji` with one emoji not in `avoid`. */
+  mode: "icons" | "emoji";
+  candidates: ReadonlyArray<string>;
+  avoid: ReadonlyArray<string>;
+  /** Set on a retry after the first answer repeated an icon another thread uses. */
+  rejected?: string;
+  modelSelection: ModelSelection;
+}
+
+export interface ThreadIconPickResult {
+  icon: string;
 }
 
 export interface CompletionSummaryInput {
@@ -329,6 +345,11 @@ export interface ProviderTextGeneration {
   readonly summarizeCompletion: (
     input: CompletionSummaryInput,
   ) => Effect.Effect<CompletionSummaryResult, TextGenerationError>;
+
+  /** One icon for a thread's title, from the candidates or as an emoji. */
+  readonly pickThreadIcon: (
+    input: ThreadIconPickInput,
+  ) => Effect.Effect<ThreadIconPickResult, TextGenerationError>;
 
   /** Whether an armed watch is checking the thing its thread is waiting for. */
   readonly reviewWatch: (

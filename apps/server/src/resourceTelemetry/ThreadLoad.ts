@@ -1,5 +1,5 @@
+import type { OrchestrationV2AppThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import type {
-  OrchestrationV2AppThreadLineage,
   ResourceMonitorThreadUsageEvent,
   ResourceMonitorThreadUsageProcess,
   ThreadLoad as ThreadLoadSnapshot,
@@ -8,8 +8,10 @@ import type {
   ThreadLoadReason,
   ThreadLoadTokens,
   ThreadLoadUsage,
-} from "@t3tools/contracts";
-import { isListedThreadLineage, THREAD_LOAD_REASONS, ThreadId } from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import { THREAD_LOAD_REASONS } from "@t3tools/contracts/resourceTelemetry";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

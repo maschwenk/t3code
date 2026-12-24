@@ -1,12 +1,14 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { type HomeProjectScope } from "../home/homeThreadList";
 import {
+  filterProjectScopes,
   getProjectScopeSelectionTarget,
   isSameRepository,
   newTaskDestination,
+  newTaskListEnvironmentId,
   resolveDraftProjectSelection,
   resolveEnvironmentProjectMatch,
   resolveNewTaskScratchOption,
@@ -78,6 +80,32 @@ describe("getProjectScopeSelectionTarget", () => {
   });
 });
 
+describe("filterProjectScopes", () => {
+  it("finds a project typed without its accents", () => {
+    const composed = makeScope([makeProject("cv", "environment", { title: "Résumé" })]);
+    const decomposed = makeScope([
+      makeProject("cv", "environment", { title: "Re\u0301sume\u0301" }),
+    ]);
+    expect(filterProjectScopes([composed], "resume")).toEqual([composed]);
+    expect(filterProjectScopes([decomposed], "résumé")).toEqual([decomposed]);
+  });
+});
+
+describe("newTaskListEnvironmentId", () => {
+  it("reads a disabled or removed host's filter as all environments, like the thread list", () => {
+    const disabled = EnvironmentId.make("disabled");
+    const enabled = EnvironmentId.make("enabled");
+    const environments = [
+      { environmentId: disabled, isEnabled: false },
+      { environmentId: enabled, isEnabled: true },
+    ];
+
+    expect(newTaskListEnvironmentId(disabled, environments)).toBeNull();
+    expect(newTaskListEnvironmentId(EnvironmentId.make("removed"), environments)).toBeNull();
+    expect(newTaskListEnvironmentId(enabled, environments)).toBe(enabled);
+  });
+});
+
 describe("resolveEnvironmentProjectMatch", () => {
   it("follows the same repository onto the target machine", () => {
     const selected = makeProject("t3code", "mac", { repositoryKey: "github.com/t3tools/t3code" });
@@ -145,6 +173,7 @@ describe("newTaskDestination", () => {
         projectId: options.filtered.id,
       },
       lastProject: options.last,
+      onReadyMachine: (project) => project,
     });
   }
 

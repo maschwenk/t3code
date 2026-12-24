@@ -1,16 +1,14 @@
-import {
-  type OrchestrationV2Command,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2UserInputQuestion,
-  type RunId,
-  type RuntimeRequestId,
-  type ServerProvider,
-  type ThreadId,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -37,7 +35,7 @@ export class CeoThreadReadError extends Schema.TaggedError<CeoThreadReadError>()
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "CEO mode could not read the threads.";
+    return "CTO mode could not read the threads.";
   }
 }
 
@@ -46,7 +44,7 @@ export class CeoCommandSendError extends Schema.TaggedError<CeoCommandSendError>
   { commandType: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `CEO mode could not send ${this.commandType}.`;
+    return `CTO mode could not send ${this.commandType}.`;
   }
 }
 
@@ -102,7 +100,7 @@ function toChange(event: OrchestrationV2DomainEvent): CeoThreadChange | null {
   return changesShell(event.type) ? { kind: "thread", threadId: event.threadId } : null;
 }
 
-/** What CEO mode reads from the threads and sends into them. */
+/** What CTO mode reads from the threads and sends into them. */
 export class CeoThreadSource extends Context.Service<
   CeoThreadSource,
   {
@@ -111,9 +109,10 @@ export class CeoThreadSource extends Context.Service<
       threadIds?: ReadonlyArray<ThreadId>,
     ) => Effect.Effect<ReadonlyArray<OrchestrationV2ThreadShell>, CeoThreadReadError>;
     readonly changes: Stream.Stream<CeoThreadChange>;
-    /** The thread's newest runs. */
+    /** For a pending question the latest executed run may be buried behind unstarted messages. */
     readonly runs: (
       threadId: ThreadId,
+      forPendingReply?: boolean,
     ) => Effect.Effect<ReadonlyArray<CeoRunSummary>, CeoThreadReadError>;
     readonly request: (
       threadId: ThreadId,
@@ -170,9 +169,21 @@ export const layer = Layer.effect(
         Stream.filter((change): change is CeoThreadChange => change !== null),
         Stream.catchCause(() => Stream.empty),
       ),
-      runs: Effect.fn("CeoThreadSource.runs")(function* (threadId: ThreadId) {
+      runs: Effect.fn("CeoThreadSource.runs")(function* (
+        threadId: ThreadId,
+        forPendingReply = false,
+      ) {
         const { runs } = yield* projections
-          .getThreadRecords(threadId, ["runs"], { latestRunLimit: 3 })
+          .getThreadRecords(
+            threadId,
+            ["runs"],
+            forPendingReply
+              ? {
+                  runStatuses: ["preparing", "starting", "running", "waiting"],
+                  includeLatestExecutedRun: true,
+                }
+              : { latestRunLimit: 3 },
+          )
           .pipe(Effect.mapError(readFailed));
         return runs;
       }),

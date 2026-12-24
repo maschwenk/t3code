@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - a read-only report over one SQLite file.
+// oxlint-disable effecttsgo/node-builtin-import -- a read-only report over one SQLite file.
 /**
  * Labels past auto-settles by what happened next and, with --replay, reruns this checkout's rules
  * on recorded decisions. Read-only. `node apps/server/scripts/settle-audit.ts --help`
@@ -11,12 +11,13 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { OrchestrationV2ThreadUnsettleCause } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadUnsettleCause } from "@t3tools/contracts/orchestrationV2";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import {
   type AutoSettlement,

@@ -65,7 +65,7 @@ describe("Claude through the CLI, with no Anthropic text generator set up", () =
     assert.deepStrictEqual([reply.route, reply.stopReason], ["cli", "tool_use"]);
     assert.deepStrictEqual(planVoiceAction(reply.toolCalls, voiceCard(), NOW_MS).act, {
       action: { kind: "option", index: 1 },
-      readback: "Merging.",
+      readback: "Sending option two: Merge, check tomorrow.",
     });
   });
 

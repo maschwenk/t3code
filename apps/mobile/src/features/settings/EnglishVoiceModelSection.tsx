@@ -1,14 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
-import { msg, useGT } from "gt-react-native";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { getMessages, msg, useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { Progress } from "../../components/ui/Progress";
-import { m } from "../../i18n/messages";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import {
   PARAKEET_V2_DOWNLOAD_BYTES,
   parakeetV2,
@@ -22,7 +21,8 @@ import { SettingsSection } from "./components/SettingsSection";
 const size = formatBytes(PARAKEET_V2_DOWNLOAD_BYTES);
 
 function download(native: ParakeetV2Module) {
-  native.downloadParakeetV2Model().catch((error: unknown) => {
+  native.downloadParakeetV2Model().catch(async (error: unknown) => {
+    const m = await getMessages();
     Dialog.alert(
       m(msg("Could not download Parakeet")),
       error instanceof Error ? error.message : String(error),
@@ -117,7 +117,8 @@ export function EnglishVoiceModelSection(props: { readonly destination: string |
                 confirmText: gt({ context: "verb, deletes a speech model" })`Delete`,
                 destructive: true,
                 onConfirm: () =>
-                  void native.deleteParakeetV2Model().catch((error: unknown) => {
+                  void native.deleteParakeetV2Model().catch(async (error: unknown) => {
+                    const m = await getMessages();
                     Dialog.alert(
                       m(msg("Could not delete Parakeet")),
                       error instanceof Error ? error.message : String(error),

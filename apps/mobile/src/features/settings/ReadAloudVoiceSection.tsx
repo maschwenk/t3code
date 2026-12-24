@@ -4,13 +4,13 @@ import {
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
 import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { CloudSpeechApiKey } from "@t3tools/contracts/speech";
 import {
-  AuthSettingsWriteScope,
-  CloudSpeechApiKey,
   isSecretReference,
-  type SecretProviderId,
   type SettingsSecretValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import * as Schema from "effect/Schema";
 import Constants from "expo-constants";
 import { T, useGT, Var } from "gt-react-native";

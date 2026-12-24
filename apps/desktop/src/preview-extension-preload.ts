@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalConsole:off globalDate:off globalRandom:off -- This preload, and the function it injects, run inside extension service workers and pages, outside any Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-random -- This preload, and the function it injects, run inside extension service workers and pages, outside any Effect runtime.
 /**
  * Installs extension namespaces Electron lacks (`windows`, `contextMenus`, ...) before
  * extension code runs; 1Password stops working when one is missing. Calls go to

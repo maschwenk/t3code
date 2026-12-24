@@ -3,10 +3,12 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { DEFAULT_SERVER_SETTINGS, SourceControlProviderKind } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
@@ -181,6 +183,8 @@ describe("GitHubHostRouting", () => {
                       pageInfo: { hasNextPage: false, endCursor: null },
                       nodes: [
                         {
+                          __typename: "PullRequest",
+                          id: "PR_4",
                           number: 4,
                           title: "Proxied PR",
                           url: "https://ghes.example.com/acme/web/pull/4",
@@ -196,6 +200,7 @@ describe("GitHubHostRouting", () => {
                           isDraft: false,
                           mergeable: "MERGEABLE",
                           reviewDecision: null,
+                          latestOpinionatedReviews: { nodes: [] },
                           latestReviews: { nodes: [] },
                           createdAt: "2026-07-01T00:00:00Z",
                           updatedAt: "2026-07-03T00:00:00Z",
@@ -305,8 +310,11 @@ describe("GitHubHostRouting", () => {
           [4],
         );
         assert.isTrue(ghCalls.every((args) => args.includes("ghes-proxy.example.com")));
+        // The server version and its GraphQL schema are read before the search.
         expect(httpUrls).toEqual([
           "https://ghes-proxy.example.com/api/v3/user",
+          "https://ghes-proxy.example.com/api/v3/meta",
+          "https://ghes-proxy.example.com/api/graphql",
           "https://ghes-proxy.example.com/api/graphql",
         ]);
       }),
@@ -424,11 +432,18 @@ describe("GitHubHostRouting", () => {
     "isolates concurrent GraphQL summary batches across canonical hosts that share a proxy",
     () =>
       Effect.gen(function* () {
-        const seenAuth: Array<{ readonly url: string; readonly auth: string | undefined }> = [];
+        const urls: Array<string> = [];
+        const summaryAuth: Array<string | undefined> = [];
         const httpClient = HttpClient.make((request) =>
           Effect.sync(() => {
             const auth = request.headers.authorization;
-            seenAuth.push({ url: request.url, auth });
+            urls.push(request.url);
+            if (
+              request.body._tag === "Uint8Array" &&
+              new TextDecoder().decode(request.body.body).includes("query PullRequestSummary(")
+            ) {
+              summaryAuth.push(auth);
+            }
             const title = auth === "Bearer token-a" ? "From A" : "From B";
             const number = auth === "Bearer token-a" ? 1 : 2;
             const host = auth === "Bearer token-a" ? "ghes-a.example.com" : "ghes-b.example.com";
@@ -456,6 +471,7 @@ describe("GitHubHostRouting", () => {
                         mergeable: "MERGEABLE",
                         mergeStateStatus: "CLEAN",
                         reviewDecision: null,
+                        latestOpinionatedReviews: { nodes: [] },
                         latestReviews: { nodes: [] },
                         createdAt: "2026-07-01T00:00:00Z",
                         updatedAt: "2026-07-03T00:00:00Z",
@@ -533,14 +549,13 @@ describe("GitHubHostRouting", () => {
 
         assert.strictEqual(summaryA.title, "From A");
         assert.strictEqual(summaryB.title, "From B");
-        expect(seenAuth).toHaveLength(2);
-        expect(seenAuth.map((entry) => entry.auth).toSorted()).toEqual([
-          "Bearer token-a",
-          "Bearer token-b",
-        ]);
-        expect(
-          seenAuth.every((entry) => entry.url === "https://shared-proxy.example.com/api/graphql"),
-        ).toBe(true);
+        expect(summaryAuth.toSorted()).toEqual(["Bearer token-a", "Bearer token-b"]);
+        expect(new Set(urls)).toEqual(
+          new Set([
+            "https://shared-proxy.example.com/api/v3/meta",
+            "https://shared-proxy.example.com/api/graphql",
+          ]),
+        );
       }),
   );
 
@@ -970,17 +985,19 @@ describe("GitHubHostRouting", () => {
       }),
   );
 
-  it.effect(
-    "invalidates the pinned account's cached gh token on 401 so the next pinned request refreshes",
-    () =>
+  it.effect.each(["alice", "signed-out"])(
+    "refreshes a pinned proxy credential after a 401 when the selected gh login is %s",
+    (selectedAccount) =>
       Effect.gen(function* () {
         let aliceCalls = 0;
         const sentAuth: Array<string | undefined> = [];
         const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
           Effect.sync(() => {
             if (input.command === "gh") {
-              const user = input.args[input.args.indexOf("--user") + 1];
-              if (user === "alice") {
+              if (input.args[0] === "config") return TestSourceControlHost.processOutput("alice\n");
+              const named = input.args.indexOf("--user");
+              // Without --user, gh answers with its active login, alice.
+              if (named === -1 || input.args[named + 1] === "alice") {
                 aliceCalls += 1;
                 return TestSourceControlHost.processOutput(`alice-token-${aliceCalls}\n`);
               }
@@ -1013,7 +1030,7 @@ describe("GitHubHostRouting", () => {
             sourceControlHosts: {
               github: {
                 apiHosts: { "ghes.example.com": "ghes-proxy.example.com" },
-                hosts: { "ghes-proxy.example.com": { enabled: true, account: "alice" } },
+                hosts: { "ghes-proxy.example.com": { enabled: true, account: selectedAccount } },
               },
             },
           }),
@@ -1035,13 +1052,10 @@ describe("GitHubHostRouting", () => {
           const failure = yield* rest
             .rest({ host: "ghes.example.com", operation: "user", path: "user" })
             .pipe(
-              Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-                host: "ghes.example.com",
-                ...(firstHeld.apiHost === undefined ? {} : { apiHost: firstHeld.apiHost }),
-                ...("account" in firstHeld ? { account: firstHeld.account } : {}),
-                token: firstHeld.token,
-                credentialFingerprint: firstHeld.fingerprint,
-              }),
+              Effect.provideService(
+                GitHubRequestPolicy.PinnedGitHubCredential,
+                GitHubRequestPolicy.pinCredential("ghes.example.com", firstHeld),
+              ),
               Effect.flip,
             );
           assert.strictEqual(failure._tag, "GitHubApiAuthenticationError");
@@ -1050,13 +1064,10 @@ describe("GitHubHostRouting", () => {
           const retried = yield* rest
             .rest({ host: "ghes.example.com", operation: "user", path: "user" })
             .pipe(
-              Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-                host: "ghes.example.com",
-                ...(secondHeld.apiHost === undefined ? {} : { apiHost: secondHeld.apiHost }),
-                ...("account" in secondHeld ? { account: secondHeld.account } : {}),
-                token: secondHeld.token,
-                credentialFingerprint: secondHeld.fingerprint,
-              }),
+              Effect.provideService(
+                GitHubRequestPolicy.PinnedGitHubCredential,
+                GitHubRequestPolicy.pinCredential("ghes.example.com", secondHeld),
+              ),
             );
           assert.strictEqual(retried.status, 200);
         }).pipe(Effect.provide(fullLayer));

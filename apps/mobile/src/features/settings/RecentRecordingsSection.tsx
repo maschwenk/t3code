@@ -12,7 +12,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import { formatMessageTimestamp } from "../threads/messageTimestamp";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { voiceInputAtom } from "../voice-input/VoiceInputProvider";
 import { voiceRecordingStore } from "../voice-input/voiceRecordingStore";
 import type { KeptRecording } from "../voice-input/voiceRecordings";

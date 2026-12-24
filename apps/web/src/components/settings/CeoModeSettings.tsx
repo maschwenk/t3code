@@ -2,7 +2,7 @@ import {
   DEFAULT_CEO_READ_AHEAD_DEPTH,
   DEFAULT_CEO_VOICE,
   DEFAULT_CEO_VOICE_DAILY_CAP_USD,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { defaultCeoBriefModelSelection } from "@t3tools/shared/serverSettings";
 import { T, useGT } from "gt-react";
@@ -39,7 +39,7 @@ import {
 
 const NO_GROUPING: Intl.NumberFormatOptions = { useGrouping: false };
 
-/** Shows only when every machine in scope serves CEO mode; older servers drop its settings. */
+/** Shows only when every machine in scope serves CTO mode; older servers drop its settings. */
 export function CeoModeRow() {
   const searchableSetting = useSearchableSetting();
   const { scope, connectedEnvironments } = useSettingsScope();
@@ -60,13 +60,13 @@ export function CeoModeRow() {
       serverScoped
       {...searchableSetting("ceo-mode")}
       settingKeys={["ceoModeEnabled"]}
-      description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CEO mode closed.`}
+      description={gt`Go through stalled threads one card at a time. Each card says what the thread needs from you and offers a few answers. While this is on, the brief model writes cards in the background, even with CTO mode closed.`}
       control={
         <ScopedSwitch
           settingKeys={["ceoModeEnabled"]}
           checked={settings.ceoModeEnabled}
           onCheckedChange={(checked) => updateSettings({ ceoModeEnabled: Boolean(checked) })}
-          aria-label={gt`CEO mode`}
+          aria-label={gt`CTO mode`}
         />
       }
     >
@@ -117,7 +117,11 @@ function CeoBriefModelRow() {
     selection.model,
   );
   const instanceEntry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
-  const modelDisabledReason = useScopedModelDisabledReason(settings, instanceEntries, true);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "ceoBriefModelSelection",
+    settings,
+    instanceEntries,
+  );
   const setModel = (next: ReturnType<typeof createModelSelection>) => {
     const reason = modelDisabledReason(next.instanceId, next.model);
     if (reason) {
@@ -151,7 +155,7 @@ function CeoBriefModelRow() {
               instanceEntries={instanceEntries}
               modelOptionsByInstance={modelOptionsByInstance}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-              triggerAriaLabel={gt`CEO mode brief model`}
+              triggerAriaLabel={gt`CTO mode brief model`}
               getModelDisabledReason={modelDisabledReason}
               onInstanceModelChange={(instanceId, model) =>
                 setModel(pickModelSelection(selection, instanceId, model))
@@ -187,7 +191,7 @@ function CeoReadAheadRow() {
       serverScoped
       {...searchableSetting("ceo-read-ahead")}
       settingKeys={["ceoReadAheadDepth"]}
-      description={gt`How many cards at the front of the line keep a written brief, so they are ready when you open CEO mode.`}
+      description={gt`How many cards at the front of the line keep a written brief, so they are ready when you open CTO mode.`}
       resetAction={
         mixed || depth !== DEFAULT_CEO_READ_AHEAD_DEPTH ? (
           <SettingResetButton
@@ -265,7 +269,7 @@ function CeoVoiceEndpointRow() {
       serverScoped
       {...searchableSetting("ceo-voice-endpoint")}
       settingKeys={["ceoVoice"]}
-      description={gt`Base URL of the realtime voice endpoint CEO mode talks through. Leave it empty to keep voice off.`}
+      description={gt`Base URL of the realtime voice endpoint CTO mode talks through. Leave it empty to keep voice off.`}
       control={
         <DraftInput
           size="sm"
@@ -341,7 +345,7 @@ function CeoVoiceNameRow() {
       serverScoped
       {...searchableSetting("ceo-voice-name")}
       settingKeys={["ceoVoice"]}
-      description={gt`The voice CEO mode speaks in, as the realtime voice endpoint names it.`}
+      description={gt`The voice CTO mode speaks in, as the realtime voice endpoint names it.`}
       resetAction={
         voice !== DEFAULT_CEO_VOICE ? (
           <SettingResetButton
@@ -380,7 +384,7 @@ function CeoVoiceDailyCapRow() {
       serverScoped
       {...searchableSetting("ceo-voice-daily-cap")}
       settingKeys={["ceoVoice"]}
-      description={gt`Daily dollar limit for voice. Once it is reached, CEO mode answers in text for the rest of the day.`}
+      description={gt`Daily dollar limit for voice. Once it is reached, CTO mode answers in text for the rest of the day.`}
       resetAction={
         cap !== DEFAULT_CEO_VOICE_DAILY_CAP_USD ? (
           <SettingResetButton
