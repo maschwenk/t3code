@@ -157,6 +157,8 @@ export const make = Effect.gen(function* () {
       visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link): Array<Candidate> =>
         // The watch reactor ends a merged or closed pull request's watch on its next read.
         link.watch === undefined ||
+        // A condition promises the agent one wake, and says itself what it waits for.
+        link.watch.condition !== undefined ||
         link.snapshot?.state === "merged" ||
         link.snapshot?.state === "closed"
           ? []

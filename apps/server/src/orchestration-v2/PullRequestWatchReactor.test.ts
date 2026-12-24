@@ -11,6 +11,7 @@ import {
   PullRequestOperationError,
 } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { PullRequestWatchCondition } from "@t3tools/contracts/threadPullRequest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 import * as DateTime from "effect/DateTime";
@@ -1901,6 +1902,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     const host = {
       detail: { headSha: "aaaaaaaaaa", checks: [] } as Partial<PullRequestDetail>,
       comments: [] as Array<PullRequestComment>,
+      down: false,
     };
     let revision = 0;
     const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
@@ -1910,14 +1912,22 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           NodeCrypto.layer,
           layerWatchSource({
             detail: () =>
-              Effect.sync(() => ({
-                ...watchedPullRequestDetail({
-                  projectId,
-                  number: key.number,
-                  at: "2026-10-02T12:00:00.000Z",
-                }),
-                ...host.detail,
-              })),
+              host.down
+                ? Effect.fail(
+                    new PullRequestOperationError({
+                      operation: "detail",
+                      detail: "The host is down.",
+                      cause: new Error("down"),
+                    }),
+                  )
+                : Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number: key.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    ...host.detail,
+                  }),
             activity: () =>
               Effect.succeed({
                 comments: host.comments,
@@ -1957,7 +1967,10 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         yield* TestClock.adjust(`${minutes} minutes`);
         yield* reactor.sweep;
       }),
-      watch: () =>
+      /** A sweep on which the host reports nothing new. */
+      quietStep: (minutes: number) =>
+        TestClock.adjust(`${minutes} minutes`).pipe(Effect.andThen(reactor.sweep)),
+      watch: (condition?: PullRequestWatchCondition) =>
         orchestrator.dispatch({
           type: "thread.pull-request.watch",
           commandId: commandId(),
@@ -1965,6 +1978,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           ...key,
           watching: true,
           link: { url: "https://github.com/pingdotgg/t3code/pull/7", source: "agent" },
+          ...(condition && { condition }),
         }),
       unwatch: Effect.suspend(() =>
         orchestrator.dispatch({
@@ -2104,6 +2118,359 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         host.detail = { headSha: "cccccccccc", checks: checks("failure") };
       });
       assert.lengthOf(yield* told, 1);
+    }),
+  );
+
+  const reviewOf = (
+    login: string,
+    reviewState: string,
+    createdAt: DateTime.Utc,
+    body = "",
+  ): PullRequestComment => ({
+    id: `${login}-${reviewState}-${DateTime.formatIso(createdAt)}`,
+    kind: "review",
+    author: { login, name: null, avatarUrl: null, ...(login.endsWith("-bot") && { isBot: true }) },
+    body,
+    createdAt: DateTime.formatIso(createdAt),
+    url: `https://github.com/pingdotgg/t3code/pull/7#${login}-${reviewState}`,
+    path: null,
+    reviewState,
+  });
+
+  // One pull request's week: CI starts, a bot passes it, a cancelled run gives way to a newer one,
+  // a person comments, the required checks pass before an optional one, and a person approves.
+  const replay = Effect.fnUntraced(function* (name: string, condition?: PullRequestWatchCondition) {
+    const pr = yield* watchedHost(name);
+    const { host } = pr;
+    host.detail = {
+      headSha: "aaaaaaaaaa",
+      reviewDecision: "review-required",
+      checks: [requiredCheck("build", "pending"), requiredCheck("lint", "pending", false)],
+    };
+    yield* pr.watch(condition);
+    const steps: ReadonlyArray<(now: DateTime.Utc) => void> = [
+      () => {},
+      (now) => {
+        host.comments = [...host.comments, reviewOf("review-bot", "APPROVED", now)];
+      },
+      () => {
+        host.detail = {
+          ...host.detail,
+          checks: [requiredCheck("build", "cancelled"), requiredCheck("lint", "pending", false)],
+        };
+      },
+      () => {
+        host.detail = {
+          ...host.detail,
+          checks: [requiredCheck("build", "pending"), requiredCheck("lint", "pending", false)],
+        };
+      },
+      (now) => {
+        host.comments = [...host.comments, reviewOf("reviewer", "COMMENTED", now, "Nice.")];
+      },
+      () => {
+        host.detail = {
+          ...host.detail,
+          checks: [requiredCheck("build", "success"), requiredCheck("lint", "pending", false)],
+        };
+      },
+      () => {
+        host.detail = {
+          ...host.detail,
+          checks: [requiredCheck("build", "success"), requiredCheck("lint", "success", false)],
+        };
+      },
+      (now) => {
+        host.detail = { ...host.detail, reviewDecision: "approved" };
+        host.comments = [...host.comments, reviewOf("maintainer", "APPROVED", now)];
+      },
+    ];
+    for (const change of steps) {
+      const now = yield* DateTime.now;
+      yield* pr.step(() => change(now));
+      yield* pr.endTurns;
+    }
+    return { wakes: yield* pr.runs, link: yield* pr.link };
+  });
+
+  it.effect("replays one pull request's events: a wake per change, or one with a condition", () =>
+    Effect.gen(function* () {
+      const plain = yield* replay("replay-plain");
+      assert.deepEqual(
+        plain.wakes.map(({ notification }) => notification.summary),
+        [
+          "#7: checks failed",
+          "#7: new comments",
+          "#7: checks passed",
+          "#7: checks passed",
+          "#7: new comments",
+        ],
+      );
+      assert.isDefined(plain.link?.watch);
+
+      const waited = yield* replay("replay-condition", {
+        anyOf: ["checks-passed-and-approved", "changes-requested"],
+      });
+      assert.deepEqual(
+        waited.wakes.map(({ notification }) => notification.summary),
+        ["#7: required checks passed and approved, stopped watching"],
+      );
+      const { text } = waited.wakes[0]!;
+      assert.include(text, "- All 1 required check passed on aaaaaaa, as of ");
+      assert.include(text, "- Approved by review-bot, maintainer.");
+      // What happened on the way is told once, in that one message.
+      assert.include(text, "- Since you last looked:");
+      assert.include(text, "  - review-bot: APPROVED ");
+      assert.include(text, "  - Checks failed on aaaaaaa: build (cancelled)");
+      assert.include(text, '  - reviewer: "Nice."');
+      assert.isUndefined(waited.link?.watch);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "checks-passed",
+      detail: {
+        checks: [requiredCheck("build", "success"), requiredCheck("lint", "pending", false)],
+      },
+      evidence: "- All 1 required check passed on aaaaaaa, as of ",
+    },
+    {
+      name: "check-failed",
+      detail: { checks: [requiredCheck("build", "failure"), requiredCheck("e2e", "pending")] },
+      evidence: "  - build https://ci.example/build",
+    },
+    {
+      name: "changes-requested",
+      detail: { reviewDecision: "changes-requested", checks: [requiredCheck("build", "pending")] },
+      evidence: "- Changes were requested on aaaaaaa, as of ",
+    },
+    {
+      name: "left-merge-queue",
+      detail: { checks: [requiredCheck("build", "success")] },
+      evidence: "- It was removed from the merge queue without merging: failed_checks on aaaaaaa",
+    },
+    {
+      name: "merged-or-closed",
+      detail: { state: "merged", mergeCommitSha: "ccccccccccc" },
+      evidence: "- It was merged into main as ccccccc, as of ",
+    },
+  ] as const)("wakes at once, and once, when $name already holds as the watch is set", (input) =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost(`already-${input.name}`);
+      const removedAt = DateTime.formatIso(yield* DateTime.now);
+      pr.host.detail = {
+        headSha: "aaaaaaaaaa",
+        ...input.detail,
+        ...(input.name === "left-merge-queue" && {
+          mergeQueueRemoval: { id: "removal", removedAt, reason: "failed_checks" },
+        }),
+      };
+      yield* pr.watch({ anyOf: [input.name] });
+      yield* pr.step();
+      yield* pr.step(() => {
+        pr.host.detail = { ...pr.host.detail, isDraft: true };
+      });
+      const wakes = yield* pr.runs;
+      assert.lengthOf(wakes, 1);
+      assert.include(wakes[0]!.text, input.evidence);
+      const link = yield* pr.link;
+      assert.isUndefined(link?.watch);
+      assert.isDefined(link?.endedWatch);
+    }),
+  );
+
+  it.effect("does not fire a check failure only an optional check has", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("optional-failure");
+      pr.host.detail = {
+        checks: [requiredCheck("build", "pending"), requiredCheck("lint", "failure", false)],
+      };
+      yield* pr.watch({ anyOf: ["check-failed"] });
+      yield* pr.step();
+      assert.deepEqual(yield* pr.runs, []);
+      assert.isDefined((yield* pr.link)?.watch);
+    }),
+  );
+
+  it.effect("ends a wait whose outcomes a merge made impossible", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("impossible");
+      pr.host.detail = { checks: [requiredCheck("build", "pending")] };
+      yield* pr.watch({ anyOf: ["checks-passed-and-approved"] });
+      yield* pr.step();
+      yield* pr.step(() => {
+        pr.host.detail = { ...pr.host.detail, state: "merged" };
+      });
+      const wakes = yield* pr.runs;
+      assert.lengthOf(wakes, 1);
+      assert.include(wakes[0]!.text, "- It was merged into main, as of ");
+      assert.include(wakes[0]!.text, "can no longer happen: required checks passed and approved.");
+      assert.isUndefined((yield* pr.link)?.watch);
+    }),
+  );
+
+  it.effect("fires the deadline when nothing changed, saying what is still missing", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("deadline");
+      pr.host.detail = {
+        headSha: "aaaaaaaaaa",
+        reviewDecision: "review-required",
+        checks: [requiredCheck("build", "success"), requiredCheck("e2e", "failure")],
+      };
+      const deadline = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 9 }));
+      yield* pr.watch({ anyOf: ["checks-passed-and-approved"], deadline });
+      yield* pr.step();
+      yield* pr.quietStep(4);
+      assert.deepEqual(yield* pr.runs, []);
+      yield* pr.quietStep(4);
+      yield* pr.quietStep(4);
+      const wakes = yield* pr.runs;
+      assert.lengthOf(wakes, 1);
+      const { text, notification } = wakes[0]!;
+      assert.equal(notification.summary, "#7: deadline passed, stopped watching");
+      assert.include(text, "Still missing on aaaaaaa, as of ");
+      assert.include(text, "- Failed required checks:\n  - e2e https://ci.example/e2e");
+      assert.include(text, "- Not approved yet.");
+      assert.isUndefined((yield* pr.link)?.watch);
+    }),
+  );
+
+  it.effect("fires the deadline while the host cannot be reached, however long that lasts", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("deadline-down");
+      pr.host.detail = { checks: [requiredCheck("build", "pending")] };
+      const deadline = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 30 }));
+      yield* pr.watch({ anyOf: ["checks-passed"], deadline });
+      yield* pr.step();
+      pr.host.down = true;
+      // More failed reads than end an ordinary watch.
+      for (let sweep = 0; sweep < 12; sweep++) yield* pr.step();
+      assert.deepEqual(yield* pr.runs, []);
+      yield* pr.step(undefined, 6);
+      yield* pr.step();
+      const wakes = yield* pr.runs;
+      assert.lengthOf(wakes, 1);
+      assert.include(wakes[0]!.text, "could not read the pull request from the host");
+      assert.include(wakes[0]!.text, "Its last read was at ");
+      assert.isUndefined((yield* pr.link)?.watch);
+    }),
+  );
+
+  it.effect("retests a wake that waited behind a busy agent, as its turn starts", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("busy");
+      const statuses = Effect.map(pr.runs, (wakes) => wakes.map(({ status }) => status));
+      pr.host.detail = { headSha: "aaaaaaaaaa", checks: [requiredCheck("build", "success")] };
+      yield* pr.work;
+      yield* pr.watch({ anyOf: ["checks-passed", "check-failed"] });
+      yield* pr.step();
+      assert.deepEqual(yield* statuses, ["queued"]);
+      // An unchanged answer sends nothing more while the first wake waits.
+      yield* pr.step();
+      assert.deepEqual(yield* statuses, ["queued"]);
+      assert.isDefined((yield* pr.link)?.watch?.met);
+
+      // The agent pushes, so the pass was the old commit's: its wake is dropped, not delivered.
+      yield* pr.push;
+      yield* pr.step(() => {
+        pr.host.detail = { headSha: "bbbbbbbbbb", checks: [requiredCheck("build", "pending")] };
+      });
+      yield* pr.endTurns;
+      assert.deepEqual(yield* statuses, ["cancelled"]);
+      assert.isUndefined((yield* pr.link)?.watch?.met);
+
+      // The wait goes on, and fires for the new commit once.
+      yield* pr.step(() => {
+        pr.host.detail = { headSha: "bbbbbbbbbb", checks: [requiredCheck("build", "failure")] };
+      });
+      const wakes = yield* pr.runs;
+      assert.deepEqual(yield* statuses, ["cancelled", "starting"]);
+      assert.include(wakes[1]!.text, "- A required check failed on bbbbbbb, as of ");
+      assert.include(wakes[1]!.text, "  - New commit bbbbbbb, was aaaaaaa");
+      assert.isUndefined((yield* pr.link)?.watch);
+    }),
+  );
+
+  it.effect("replaces a waiting wake when the new commit meets the condition differently", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("busy-replaced");
+      pr.host.detail = { headSha: "aaaaaaaaaa", checks: [requiredCheck("build", "failure")] };
+      yield* pr.work;
+      yield* pr.watch({ anyOf: ["checks-passed", "check-failed"] });
+      yield* pr.step();
+      yield* pr.step(() => {
+        pr.host.detail = { headSha: "bbbbbbbbbb", checks: [requiredCheck("build", "success")] };
+      });
+      yield* pr.endTurns;
+      const wakes = yield* pr.runs;
+      assert.deepEqual(
+        wakes.map(({ status }) => status),
+        ["cancelled", "starting"],
+      );
+      assert.include(wakes[1]!.text, "- All 1 required check passed on bbbbbbb, as of ");
+      assert.isUndefined((yield* pr.link)?.watch);
+    }),
+  );
+
+  it.effect("delivers a wake that still holds after the wait, and only then ends the watch", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("busy-holds");
+      pr.host.detail = { checks: [requiredCheck("build", "success")] };
+      yield* pr.work;
+      yield* pr.watch({ anyOf: ["checks-passed"] });
+      yield* pr.step();
+      assert.isDefined((yield* pr.link)?.watch);
+      yield* pr.endTurns;
+      assert.deepEqual(
+        (yield* pr.runs).map(({ status }) => status),
+        ["starting"],
+      );
+      assert.isUndefined((yield* pr.link)?.watch);
+      yield* pr.step();
+      assert.lengthOf(yield* pr.runs, 1);
+    }),
+  );
+
+  it.effect("waits again after a fix without firing on what it already told", () =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost("again");
+      const condition: PullRequestWatchCondition = {
+        anyOf: ["checks-passed-and-approved", "check-failed", "changes-requested"],
+      };
+      pr.host.detail = {
+        headSha: "aaaaaaaaaa",
+        reviewDecision: "changes-requested",
+        checks: [requiredCheck("build", "failure")],
+      };
+      pr.host.comments = [reviewOf("reviewer", "CHANGES_REQUESTED", yield* DateTime.now)];
+      yield* pr.watch(condition);
+      yield* pr.step();
+      assert.lengthOf(yield* pr.runs, 1);
+      // The agent pushes and waits again, while the host still answers with the old commit.
+      yield* pr.push;
+      yield* TestClock.adjust("5 seconds");
+      yield* pr.watch(condition);
+      yield* pr.step(undefined, 0);
+      assert.lengthOf(yield* pr.runs, 1);
+      // The standing change request is old news on the new commit.
+      yield* pr.step(() => {
+        pr.host.detail = {
+          ...pr.host.detail,
+          headSha: "bbbbbbbbbb",
+          checks: [requiredCheck("build", "pending")],
+        };
+      });
+      assert.lengthOf(yield* pr.runs, 1);
+      const again = reviewOf("reviewer", "CHANGES_REQUESTED", yield* DateTime.now, "Still wrong.");
+      yield* pr.endTurns;
+      yield* pr.step(() => {
+        pr.host.comments = [...pr.host.comments, again];
+      });
+      const wakes = yield* pr.runs;
+      assert.lengthOf(wakes, 2);
+      assert.include(wakes[1]!.text, "- Changes were requested by reviewer on bbbbbbb, as of ");
+      assert.include(wakes[1]!.text, '  - reviewer: "Still wrong."');
     }),
   );
 

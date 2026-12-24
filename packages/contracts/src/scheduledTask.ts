@@ -53,7 +53,7 @@ const YEAR_0000 = Date.parse("0000-01-01T00:00:00Z");
 const YEAR_10000 = Date.parse("+010000-01-01T00:00:00Z");
 
 /** Date.parse rolls impossible days like Feb 30 into the next month, so check the day too. */
-function isIsoWithOffset(value: string): boolean {
+export function isIsoWithOffset(value: string): boolean {
   const match = ISO_WITH_OFFSET.exec(value);
   // The server stores UTC, which must stay a four-digit year to decode again.
   const time = Date.parse(value);

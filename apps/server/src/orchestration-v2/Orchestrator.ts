@@ -1424,6 +1424,17 @@ function pullRequestSnapshotEndsWatch(
   );
 }
 
+/** An ended pull request outdates every wake except the one that says it ended. */
+function endsUnmetWatch(
+  snapshot: ThreadPullRequestLink["snapshot"],
+  watch: ThreadPullRequestWatch,
+): boolean {
+  return (
+    watch.met?.outcome !== "merged-or-closed" &&
+    pullRequestSnapshotEndsWatch(snapshot, watch.startedAt)
+  );
+}
+
 type MonitorPullRequestStamp = NonNullable<
   Extract<OrchestrationV2Notification["source"], { readonly kind: "monitor" }>["pullRequest"]
 >;
@@ -1444,6 +1455,16 @@ function isStalePullRequestWatchStamp(
       candidate.source !== "stack-dismissed" && threadPullRequestKeysEqual(candidate, stamp),
   );
   if (link === undefined) return true;
+  if (stamp.conditionMetAt !== undefined) {
+    // The watch lives on until this wake starts, and each read since retested the condition.
+    const { watch } = link;
+    return (
+      watch?.startedAt !== stamp.watchStartedAt ||
+      watch.met?.at !== stamp.conditionMetAt ||
+      watch.headSha !== stamp.headSha ||
+      endsUnmetWatch(link.snapshot, watch)
+    );
+  }
   if (stamp.watchEnded === true) {
     // The final notice outlives its watch, but a replacement watch supersedes it.
     const latestWatch = link.watch ?? link.endedWatch;
@@ -1549,6 +1570,23 @@ function currentPullRequestWatchWake(
       },
     },
   };
+}
+
+/** A conditional watch ends as its one wake starts: the links those stamps name, without it. */
+function linksWithConditionTold(
+  thread: OrchestrationV2AppThread,
+  stamps: ReadonlyArray<MonitorPullRequestStamp>,
+): ReadonlyArray<ThreadPullRequestLink> {
+  const told = stamps.filter((stamp) => stamp.conditionMetAt !== undefined);
+  return threadPullRequestsOf(thread).flatMap((link) =>
+    link.watch !== undefined &&
+    told.some(
+      (stamp) =>
+        threadPullRequestKeysEqual(link, stamp) && link.watch?.startedAt === stamp.watchStartedAt,
+    )
+      ? [withPullRequestWatch(link, undefined)]
+      : [],
+  );
 }
 
 function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
@@ -4107,6 +4145,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: startingRun,
           },
+          ...linksWithConditionTold(
+            projection.thread,
+            monitorPullRequestStamps(queuedMessage.notification?.source),
+          ).map((link) => ({
+            type: "thread.pull-request-link-updated" as const,
+            threadId,
+            providerInstanceId: projection.thread.providerInstanceId,
+            occurredAt: now,
+            payload: link,
+          })),
         ],
         [
           ...sessionsToDetach.map((session) => ({
@@ -5330,7 +5378,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ({ entry, link }) =>
           wake?.notification.source.kind === "monitor" &&
           entry.watch !== null &&
-          pullRequestSnapshotEndsWatch(link?.snapshot ?? null, entry.startedAt),
+          endsUnmetWatch(link?.snapshot ?? null, entry.watch),
       );
       // A push or rerun during the read makes its news on checks and conflicts the replaced head's,
       // and an idle thread would start it at once. The read after the push reports it instead.
@@ -5369,6 +5417,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         watchStartedAt: entry.startedAt,
         headSha: entry.includesRemarks === true ? null : (entry.watch?.headSha ?? null),
         ...(entry.watch === null ? { watchEnded: true } : {}),
+        ...(entry.watch?.met !== undefined && { conditionMetAt: entry.watch.met.at }),
         ...(entries.length > 1 && sections?.[index] !== undefined
           ? { section: sections[index] }
           : {}),
@@ -5399,6 +5448,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         effects,
       );
+      const waiting = (yield* Ref.get(events)).some(
+        (event) =>
+          event.type === "run.created" &&
+          event.payload.userMessageId === wakeMessage.messageId &&
+          event.payload.status === "queued",
+      );
+      if (waiting) return;
+      for (const { entry } of entries) {
+        if (entry.watch?.met === undefined) continue;
+        const { includesRemarks: _, ...mutation } = entry;
+        yield* dispatchThreadMutation(
+          { ...mutation, watch: null, endedWatch: entry.watch },
+          events,
+          effects,
+        );
+      }
     },
   );
 
@@ -6746,6 +6811,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const pushedAt = command.afterPush ? DateTime.formatIso(now) : undefined;
           let changed = false;
           const pullRequests = linked.map((link) => {
+            // The agent usually waits on its push again, which must not be met by the old head.
+            if (!link.watch && link.endedWatch?.met && pushedAt !== undefined) {
+              changed = true;
+              return { ...link, endedWatch: { ...link.endedWatch, pushedAt } };
+            }
             if (!link.watch || (!command.afterPush && link.watch.checksPending === undefined)) {
               return link;
             }
@@ -6798,6 +6868,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : linked;
           const existing = links.find(visible);
           if (existing === undefined) return thread;
+          const condition =
+            command.type === "thread.pull-request.watch" && command.watching
+              ? command.condition
+              : undefined;
+          // A condition starts its own watch, read at once, that knows what the last one told.
+          const earlier =
+            condition === undefined ? existing.endedWatch : (existing.watch ?? existing.endedWatch);
           const watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
@@ -6806,7 +6883,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : !command.watching
                 ? undefined
                 : withUntil(
-                    existing.watch ?? {
+                    (condition === undefined ? existing.watch : undefined) ?? {
                       startedAt,
                       headSha: null,
                       failedChecks: [],
@@ -6814,24 +6891,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       passedChecks: [],
                       conflicting: false,
                       // Watching again must not repeat check or conflict news the last watch told.
-                      ...(existing.endedWatch && {
-                        headSha: existing.endedWatch.headSha,
-                        failedChecks: existing.endedWatch.failedChecks,
-                        passed: existing.endedWatch.passed,
-                        passedChecks: existing.endedWatch.passedChecks,
-                        conflicting: existing.endedWatch.conflicting,
-                        rebaseRequired: existing.endedWatch.rebaseRequired,
-                        reportedPreMergeFailures: existing.endedWatch.reportedPreMergeFailures,
-                        untold: existing.endedWatch.untold,
+                      ...(earlier && {
+                        headSha: earlier.headSha,
+                        failedChecks: earlier.failedChecks,
+                        passed: earlier.passed,
+                        passedChecks: earlier.passedChecks,
+                        conflicting: earlier.conflicting,
+                        rebaseRequired: earlier.rebaseRequired,
+                        reportedPreMergeFailures: earlier.reportedPreMergeFailures,
+                        untold: earlier.untold,
                       }),
-                      awaitingBaseline: existing.endedWatch
-                        ? existing.endedWatch.awaitingBaseline
-                        : "all",
-                      ...(existing.endedWatch?.owedChecks !== undefined && {
-                        owedChecks: existing.endedWatch.owedChecks,
+                      awaitingBaseline: earlier ? earlier.awaitingBaseline : "all",
+                      ...(earlier?.owedChecks !== undefined && {
+                        owedChecks: earlier.owedChecks,
                       }),
-                      ...(existing.endedWatch?.awaitingApproval !== undefined && {
-                        awaitingApproval: existing.endedWatch.awaitingApproval,
+                      ...(earlier?.awaitingApproval !== undefined && {
+                        awaitingApproval: earlier.awaitingApproval,
                       }),
                       // CI pending with no failure yet at the start may fail before the first
                       // read. A caller's fresh read beats the link's last sync; a finished-checks
@@ -6840,14 +6915,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       command.checksPending !== undefined
                         ? command.checksPending
                         : existing.snapshot?.checksState === "pending" ||
-                          existing.endedWatch?.checksPending === true) && { checksPending: true }),
-                      ...(existing.endedWatch?.checksAwaitedSince !== undefined && {
-                        checksAwaitedSince: existing.endedWatch.checksAwaitedSince,
+                          earlier?.checksPending === true) && { checksPending: true }),
+                      ...(earlier?.checksAwaitedSince !== undefined && {
+                        checksAwaitedSince: earlier.checksAwaitedSince,
                       }),
-                      ...watchRemarksFrom(now, existing.endedWatch),
+                      ...watchRemarksFrom(now, earlier),
                       wakes: 0,
+                      ...(condition !== undefined && {
+                        condition: {
+                          ...condition,
+                          ...(earlier !== undefined && { knownThrough: earlier.remarksThrough }),
+                          ...(earlier?.mergeQueueRemovalId != null && {
+                            knownRemovalId: earlier.mergeQueueRemovalId,
+                          }),
+                        },
+                        ...(earlier?.pushedAt !== undefined && { pushedAt: earlier.pushedAt }),
+                        ...(existing.watch?.untold && { untold: existing.watch.untold }),
+                      }),
                     },
-                    command.until,
+                    command.until ?? (condition === undefined ? undefined : existing.watch?.until),
                   );
           if (watch === existing.watch && links === linked) return thread;
           const final =

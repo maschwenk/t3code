@@ -25,6 +25,7 @@ import {
   SourceControlProviderError,
 } from "@t3tools/contracts/sourceControl";
 import type {
+  PullRequestWatchCondition,
   PullRequestWatchUntil,
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
@@ -96,6 +97,7 @@ import {
   type ThreadPullRequestEntry,
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
+  CONDITION_WATCH_NEXT,
   snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
@@ -606,7 +608,10 @@ const make = Effect.gen(function* () {
 
   // The domain service owns the registration span.
   const setWatching = Effect.fnUntraced(function* (
-    input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
+    input: PullRequestTargetInput & {
+      readonly until?: PullRequestWatchUntil | undefined;
+      readonly condition?: PullRequestWatchCondition | undefined;
+    },
     watching: boolean,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
@@ -618,16 +623,24 @@ const make = Effect.gen(function* () {
       });
     }
     const result = yield* watches
-      .setWatching({ threadId, target: input, watching, until: input.until })
+      .setWatching({
+        threadId,
+        target: input,
+        watching,
+        until: input.until,
+        condition: input.condition,
+      })
       .pipe(
         Effect.map((result) =>
           result.state !== undefined
             ? { ...result, next: alreadyEndedWatchNext(result.state) }
-            : result.checksState === "passing"
-              ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
-              : result.snoozedUntil !== undefined
-                ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
-                : result,
+            : input.condition !== undefined
+              ? { ...result, next: CONDITION_WATCH_NEXT }
+              : result.checksState === "passing"
+                ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
+                : result.snoozedUntil !== undefined
+                  ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
+                  : result,
         ),
         Effect.catchTags({
           PullRequestWatchThreadNotFoundError: (error) =>

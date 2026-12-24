@@ -1352,7 +1352,11 @@ describe("evaluatePullRequestWatch", () => {
       review("dave", "2026-10-02T12:05:00Z", "DISMISSED"),
       remark("erin", "2026-10-02T12:06:00Z", "LGTM"),
     ]);
-    assert.deepEqual(reviewers, { approved: ["carol", "alice"], changesRequested: ["bob"] });
+    assert.deepEqual(reviewers, {
+      approved: ["carol", "alice"],
+      changesRequested: ["bob"],
+      changesRequestedAt: "2026-10-02T12:04:00Z",
+    });
   });
 
   it("says where the review and merge stand on every wake", () => {
@@ -1600,6 +1604,7 @@ describe("pullRequestWatchMessage", () => {
       standing: standing(),
       report: {
         changes: [{ kind: "checks-passed", count: 8, required: true }],
+        gate: { checks: [], required: true, passed: true },
         next: watch(),
         exhausted: false,
       },

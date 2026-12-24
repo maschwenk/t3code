@@ -368,6 +368,19 @@ it.effect("reviews a pull request watch and names the pull request when it looks
       yield* reviews.reviewDue;
       expect(world.reviews).toHaveLength(2);
       expect(world.reviews[1]?.previousWarning).toBeNull();
+
+      // A watch with a condition owes its agent one wake, so a review never adds another.
+      world.pullRequestThreads = watching({
+        ...link,
+        watch: {
+          ...link.watch!,
+          startedAt: "1970-01-01T01:02:00.000Z",
+          condition: { anyOf: ["checks-passed"] },
+        },
+      });
+      yield* TestClock.adjust("40 minutes");
+      yield* reviews.reviewDue;
+      expect(world.reviews).toHaveLength(2);
     }),
   ),
 );

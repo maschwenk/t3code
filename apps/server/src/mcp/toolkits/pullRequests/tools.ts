@@ -24,7 +24,9 @@ import {
   PullRequestReviewGuideRun,
 } from "@t3tools/contracts/pullRequestReviewGuide";
 import { SourceControlFailureReason } from "@t3tools/contracts/sourceControl";
+import { isIsoWithOffset } from "@t3tools/contracts/scheduledTask";
 import {
+  PullRequestWatchCondition,
   PullRequestWatchUntil,
   ThreadPullRequestLinkSource,
 } from "@t3tools/contracts/threadPullRequest";
@@ -381,6 +383,9 @@ export const snoozedUnwatchNext = (snoozedUntil: string) =>
 export const CHECKS_ALREADY_PASSED_WATCH_NEXT =
   "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes.";
 
+export const CONDITION_WATCH_NEXT =
+  "End your turn. T3 wakes you once, even if the condition already holds.";
+
 export const ThreadPullRequestEntry = Schema.Struct({
   ...PullRequestIdentity,
   source: ThreadPullRequestLinkSource,
@@ -504,6 +509,21 @@ const UnwatchPullRequestInput = Schema.Struct({
 
 const WatchPullRequestInput = Schema.Struct({
   ...UnwatchPullRequestInput.fields,
+  condition: Schema.optional(
+    Schema.Struct({
+      anyOf: PullRequestWatchCondition.fields.anyOf,
+      deadline: Schema.optional(
+        Schema.String.check(
+          Schema.makeFilter(
+            (value) => isIsoWithOffset(value) || "Expected an ISO date and time with an offset.",
+          ),
+        ),
+      ),
+    }).annotate({
+      description:
+        "Wakes when any outcome holds on the current head, or at the deadline (ISO time with offset). Checks means required ones.",
+    }),
+  ),
   until: Schema.optional(
     PullRequestWatchUntil.annotate({
       description:
@@ -514,7 +534,7 @@ const WatchPullRequestInput = Schema.Struct({
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for this thread, linking it if needed. If the result's `current` already unblocks you, act now, else end your turn. T3 wakes you on failed checks, passed required checks, new comments or reviews (approvals from the last 10 minutes count; a bot's all-clear waits for the next wake), conflicts, and once on merge or close unless you did it. Each wake states review and merge state. Handle old comments first; only new ones wake you. The watch stays on: don't call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+    "Watch an open PR for this thread, linking it if needed. If the result's `current` already unblocks you, act now, else end your turn. Waiting for something specific? Set `condition`: one wake with the evidence, then the watch ends. Otherwise T3 wakes you on failed checks, passed required checks, new comments or reviews (approvals from the last 10 minutes count; a bot's all-clear waits for the next wake), conflicts, and once on merge or close unless you did it, and the watch stays on: don't call this again on a wake. Each wake states review and merge state. Handle old comments first; only new ones wake you. A wake is not a merge decision. Check readiness yourself.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,

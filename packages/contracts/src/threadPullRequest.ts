@@ -84,6 +84,34 @@ export const ThreadPullRequestKey = Schema.Struct({
 });
 export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
 
+/**
+ * What a watch can wait for on the pull request's current head. "Checks" are the required ones, or
+ * every check where the host marks none as required.
+ */
+export const PullRequestWatchOutcome = Schema.Literals([
+  "checks-passed",
+  "checks-passed-and-approved",
+  "check-failed",
+  "changes-requested",
+  "left-merge-queue",
+  "merged-or-closed",
+]);
+export type PullRequestWatchOutcome = typeof PullRequestWatchOutcome.Type;
+
+/** The first outcome that holds, or the deadline, wakes the agent once and ends the watch. */
+export const PullRequestWatchCondition = Schema.Struct({
+  anyOf: Schema.Array(PullRequestWatchOutcome).check(Schema.isMinLength(1)),
+  deadline: Schema.optional(IsoDateTime),
+});
+export type PullRequestWatchCondition = typeof PullRequestWatchCondition.Type;
+
+export const ThreadPullRequestConditionMet = Schema.Struct({
+  outcome: Schema.Union([PullRequestWatchOutcome, Schema.Literal("deadline")]),
+  headSha: Schema.NullOr(TrimmedNonEmptyString),
+  at: IsoDateTime,
+});
+export type ThreadPullRequestConditionMet = typeof ThreadPullRequestConditionMet.Type;
+
 /** Keeps only the newest lines, so the thread record stays small. */
 export const ThreadPullRequestUntold = Schema.Struct({
   total: PositiveInt,
@@ -140,6 +168,20 @@ export const ThreadPullRequestWatch = Schema.Struct({
   pushedAt: Schema.optional(IsoDateTime),
   /** How long the watch holds its thread. Absent means until every check finished. */
   until: Schema.optional(Schema.Literal("merged")),
+  /** Wake once, for this, instead of on every change. */
+  condition: Schema.optional(
+    Schema.Struct({
+      ...PullRequestWatchCondition.fields,
+      /** What an earlier watch had told the agent by the time it set this, so it is not met by it. */
+      knownThrough: Schema.optional(IsoDateTime),
+      knownRemovalId: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+  /**
+   * The wake sent for the condition. The watch goes on until that wake's turn starts, so a wake
+   * waiting behind a busy agent is dropped or replaced when a later read no longer agrees.
+   */
+  met: Schema.optional(ThreadPullRequestConditionMet),
   /** Set on an ended watch when Stop cleared it, so the next turn is told once. */
   stoppedAt: Schema.optional(IsoDateTime),
 });

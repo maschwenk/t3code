@@ -75,6 +75,7 @@ import {
   ThreadPullRequestSnapshot,
   ThreadPullRequestStack,
   ThreadPullRequestWatch,
+  PullRequestWatchCondition,
   PullRequestWatchUntil,
 } from "./threadPullRequest.ts";
 import {
@@ -1789,6 +1790,8 @@ const MonitorPullRequestStamp = Schema.Struct({
   /** Null when the wake is not about one head, so a newer push does not outdate it. */
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   watchEnded: Schema.optional(Schema.Boolean),
+  /** Set on a condition's one wake: the `met.at` its watch must still have when the turn starts. */
+  conditionMetAt: Schema.optional(IsoDateTime),
   /** Set on a wake covering several pull requests. */
   section: Schema.optional(PullRequestWakeSection),
 });
@@ -4035,6 +4038,8 @@ export const OrchestrationV2Command = Schema.Union([
     watching: Schema.Boolean,
     /** With `watching`, sets how long the watch holds its thread; absent keeps the current one. */
     until: Schema.optional(PullRequestWatchUntil),
+    /** With `watching`, replaces any watch on the link with one that wakes once, for this. */
+    condition: Schema.optional(PullRequestWatchCondition),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
     checksPending: Schema.optional(Schema.Boolean),
     /**

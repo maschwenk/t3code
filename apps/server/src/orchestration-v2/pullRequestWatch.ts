@@ -55,6 +55,8 @@ function verdictOf(remark: PullRequestComment): Verdict | null {
 export interface PullRequestReviewers {
   readonly approved: ReadonlyArray<string>;
   readonly changesRequested: ReadonlyArray<string>;
+  /** When the newest of the standing change requests was made. */
+  readonly changesRequestedAt?: string;
 }
 
 /** Each reviewer's latest approval or change request; a dismissal clears it. */
@@ -62,15 +64,27 @@ export function pullRequestReviewers(
   remarks: ReadonlyArray<PullRequestComment>,
 ): PullRequestReviewers {
   const latest = new Map<string, Verdict>();
+  const verdictAt = new Map<string, string>();
   for (const remark of remarks.toSorted((left, right) =>
     left.createdAt.localeCompare(right.createdAt),
   )) {
     const verdict = verdictOf(remark);
-    if (verdict !== null && remark.author !== null) latest.set(remark.author.login, verdict);
+    if (verdict === null || remark.author === null) continue;
+    latest.set(remark.author.login, verdict);
+    verdictAt.set(remark.author.login, remark.createdAt);
   }
   const by = (verdict: Verdict) =>
     [...latest].flatMap(([login, latestVerdict]) => (latestVerdict === verdict ? [login] : []));
-  return { approved: by("approved"), changesRequested: by("changes-requested") };
+  const changesRequested = by("changes-requested");
+  const changesRequestedAt = changesRequested
+    .map((login) => verdictAt.get(login)!)
+    .toSorted()
+    .at(-1);
+  return {
+    approved: by("approved"),
+    changesRequested,
+    ...(changesRequestedAt !== undefined && { changesRequestedAt }),
+  };
 }
 
 export type PullRequestWatchChange =
@@ -92,11 +106,17 @@ export interface PullRequestWatchReport {
   readonly changes: ReadonlyArray<PullRequestWatchChange>;
   /** What earlier reads and this one kept quiet. A wake tells it, so `next` then drops it. */
   readonly untold?: ThreadPullRequestUntold | undefined;
+  /** The checks that decide "passed" on this read, whether or not that is news. */
+  readonly gate: {
+    readonly checks: ReadonlyArray<PullRequestCheck>;
+    readonly required: boolean;
+    readonly passed: boolean;
+  };
   readonly next: ThreadPullRequestWatch;
   readonly exhausted: boolean;
 }
 
-const isFailedCheck = (check: PullRequestCheck) =>
+export const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled";
 
 // A GitHub Actions job's URL extends its workflow run's URL; their names need not match.
@@ -339,7 +359,7 @@ function isRoutineBotRemark(remark: PullRequestComment): boolean {
 
 const commentUrl = (line: string) => / (https?:\/\/\S+#\S+)$/.exec(line)?.[1];
 
-function withUntold(
+export function withUntold(
   untold: ThreadPullRequestUntold | undefined,
   lines: ReadonlyArray<string>,
 ): ThreadPullRequestUntold | undefined {
@@ -660,6 +680,7 @@ export function evaluatePullRequestWatch(
   return {
     changes,
     ...(changes.length > 0 && untold !== undefined && { untold }),
+    gate: { checks: gate, required: required.length > 0, passed: passedNow && !unread },
     next: {
       startedAt: watch.startedAt,
       headSha,
@@ -684,6 +705,7 @@ export function evaluatePullRequestWatch(
       checksAwaitedSince,
       checksPending,
       ...(watch.until !== undefined && { until: watch.until }),
+      ...(watch.condition !== undefined && { condition: watch.condition }),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };
@@ -781,7 +803,7 @@ function snippet(body: string): string {
   return `${graphemePrefix(text, SNIPPET_LENGTH - 3)}...`;
 }
 
-function listed<T>(items: ReadonlyArray<T>, line: (item: T) => string): Array<string> {
+export function listed<T>(items: ReadonlyArray<T>, line: (item: T) => string): Array<string> {
   const lines = items.slice(0, LISTED_ITEMS).map(line);
   if (items.length > LISTED_ITEMS) lines.push(`  - and ${items.length - LISTED_ITEMS} more`);
   return lines;
@@ -803,7 +825,7 @@ const approvalLines = (
   ...(batch.total > batch.lines.length ? [`  - and ${batch.total - batch.lines.length} more`] : []),
 ];
 
-const failedCheckLine = (check: PullRequestCheck) =>
+export const failedCheckLine = (check: PullRequestCheck) =>
   `  - ${check.name}${check.status === "failure" ? "" : ` (${check.status})`}${check.url ? ` ${check.url}` : ""}`;
 
 function remarkLine(remark: PullRequestComment): string {
@@ -821,10 +843,13 @@ function remarkLine(remark: PullRequestComment): string {
 
 const UNTOLD_HEADING = "- Since the last update, without waking you:";
 
-function untoldLines(untold: ThreadPullRequestUntold | undefined): ReadonlyArray<string> {
+export function untoldLines(
+  untold: ThreadPullRequestUntold | undefined,
+  heading = UNTOLD_HEADING,
+): ReadonlyArray<string> {
   if (untold === undefined) return [];
   const earlier = untold.total - untold.lines.length;
-  return [UNTOLD_HEADING, ...(earlier > 0 ? [`  - ${earlier} earlier`] : []), ...untold.lines];
+  return [heading, ...(earlier > 0 ? [`  - ${earlier} earlier`] : []), ...untold.lines];
 }
 
 /** The quiet news a watch message tells, so replacing or dropping it unread loses none. */
@@ -876,6 +901,17 @@ function changeLines(
         `- It was removed from the merge queue without merging${change.reason === null ? "" : `: ${change.reason}`}.`,
       ];
   }
+}
+
+/** One line per item, for news kept until a later wake. */
+export function newsLines(
+  change: PullRequestWatchChange,
+  context: { readonly baseBranch: string; readonly commit: string },
+): ReadonlyArray<string> {
+  if (change.kind === "remarks") return change.remarks.map(remarkLine);
+  const [headline = "", ...items] = changeLines(change, context);
+  const names = items.map((item) => item.replace(/^ +- /, "").replace(/ https?:\/\/\S+$/, ""));
+  return [`  ${headline}${names.length > 0 ? ` ${names.join(", ")}` : ""}`];
 }
 
 const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
@@ -972,7 +1008,7 @@ function mergeStanding(standing: PullRequestStanding): string {
 
 const STANDING_HEADING = "Where it stands now:";
 
-function standingLines(standing: PullRequestStanding): ReadonlyArray<string> {
+export function standingLines(standing: PullRequestStanding): ReadonlyArray<string> {
   return [
     "",
     STANDING_HEADING,
