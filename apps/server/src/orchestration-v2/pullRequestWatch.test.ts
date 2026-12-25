@@ -1092,8 +1092,136 @@ describe("evaluatePullRequestWatch", () => {
       true,
     ],
     [
+      "a workflow comment counting zero",
+      { login: "github-actions", body: "142 passed, 0 failed, 0 type errors. No lint warnings." },
+      false,
+    ],
+    [
+      "a workflow table of zeros",
+      {
+        login: "github-actions",
+        body: "| Suite | Passed | Failed | Warnings |\n| --- | ---: | ---: | ---: |\n| Unit | 50 | 0 | 0 |",
+      },
+      false,
+    ],
+    [
+      "a workflow table with a failure",
+      {
+        login: "github-actions",
+        body: "| Suite | Passed | Failed |\n| --- | ---: | ---: |\n| Unit | 50 | 0 |\n| Browser | 9 | 3 |",
+      },
+      true,
+    ],
+    [
+      "a workflow table with no new failures",
+      {
+        login: "github-actions",
+        body: "| Result | main | This PR | Difference |\n| :-: | :-: | :-: | :-: |\n| Failed | 24 | 24 | 0 |",
+      },
+      false,
+    ],
+    [
+      "a workflow table with a new failure",
+      {
+        login: "github-actions",
+        body: "| Result | main | This PR | Difference |\n| :-: | :-: | :-: | :-: |\n| Failed | 24 | 25 | +1 |",
+      },
+      true,
+    ],
+    [
+      "a workflow table with a failed status",
+      { login: "github-actions", body: "| Job | Result |\n| --- | --- |\n| Browser | failure |" },
+      true,
+    ],
+    [
+      "a workflow comment naming a suite",
+      { login: "github-actions", body: "Tests started: `regression`, `error-pages`" },
+      false,
+    ],
+    [
+      "a workflow comment about a fixed problem",
+      { login: "github-actions", body: "The earlier warning is resolved." },
+      false,
+    ],
+    [
+      "a clean review with a count of zero",
+      { body: `No issues found.\n\n${LONG}\n\n0 type errors, 3 comments resolved.` },
+      false,
+    ],
+    [
+      "a clean review with a bold failed section",
+      { body: `No issues found.\n\n${LONG}\n\n**Smoke tests failed**\n\nSee the log.` },
+      true,
+    ],
+    [
+      "a clean review with a collapsed failed section",
+      {
+        body: `No issues found.\n\n${LONG}\n\n<details>\n<summary><b>Smoke tests</b> failed</summary>\n\nSee the log.\n\n</details>`,
+      },
+      true,
+    ],
+    [
+      "a clean review that asks for a change",
+      { body: `No issues found.\n\n${LONG} The stale entry should be removed before merging.` },
+      true,
+    ],
+    [
+      "an approval that suggests a change",
+      { ...APPROVED, body: "Approved with one caveat: consider adding a null guard." },
+      true,
+    ],
+    [
+      "an approval that asks for a test",
+      { ...APPROVED, body: "LGTM, though you should add a rollback test." },
+      true,
+    ],
+    [
+      "an approval with a nit",
+      { ...APPROVED, body: "Approved.\n\nNit: the name is misleading." },
+      true,
+    ],
+    [
+      "an approval asking for a reaction",
+      {
+        ...APPROVED,
+        body: "Approved. Please react with 👍 or 👎, or tag the bot to review again.",
+      },
+      false,
+    ],
+    [
+      "an approval with nothing to do",
+      { ...APPROVED, body: "Approved. No nits, and nothing to fix before merging." },
+      false,
+    ],
+    [
+      "a long coverage report",
+      { login: "github-actions", body: `## Coverage report\n\n${LONG.repeat(250)}` },
+      false,
+    ],
+    [
+      "a workflow comment titled for a check",
+      { login: "github-actions", body: "## Regression check\n\nEvery run is within the limit." },
+      false,
+    ],
+    [
+      "a workflow comment titled for a failure",
+      { login: "github-actions", body: "## Backend test failures\n\nSee the run." },
+      true,
+    ],
+    [
+      "a workflow table naming an error file",
+      { login: "github-actions", body: "| File | Lines |\n| --- | --- |\n| src/errors.ts | 90% |" },
+      false,
+    ],
+    ["a workflow count of several", { login: "github-actions", body: "Found 3 error(s)" }, true],
+    [
+      "a clean review naming a status code",
+      { body: `No issues found.\n\n${LONG}\n\nIt explains the 404 failure and the retry.` },
+      false,
+    ],
+    [
       "a comment too long to scan",
-      { login: "github-actions", body: `Report\n${LONG.repeat(250)}` },
+      { login: "github-actions", body: `Report\n${LONG.repeat(900)}` },
       true,
     ],
     ["another bot's comment", { body: "Preview is ready." }, true],
