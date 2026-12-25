@@ -59,6 +59,7 @@ import {
   type PullRequestReviewers,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  withoutUntold,
 } from "./pullRequestWatch.ts";
 
 /**
@@ -280,6 +281,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
     left.reportedPreMergeFailures?.remarkId === right.reportedPreMergeFailures?.remarkId &&
     left.reportedPreMergeFailures?.digest === right.reportedPreMergeFailures?.digest &&
+    left.untold?.total === right.untold?.total &&
+    (left.untold?.lines ?? []).join("\n") === (right.untold?.lines ?? []).join("\n") &&
     left.conflicting === right.conflicting &&
     left.rebaseRequired === right.rebaseRequired &&
     left.mergeQueueRemovalId === right.mergeQueueRemovalId &&
@@ -658,9 +661,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           groupKey,
           target,
           next: null,
+          endedWatch: withoutUntold(target.watch),
           wake: pullRequestWatchEndMessage({
             number: target.link.number,
             url: target.link.url,
+            untold: target.watch.untold,
             detail,
           }),
           reason,

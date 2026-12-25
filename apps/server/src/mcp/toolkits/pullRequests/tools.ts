@@ -507,14 +507,14 @@ const WatchPullRequestInput = Schema.Struct({
   until: Schema.optional(
     PullRequestWatchUntil.annotate({
       description:
-        'How long this thread stays working. Omit to keep the current value; a new watch starts at "checks". "checks": until checks finish, for a PR you hand to the user. "merged": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval.',
+        'How long this thread stays working. Omit to keep the current value (new watch: "checks"). "checks": until checks finish, for a PR you hand to the user. "merged": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval.',
     }),
   ),
 });
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for this thread, linking it if needed. If the result's `current` state already unblocks you, act now. Otherwise end your turn. T3 wakes you on failed checks, passed required checks, new comments or reviews (approvals from the last 10 minutes count), conflicts, and once on merge or close unless you did it via CLI. Each wake states the review decision and merge state. Handle old comments first; only new ones wake you. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+    "Watch an open PR for this thread, linking it if needed. If the result's `current` already unblocks you, act now, else end your turn. T3 wakes you on failed checks, passed required checks, new comments or reviews (approvals from the last 10 minutes count; a bot's all-clear waits for the next wake), conflicts, and once on merge or close unless you did it. Each wake states review and merge state. Handle old comments first; only new ones wake you. The watch stays on: don't call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,

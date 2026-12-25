@@ -128,7 +128,9 @@ import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
+  joinUntold,
   type PullRequestWatchWake,
+  untoldIn,
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -1551,6 +1553,37 @@ function currentPullRequestWatchWake(
 
 function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
   return stamp;
+}
+
+/** Puts the quiet news of a wake dropped unread back on its watches, for the next wake. */
+function owedUntoldEvents(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  run: OrchestrationV2Run,
+  now: DateTime.Utc,
+): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
+  const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  const dropped = monitorPullRequestStamps(message?.notification?.source).filter((stamp) =>
+    isStalePullRequestWatchStamp(projection, stamp),
+  );
+  return threadPullRequestsOf(projection.thread).flatMap((link) => {
+    const { watch } = link;
+    const stamp = dropped.find(
+      (candidate) =>
+        threadPullRequestKeysEqual(link, candidate) &&
+        watch?.startedAt === candidate.watchStartedAt,
+    );
+    const untold = stamp && untoldIn(stamp.section?.text ?? message?.text ?? "");
+    if (watch === undefined || untold === undefined) return [];
+    return [
+      {
+        type: "thread.pull-request-link-updated" as const,
+        threadId: run.threadId,
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: now,
+        payload: { ...link, watch: { ...watch, untold: joinUntold(untold, watch.untold) } },
+      },
+    ];
+  });
 }
 
 function queuedRunCancellationEvents(
@@ -3133,9 +3166,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedQueuedRun !== undefined &&
         isStalePullRequestWatchWake(projection, storedQueuedRun)
       ) {
-        yield* writeSystemEvents(
-          queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
-        );
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents([
+          ...queuedRunCancellationEvents(projection, storedQueuedRun, now),
+          ...owedUntoldEvents(projection, storedQueuedRun, now),
+        ]);
         projection = yield* readCommandProjection(threadId, recentRuns);
         storedQueuedRun = nextQueuedRun(projection);
       }
@@ -3156,6 +3191,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: { ...currentWake, updatedAt: now },
           },
+          ...owedUntoldEvents(projection, storedQueuedRun, now),
         ]);
         const runId = storedQueuedRun.id;
         projection = yield* readCommandProjection(threadId, recentRuns);
@@ -6786,6 +6822,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                         conflicting: existing.endedWatch.conflicting,
                         rebaseRequired: existing.endedWatch.rebaseRequired,
                         reportedPreMergeFailures: existing.endedWatch.reportedPreMergeFailures,
+                        untold: existing.endedWatch.untold,
                       }),
                       awaitingBaseline: existing.endedWatch
                         ? existing.endedWatch.awaitingBaseline

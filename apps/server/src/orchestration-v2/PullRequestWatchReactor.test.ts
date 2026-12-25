@@ -1610,6 +1610,18 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     }),
   );
 
+  /** A routine comment, which never wakes the agent by itself. */
+  const workflowComment = (body: string, createdAt: DateTime.Utc): PullRequestComment => ({
+    id: `workflow-${DateTime.formatIso(createdAt)}`,
+    kind: "issue-comment",
+    author: { login: "github-actions", name: null, avatarUrl: null, isBot: true },
+    body,
+    createdAt: DateTime.formatIso(createdAt),
+    url: `https://github.com/pingdotgg/t3code/pull/7#workflow-${DateTime.formatIso(createdAt)}`,
+    path: null,
+    reviewState: null,
+  });
+
   const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make(`pr-wake-${name}`);
@@ -1670,13 +1682,23 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       const { threadId, key } = yield* createWatchedThread("approval-batches");
       let headSha = "aaaaaaaaaa";
       let checks: PullRequestDetail["checks"] = [];
+      let comments: ReadonlyArray<PullRequestComment> = [];
       const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
             layerWatchSource({
-              watchFingerprint: () => Effect.succeed({ status: headSha, remarks: "" }),
+              watchFingerprint: () =>
+                Effect.sync(() => ({ status: headSha, remarks: `${comments.length}` })),
+              activity: () =>
+                Effect.sync(() => ({
+                  comments,
+                  commentCount: comments.length,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                })),
               detail: () =>
                 Effect.sync(() => ({
                   ...watchedPullRequestDetail({
@@ -1697,11 +1719,18 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         description: null,
         url: null,
       });
+      const quietly = Effect.fnUntraced(function* (body: string) {
+        yield* TestClock.adjust("1 second");
+        comments = [...comments, workflowComment(body, yield* DateTime.now)];
+        yield* reactor.sweep;
+      });
       // Keep the first notification active while the next two arrive in separate sweeps.
       checks = [approval("Build")];
       yield* reactor.sweep;
+      yield* quietly("Preview one is ready.");
       checks = [approval("Test")];
       yield* reactor.sweep;
+      yield* quietly("Preview two is ready.");
       checks = [approval("Test"), approval("Preview")];
       yield* reactor.sweep;
       const notices = Effect.map(
@@ -1722,6 +1751,11 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.include(pending[1]!.text, "Test");
       assert.include(pending[1]!.text, "Preview");
       assert.notInclude(pending[1]!.text, "Build");
+      // Quiet news each wake carried is told once, in the one they became.
+      const quiet =
+        '- Since the last update, without waking you:\n  - github-actions: "Preview one';
+      assert.lengthOf(pending[1]!.text.split(quiet), 2);
+      assert.include(pending[1]!.text, '  - github-actions: "Preview two is ready."');
 
       checks = Array.from({ length: 28 }, (_, index) => approval(`Job ${index}`));
       yield* reactor.sweep;
@@ -1840,6 +1874,236 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.equal(yield* runOf("raced"), undefined);
       yield* read("bbbbbbbbbb");
       assert.equal((yield* runOf("wake"))?.status, "cancelled");
+    }),
+  );
+
+  /** A watched pull request on a fake host, read by the real reactor into the real store. */
+  const watchedHost = Effect.fnUntraced(function* (name: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make(`pr-host-${name}`);
+    const projectId = ProjectId.make(`${threadId}-project`);
+    const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}-create`),
+      threadId,
+      projectId,
+      title: "Watch",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: process.cwd(),
+    });
+    const host = {
+      detail: { headSha: "aaaaaaaaaa", checks: [] } as Partial<PullRequestDetail>,
+      comments: [] as Array<PullRequestComment>,
+    };
+    let revision = 0;
+    const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerWatchSource({
+            detail: () =>
+              Effect.sync(() => ({
+                ...watchedPullRequestDetail({
+                  projectId,
+                  number: key.number,
+                  at: "2026-10-02T12:00:00.000Z",
+                }),
+                ...host.detail,
+              })),
+            activity: () =>
+              Effect.succeed({
+                comments: host.comments,
+                commentCount: host.comments.length,
+                commentsTruncated: false,
+                reviewThreads: [],
+                commits: [],
+              }),
+            watchFingerprint: () =>
+              Effect.sync(() => ({ status: `${revision}`, remarks: `${revision}` })),
+          }),
+        ),
+      ),
+    );
+    const link = Effect.map(
+      orchestrator.getThreadShell(threadId),
+      (thread) => thread?.pullRequests?.[0],
+    );
+    let commands = 0;
+    const commandId = () => CommandId.make(`${threadId}-${++commands}`);
+    const runs = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs, messages }) =>
+      runs.flatMap((run) => {
+        const message = messages.find((candidate) => candidate.id === run.userMessageId);
+        return message?.notification === undefined
+          ? []
+          : [{ run, status: run.status, text: message.text, notification: message.notification }];
+      }),
+    );
+    return {
+      host,
+      link,
+      runs,
+      /** Changes the host, then lets the next two-minute sweep read it. */
+      step: Effect.fnUntraced(function* (change: () => void = () => {}, minutes = 2) {
+        change();
+        revision++;
+        yield* TestClock.adjust(`${minutes} minutes`);
+        yield* reactor.sweep;
+      }),
+      watch: () =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: commandId(),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/7", source: "agent" },
+        }),
+      unwatch: Effect.suspend(() =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: commandId(),
+          threadId,
+          ...key,
+          watching: false,
+        }),
+      ),
+      push: Effect.suspend(() =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: commandId(),
+          threadId,
+          afterPush: true,
+        }),
+      ),
+      /** Gives the agent a turn, so wakes queue behind it. */
+      work: Effect.suspend(() => {
+        const id = commandId();
+        return orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: id,
+          threadId,
+          messageId: MessageId.make(id),
+          text: "work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+      }),
+      /** Ends every turn that is not waiting, and waits for the queue to settle after it. */
+      endTurns: Effect.gen(function* () {
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const now = yield* DateTime.now;
+        for (const run of runs) {
+          if (run.status === "queued" || run.completedAt !== null) continue;
+          const id = commandId();
+          yield* eventSink.commitCommand({
+            commandId: id,
+            threadId,
+            commandType: "provider-runtime.reconcile",
+            acceptedAt: now,
+            events: [
+              {
+                id: EventId.make(id),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", completedAt: now },
+              },
+            ],
+            effects: [],
+          });
+        }
+        // Resuming the queue takes the same thread lock as the reaction to the ended turn.
+        yield* orchestrator.dispatch({ type: "queue.resume", commandId: commandId(), threadId });
+      }),
+    };
+  });
+
+  const requiredCheck = (
+    name: string,
+    status: PullRequestDetail["checks"][number]["status"],
+    required = true,
+  ) => ({
+    name,
+    status,
+    description: null,
+    url: `https://ci.example/${name}`,
+    required,
+  });
+
+  it.effect.each([
+    "the next wake",
+    "the merge notice",
+    "a new watch",
+    "a wake replaced after a push",
+  ] as const)("tells quiet bot news once, in %s", (where) =>
+    Effect.gen(function* () {
+      const pr = yield* watchedHost(`quiet-${where.replaceAll(" ", "-")}`);
+      const { host } = pr;
+      const checks = (status: "pending" | "failure") => [requiredCheck("build", status)];
+      const told = Effect.map(pr.runs, (wakes) =>
+        wakes.filter(
+          ({ status, text }) => status !== "cancelled" && text.includes("Preview is ready."),
+        ),
+      );
+      host.detail = { headSha: "aaaaaaaaaa", checks: checks("pending") };
+      yield* pr.watch();
+      yield* pr.step();
+      const now = yield* DateTime.now;
+      yield* pr.step(() => {
+        host.comments = [workflowComment("Preview is ready.", now)];
+      });
+      assert.deepEqual(yield* pr.runs, []);
+
+      if (where === "a new watch") {
+        yield* pr.unwatch;
+        yield* pr.watch();
+      }
+      if (where === "a wake replaced after a push") {
+        yield* pr.work;
+        yield* pr.step(() => {
+          host.detail = { headSha: "aaaaaaaaaa", checks: checks("failure") };
+        });
+        assert.lengthOf(yield* told, 1);
+        // The agent pushes a fix, so the queued failure is dropped with the news it carried.
+        yield* pr.push;
+        yield* pr.step(() => {
+          host.detail = { headSha: "bbbbbbbbbb", checks: checks("pending") };
+        });
+        yield* pr.endTurns;
+        assert.deepEqual(yield* told, []);
+      }
+      yield* pr.step(() => {
+        host.detail =
+          where === "the merge notice"
+            ? { state: "merged" }
+            : { ...host.detail, checks: checks("failure") };
+      });
+      const wakes = yield* told;
+      assert.lengthOf(wakes, 1);
+      assert.include(
+        wakes[0]!.text,
+        '- Since the last update, without waking you:\n  - github-actions: "Preview is ready."',
+      );
+      // Told news stays told when the pull request is watched again.
+      yield* pr.endTurns;
+      yield* pr.unwatch;
+      yield* pr.watch();
+      yield* pr.step(() => {
+        host.detail = { headSha: "cccccccccc", checks: checks("failure") };
+      });
+      assert.lengthOf(yield* told, 1);
     }),
   );
 

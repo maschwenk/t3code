@@ -84,6 +84,10 @@ const remark = (
 
 const noRemarks: ReadonlyArray<PullRequestComment> = [];
 
+/** Prose that ends past the part of a comment a wake shows. */
+const LONG = "This describes what was checked, commit by commit. ".repeat(6).trim();
+const APPROVED = { kind: "review", reviewState: "APPROVED" } as const;
+
 const review = (login: string, createdAt: string, reviewState: string): PullRequestComment => ({
   id: `${login}-${reviewState}-${createdAt}`,
   kind: "review",
@@ -1029,6 +1033,277 @@ describe("evaluatePullRequestWatch", () => {
     const report = evaluatePullRequestWatch(watch(), detail(), comments);
     assert.deepEqual(report.changes, [{ kind: "remarks", remarks: comments.slice(2) }]);
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
+  });
+
+  it.each([
+    ["an approval", { kind: "review", reviewState: "APPROVED", body: "" }, false],
+    ["a change request", { kind: "review", reviewState: "CHANGES_REQUESTED", body: "" }, true],
+    [
+      "a clean review",
+      { body: "<!-- id -->\n### Review complete · No findings\n\nPasses." },
+      false,
+    ],
+    ["a clean review in prose", { body: "Didn't find any major issues. Nice work!" }, false],
+    ["a review with findings", { body: "### Review complete · 2 findings\n\nNo bugs." }, true],
+    ["a half-clean review", { body: "No security issues. 1 correctness issue below." }, true],
+    ["a request naming errors", { body: "Please fix this.\n\nMake sure no errors leak." }, true],
+    ["missing tests", { body: "There are no tests for error handling." }, true],
+    ["an inline comment", { kind: "review-comment", body: "No issues here." }, true],
+    [
+      "a clean review whose later section is not",
+      { body: `### Security: no issues found\n\n${LONG}\n\n### Correctness: 2 blocking issues` },
+      true,
+    ],
+    [
+      "a clean review with a failed section",
+      { body: `No issues found.\n\n${LONG}\n\n## Tests failed\n\nSee the log.` },
+      true,
+    ],
+    [
+      "a clean review of a change to error handling",
+      { body: `No issues found.\n\n${LONG}\n\nFailed uploads retry; adds a regression test.` },
+      false,
+    ],
+    [
+      "a clean review listing kinds",
+      { body: "Reviewed: no bugs, regressions or warnings." },
+      false,
+    ],
+    [
+      "an approval with an issue",
+      { ...APPROVED, body: "Approved, but 1 minor issue: missing null check in foo.ts" },
+      true,
+    ],
+    ["an approval with a request", { ...APPROVED, body: "LGTM. Please add a test." }, true],
+    ["an approval with a note", { ...APPROVED, body: `Approved.\n\n${LONG}` }, false],
+    ["a workflow comment", { login: "github-actions", body: "Preview is ready." }, false],
+    ["a size report", { login: "github-actions", body: "Size increased by 180 B." }, false],
+    ["a failing workflow comment", { login: "github-actions", body: "Deploy failed." }, true],
+    [
+      "a workflow comment that fails further down",
+      { login: "github-actions", body: `## Verification report\n\n${LONG}\n\nSmoke test failed.` },
+      true,
+    ],
+    ["a workflow warning", { login: "github-actions", body: "⚠️ Possible conflict" }, true],
+    ["a workflow regression", { login: "github-actions", body: "1 benchmark regressed" }, true],
+    [
+      "a workflow limit",
+      { login: "github-actions", body: "This exceeds the size threshold." },
+      true,
+    ],
+    [
+      "a workflow comment counting zero",
+      { login: "github-actions", body: "142 passed, 0 failed, 0 type errors. No lint warnings." },
+      false,
+    ],
+    [
+      "a workflow table of zeros",
+      {
+        login: "github-actions",
+        body: "| Suite | Passed | Failed | Warnings |\n| --- | ---: | ---: | ---: |\n| Unit | 50 | 0 | 0 |",
+      },
+      false,
+    ],
+    [
+      "a workflow table with a failure",
+      {
+        login: "github-actions",
+        body: "| Suite | Passed | Failed |\n| --- | ---: | ---: |\n| Unit | 50 | 0 |\n| Browser | 9 | 3 |",
+      },
+      true,
+    ],
+    [
+      "a workflow table with no new failures",
+      {
+        login: "github-actions",
+        body: "| Result | main | This PR | Difference |\n| :-: | :-: | :-: | :-: |\n| Failed | 24 | 24 | 0 |",
+      },
+      false,
+    ],
+    [
+      "a workflow table with a new failure",
+      {
+        login: "github-actions",
+        body: "| Result | main | This PR | Difference |\n| :-: | :-: | :-: | :-: |\n| Failed | 24 | 25 | +1 |",
+      },
+      true,
+    ],
+    [
+      "a workflow table with a failed status",
+      { login: "github-actions", body: "| Job | Result |\n| --- | --- |\n| Browser | failure |" },
+      true,
+    ],
+    [
+      "a workflow comment naming a suite",
+      { login: "github-actions", body: "Tests started: `regression`, `error-pages`" },
+      false,
+    ],
+    [
+      "a workflow comment about a fixed problem",
+      { login: "github-actions", body: "The earlier warning is resolved." },
+      false,
+    ],
+    [
+      "a clean review with a count of zero",
+      { body: `No issues found.\n\n${LONG}\n\n0 type errors, 3 comments resolved.` },
+      false,
+    ],
+    [
+      "a clean review with a bold failed section",
+      { body: `No issues found.\n\n${LONG}\n\n**Smoke tests failed**\n\nSee the log.` },
+      true,
+    ],
+    [
+      "a clean review with a collapsed failed section",
+      {
+        body: `No issues found.\n\n${LONG}\n\n<details>\n<summary><b>Smoke tests</b> failed</summary>\n\nSee the log.\n\n</details>`,
+      },
+      true,
+    ],
+    [
+      "a clean review that asks for a change",
+      { body: `No issues found.\n\n${LONG} The stale entry should be removed before merging.` },
+      true,
+    ],
+    [
+      "an approval that suggests a change",
+      { ...APPROVED, body: "Approved with one caveat: consider adding a null guard." },
+      true,
+    ],
+    [
+      "an approval that asks for a test",
+      { ...APPROVED, body: "LGTM, though you should add a rollback test." },
+      true,
+    ],
+    [
+      "an approval with a nit",
+      { ...APPROVED, body: "Approved.\n\nNit: the name is misleading." },
+      true,
+    ],
+    [
+      "an approval asking for a reaction",
+      {
+        ...APPROVED,
+        body: "Approved. Please react with 👍 or 👎, or tag the bot to review again.",
+      },
+      false,
+    ],
+    [
+      "an approval with nothing to do",
+      { ...APPROVED, body: "Approved. No nits, and nothing to fix before merging." },
+      false,
+    ],
+    [
+      "a long coverage report",
+      { login: "github-actions", body: `## Coverage report\n\n${LONG.repeat(250)}` },
+      false,
+    ],
+    [
+      "a workflow comment titled for a check",
+      { login: "github-actions", body: "## Regression check\n\nEvery run is within the limit." },
+      false,
+    ],
+    [
+      "a workflow comment titled for a failure",
+      { login: "github-actions", body: "## Backend test failures\n\nSee the run." },
+      true,
+    ],
+    [
+      "a workflow table naming an error file",
+      { login: "github-actions", body: "| File | Lines |\n| --- | --- |\n| src/errors.ts | 90% |" },
+      false,
+    ],
+    ["a workflow count of several", { login: "github-actions", body: "Found 3 error(s)" }, true],
+    [
+      "a clean review naming a status code",
+      { body: `No issues found.\n\n${LONG}\n\nIt explains the 404 failure and the retry.` },
+      false,
+    ],
+    [
+      "a comment too long to scan",
+      { login: "github-actions", body: `Report\n${LONG.repeat(900)}` },
+      true,
+    ],
+    ["another bot's comment", { body: "Preview is ready." }, true],
+    ["a person's approval", { kind: "review", reviewState: "APPROVED", isBot: false }, true],
+    ["a person's clean review", { body: "No issues, looks good.", isBot: false }, true],
+  ] as const)("wakes for %s from a bot only when it can be acted on", (_, input, wakes) => {
+    const {
+      login = "review-bot",
+      isBot = true,
+      ...overrides
+    } = {
+      login: undefined,
+      isBot: undefined,
+      ...input,
+    };
+    const comment: PullRequestComment = {
+      ...remark(login, "2026-10-02T12:05:00Z"),
+      kind: "issue-comment",
+      path: null,
+      ...overrides,
+      author: { login, name: null, avatarUrl: null, isBot },
+    };
+    const report = evaluatePullRequestWatch(watch(), detail(), [comment]);
+    assert.deepEqual(report.changes, wakes ? [{ kind: "remarks", remarks: [comment] }] : []);
+    // Read either way, so it never comes back as news.
+    assert.equal(report.next.remarksThrough, comment.createdAt);
+    assert.equal(report.next.untold?.total, wakes ? undefined : 1);
+  });
+
+  it("tells quiet bot news once, in the next wake, with an edited comment counted once", () => {
+    const summary = (minute: string, body: string): PullRequestComment => ({
+      ...remark("review-bot[bot]", "2026-10-02T12:01:00Z", body),
+      id: "summary",
+      kind: "issue-comment",
+      path: null,
+      editedAt: `2026-10-02T12:${minute}:00Z`,
+    });
+    const approval = {
+      ...review("review-bot[bot]", "2026-10-02T12:04:00Z", "APPROVED"),
+      url: "https://github.com/o/r/pull/1#approval",
+    };
+    const first = evaluatePullRequestWatch(watch(), detail(), [
+      summary("02", "No findings on the first commit."),
+    ]);
+    const second = evaluatePullRequestWatch(first.next, detail(), [
+      summary("03", "No findings on the second commit."),
+      approval,
+    ]);
+    assert.deepEqual([first.changes, second.changes, second.next.wakes], [[], [], 0]);
+    assert.equal(second.next.untold?.total, 2);
+
+    const failed = detail({ checks: [check("lint", "failure")] });
+    const third = evaluatePullRequestWatch(second.next, failed, noRemarks);
+    const text = wakeText(third, {});
+    assert.include(text, "- Since the last update, without waking you:");
+    assert.include(text, "No findings on the second commit.");
+    assert.include(text, "  - review-bot[bot]: APPROVED https://github.com/o/r/pull/1#approval");
+    assert.notInclude(text, "first commit");
+    assert.isUndefined(third.next.untold);
+  });
+
+  it("wakes for a bot's approval when the agent stays to merge and it was the one needed", () => {
+    const approval: PullRequestComment = review(
+      "review-bot[bot]",
+      "2026-10-02T12:04:00Z",
+      "APPROVED",
+    );
+    const changes = (
+      until: "merged" | undefined,
+      reviewDecision: Detail["reviewDecision"],
+      earlier: ReadonlyArray<PullRequestComment> = [],
+    ) =>
+      evaluatePullRequestWatch(watch(until && { until }), detail({ reviewDecision }), [
+        ...earlier,
+        approval,
+      ]).changes.length;
+    assert.deepEqual([changes(undefined, "approved"), changes("merged", "approved")], [0, 1]);
+    assert.equal(changes("merged", "review-required"), 0);
+    // A branch without a review rule has no decision, so the approval is all there is to wait for.
+    assert.deepEqual([changes(undefined, null), changes("merged", null)], [0, 1]);
+    const blocked = review("person", "2026-10-01T12:00:00Z", "CHANGES_REQUESTED");
+    assert.equal(changes("merged", null, [blocked]), 0);
   });
 
   // regression: an approval 90 seconds before watch_pull_request counted as old, and the

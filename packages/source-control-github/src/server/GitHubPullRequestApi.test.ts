@@ -2220,6 +2220,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
         }
         expect(mockedMeta).toHaveBeenCalledTimes(1);
         expect(variablesOf("PullRequestSchema")).toHaveLength(1);
+        // An unknown version may lack the merge rules, so they are not asked for.
+        for (const variables of variablesOf("query PullRequestCoreEnterprise")) {
+          expect(variables).toMatchObject({ required: false, mergeQueue: false });
+        }
       }),
   );
 
@@ -2277,6 +2281,71 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(variablesOf("updatePullRequestBranch(")).toHaveLength(1);
       expect(mockedMeta).toHaveBeenCalledTimes(1);
     }),
+  );
+
+  it.effect.each([
+    { version: "3.21.9", supported: false },
+    { version: "3.22.0", supported: true },
+    { version: "4.0.1", supported: true },
+  ])(
+    "asks Enterprise Server $version for required checks and merge queue removals: $supported",
+    ({ version, supported }) =>
+      Effect.gen(function* () {
+        const host = `rules-${version}.example.com`;
+        mockedMeta.mockReturnValue(
+          Effect.succeed(output("{}", false, false, { "x-github-enterprise-version": version })),
+        );
+        const checksPage = (name: string, endCursor: string | null) =>
+          coreResponse({
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: "SUCCESS",
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "StatusContext",
+                            context: name,
+                            state: "SUCCESS",
+                            targetUrl: null,
+                            createdAt: "2026-07-01T00:00:00Z",
+                            description: null,
+                          },
+                        ],
+                        pageInfo: { hasNextPage: endCursor !== null, endCursor },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          });
+        route(
+          ["query PullRequestCoreEnterprise", checksPage("first", "page-2")],
+          ["query PullRequestCheckContexts", checksPage("second", null)],
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const detail = yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
+        expect(detail.checks.map(({ name }) => name)).toEqual(["first", "second"]);
+        expect(variablesOf("query PullRequestCoreEnterprise")).toEqual([
+          expect.objectContaining({ required: supported, mergeQueue: supported }),
+        ]);
+        // Later pages of checks ask the same.
+        expect(variablesOf("query PullRequestCheckContexts")).toEqual([
+          expect.objectContaining({ required: supported, after: "page-2" }),
+        ]);
+
+        const read = yield* cli
+          .getPullRequestWatchFingerprint({ cwd: "/w", repository: "acme/web", host, number: 7 })
+          .pipe(Effect.exit, Effect.forkChild);
+        yield* TestClock.adjust("10 millis");
+        yield* Fiber.join(read);
+        expect(encodeJson(callAt(mockedExecute.mock.calls.length - 1))).toContain(
+          `"_0_mergeQueue":${supported}`,
+        );
+      }),
   );
 
   it.effect("omits cloud branch fields from GitHub Enterprise detail and write queries", () =>
