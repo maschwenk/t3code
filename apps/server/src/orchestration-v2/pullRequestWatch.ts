@@ -204,14 +204,14 @@ const BETWEEN =
 /** What a comment says is not wrong: a count of zero, or a problem it calls fixed. */
 const NOT_A_FAULT = new RegExp(
   `(?<![\\w.,/-])(?:no|zero|0) ${BETWEEN}${FAULT}(?:(?:, |,? (?:or|and) )${BETWEEN}${FAULT})*\\b` +
-    `|\\b${FAULT}(?:[:*]+ *\\**| *\\()(?:0|none)\\b` +
+    `|\\b${FAULT}(?:[:*]+(?: +\\**)?| *\\()(?:0|none)\\b` +
     `|\\b${FAULT}(?: (?:is|are|was|were|has|have|been|now|already))* (?:fixed|resolved)\\b`,
   "gi",
 );
 /** Trouble wherever it stands in a comment. A number after `#` or `-` names an issue. */
 const FLAGGED = new RegExp(
   `(?<![#\\w.,-])(?:1 ${BETWEEN}${FAULT}\\b|[1-9]\\d{0,3} ${BETWEEN}${FAULTS})` +
-    `|\\b${FAULT}(?:[:*]+ *\\**| *\\()[1-9]|:x:|:warning:|❌|🔴|⚠|🚨`,
+    `|\\b${FAULT}(?:[:*]+(?: +\\**)?| *\\()[1-9]|:x:|:warning:|❌|🔴|⚠|🚨`,
   "i",
 );
 // In both, a word inside a path such as `src/errors.ts` names a file.
