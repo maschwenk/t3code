@@ -8,7 +8,10 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
-import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import type {
+  PullRequestWatchCondition,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 import { describe, expect, it } from "@effect/vitest";
@@ -209,8 +212,11 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   return {
     commands,
     getThread: () => engine.getThreadShell(THREAD_ID),
-    setWatching: (watching: boolean, target: PullRequestTarget) =>
-      service.setWatching({ threadId: THREAD_ID, target, watching }),
+    setWatching: (
+      watching: boolean,
+      target: PullRequestTarget,
+      condition?: PullRequestWatchCondition,
+    ) => service.setWatching({ threadId: THREAD_ID, target, watching, condition }),
   };
 });
 
@@ -236,9 +242,12 @@ describe("PullRequestWatchService", () => {
         ];
         for (const [options, checksPending] of cases) {
           const harness = yield* makeHarness(options);
-          const result = yield* harness.setWatching(true, {
-            url: "https://github.com/t3tools/t3code/pull/9",
-          });
+          const condition: PullRequestWatchCondition = { anyOf: ["checks-passed"] };
+          const result = yield* harness.setWatching(
+            true,
+            { url: "https://github.com/t3tools/t3code/pull/9" },
+            condition,
+          );
           expect(result).toMatchObject({ number: 9, wasWatching: false });
           const commands = yield* Ref.get(harness.commands);
           expect(commands).toMatchObject([
@@ -247,6 +256,7 @@ describe("PullRequestWatchService", () => {
               number: 9,
               watching: true,
               link: { url: "https://github.com/t3tools/t3code/pull/9", source: "agent" },
+              condition,
             },
           ]);
           const [command] = commands;

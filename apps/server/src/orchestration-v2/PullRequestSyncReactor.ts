@@ -953,7 +953,9 @@ export const make = Effect.gen(function* () {
       if (isOrchestrationV2WorkActive(item.status) || !isPushCommand(item.input)) return;
       const threads = yield* projections.getThreadsWithPullRequests(threadId);
       const watching = threads.some((thread) =>
-        thread.pullRequests?.some((link) => link.watch !== undefined),
+        thread.pullRequests?.some(
+          (link) => link.watch !== undefined || link.endedWatch !== undefined,
+        ),
       );
       if (!watching) return;
       yield* engine.dispatch({

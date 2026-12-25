@@ -1008,6 +1008,10 @@ describe("PullRequestSyncReactor", () => {
           makeSyncThread("unread", {
             pullRequests: [makeLink(8, { state: "open" }, { watch })],
           }),
+          // The next watch, often set right after the push, starts from what this one knew.
+          makeSyncThread("unwatched", {
+            pullRequests: [makeLink(9, { state: "open" }, { endedWatch: watch })],
+          }),
         ],
       });
 
@@ -1019,6 +1023,7 @@ describe("PullRequestSyncReactor", () => {
         yield* Queue.offerAll(fixture.domainEvents, [
           commandRan(agentHeredoc, "git status && echo 'then git push'", undefined, "status"),
           commandRan(ThreadId.make("unread"), "git push", undefined, "unread-push"),
+          commandRan(ThreadId.make("unwatched"), "git push", undefined, "unwatched-push"),
           commandRan(
             agentHeredoc,
             "cat <<'EOF' > /tmp/msg && git push\nmsg\nEOF",
@@ -1030,6 +1035,7 @@ describe("PullRequestSyncReactor", () => {
         ]);
         for (const [threadId, item] of [
           [ThreadId.make("unread"), "unread-push"],
+          [ThreadId.make("unwatched"), "unwatched-push"],
           [agentHeredoc, "heredoc"],
           [agentPush, "push"],
           [agentStack, "stack"],

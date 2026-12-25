@@ -10,6 +10,7 @@ import type {
   PullRequestThreadCommentsResult,
 } from "@t3tools/contracts/pullRequest";
 import type {
+  ThreadPullRequestConditionMet,
   ThreadPullRequestLink,
   ThreadPullRequestWatch,
 } from "@t3tools/contracts/threadPullRequest";
@@ -28,6 +29,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
@@ -57,10 +59,21 @@ import {
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestReviewers,
   type PullRequestReviewers,
+  type PullRequestVerdictRemark,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  verdictOf,
   withoutUntold,
 } from "./pullRequestWatch.ts";
+import {
+  type ConditionEvidence,
+  conditionNews,
+  conditionUntold,
+  deadlinePassed,
+  pullRequestConditionMessage,
+  pullRequestConditionOutcome,
+  withLastOutcome,
+} from "./pullRequestWatchCondition.ts";
 
 /**
  * The pull requests a `pull_request_merge` call merges, or undefined for any other tool or an
@@ -134,6 +147,8 @@ interface PendingRemarks {
   readonly next: ProviderRemarkCursor;
   readonly seen: Set<string>;
   readonly comments: Map<string, PullRequestComment>;
+  /** Every verdict the scan read, new or not, without its text, to say who has approved. */
+  readonly reviews: Map<string, PullRequestVerdictRemark & Pick<PullRequestComment, "editedAt">>;
   readonly reviewThreads: ProviderChangeRequestActivity["reviewThreads"];
 }
 
@@ -180,6 +195,7 @@ type WatchEndReason =
   | "closed"
   | "unreadable"
   | "comment-limit"
+  | "condition"
   | "settled"
   | "moved"
   | "subagent"
@@ -194,6 +210,8 @@ interface WatchLife {
   readonly longestQuietMs: number;
   readonly wakes: number;
   readonly reads: number;
+  readonly readAt?: number;
+  readonly conditionMet?: boolean;
 }
 
 const lifeKeyOf = (threadId: string, link: ThreadPullRequestLink, watch: ThreadPullRequestWatch) =>
@@ -223,6 +241,9 @@ const checksFingerprint = (checks: PullRequestDetail["checks"]) =>
     .sort()
     .join("\n");
 
+const deadlineDue = (watch: ThreadPullRequestWatch, now: number) =>
+  (watch.met === undefined || watch.met.told === false) && deadlinePassed(watch, now);
+
 function planRead(
   group: WatchGroup,
   last: LastRead | undefined,
@@ -232,13 +253,14 @@ function planRead(
   if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
     return { detail: true, activity: true };
   }
-  // Nothing on the host changes when the no-checks deadline passes, or when a push to another
-  // branch clears a watch's answer, so either alone prompts a read.
+  // Nothing on the host changes when the no-checks deadline or a condition's own passes, or when a
+  // push to another branch clears a watch's answer, so each alone prompts a read.
   const checksDue = group.targets.some(
     ({ watch }) =>
       watch.checksPending === undefined ||
       (watch.checksAwaitedSince != null &&
-        now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS),
+        now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS) ||
+      deadlineDue(watch, now),
   );
   if (fingerprint === null) {
     const read =
@@ -268,6 +290,13 @@ const checksBeforeOf = ({ watch }: WatchTarget) => ({
   ...(watch.pushedAt !== undefined && { pushedAtBefore: watch.pushedAt }),
 });
 
+const untoldEqual = (
+  left: ThreadPullRequestWatch["untold"],
+  right: ThreadPullRequestWatch["untold"],
+) =>
+  left?.total === right?.total &&
+  (left?.lines ?? []).join("\n") === (right?.lines ?? []).join("\n");
+
 function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatch): boolean {
   return (
     left.startedAt === right.startedAt &&
@@ -281,8 +310,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
     left.reportedPreMergeFailures?.remarkId === right.reportedPreMergeFailures?.remarkId &&
     left.reportedPreMergeFailures?.digest === right.reportedPreMergeFailures?.digest &&
-    left.untold?.total === right.untold?.total &&
-    (left.untold?.lines ?? []).join("\n") === (right.untold?.lines ?? []).join("\n") &&
+    untoldEqual(left.untold, right.untold) &&
+    left.changeRequest?.id === right.changeRequest?.id &&
     left.conflicting === right.conflicting &&
     left.rebaseRequired === right.rebaseRequired &&
     left.mergeQueueRemovalId === right.mergeQueueRemovalId &&
@@ -290,7 +319,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.awaitingBaseline === right.awaitingBaseline &&
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
-    left.until === right.until
+    left.until === right.until &&
+    left.met?.at === right.met?.at
   );
 }
 
@@ -341,6 +371,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       longestQuietMs: 0,
       wakes: 0,
       reads: 0,
+      conditionMet: target.watch.met !== undefined && target.watch.met.told !== false,
     };
     lives.set(lifeKey(target), life);
     return life;
@@ -555,7 +586,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       // provider was removed), or the live watch would hold auto-settle forever. A thread that is
       // moving keeps it: the move ends the watch once it lands.
       Effect.catch((error) =>
-        item.reason === "merged" || item.reason === "closed"
+        item.reason === "merged" ||
+        item.reason === "closed" ||
+        item.next?.met?.outcome === "merged-or-closed"
           ? engine
               .getThreadShell(item.target.thread.id)
               .pipe(
@@ -643,6 +676,85 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
   });
 
+  /** Records a conditional watch's read, with its one wake when an outcome first holds. */
+  const settleCondition = Effect.fn("PullRequestWatchReactor.settleCondition")(function* (
+    groupKey: string,
+    target: WatchTarget,
+    next: ThreadPullRequestWatch,
+    outcome: ThreadPullRequestConditionMet["outcome"] | null,
+    evidence: ConditionEvidence,
+    kept: ThreadPullRequestWatch["untold"],
+    evidenceGrew = false,
+  ) {
+    const { condition, met: told } = target.watch;
+    if (condition === undefined) return;
+    const untold = withLastOutcome(kept, told, outcome);
+    const { met: _met, untold: _untold, ...rest } = next;
+    const base = { ...rest, wakes: 0, ...(untold !== undefined && { untold }) };
+    // The watch ends with its wake, so a wake still in the queue gives way to one that tells
+    // what has happened since.
+    const same =
+      told !== undefined &&
+      told.told !== false &&
+      told.outcome === outcome &&
+      told.headSha === next.headSha &&
+      (told.unread === true) === (evidence.kind === "unread") &&
+      !evidenceGrew &&
+      untoldEqual(untold, target.watch.untold);
+    lives.set(lifeKey(target), { ...lifeOf(target), conditionMet: outcome !== null });
+    if (outcome === null || same) {
+      const recorded = same ? { ...base, met: told } : base;
+      if (!watchesEqual(recorded, target.watch)) yield* record(target, recorded);
+      return;
+    }
+    const reached = {
+      outcome,
+      headSha: next.headSha,
+      at: DateTime.formatIso(yield* DateTime.now),
+      ...(evidence.kind === "unread" && { unread: true }),
+    };
+    const news = conditionNews(reached, condition, evidence);
+    const met = { ...reached, ...(news !== undefined && { news }) };
+    yield* hold({
+      groupKey,
+      target,
+      next: { ...base, met },
+      wake: pullRequestConditionMessage({
+        number: target.link.number,
+        url: target.link.url,
+        condition,
+        met,
+        evidence,
+        untold,
+      }),
+    });
+  });
+
+  /** Wakes watches whose deadline passed while the host cannot be read, and returns the rest. */
+  const expireUnread = Effect.fn("PullRequestWatchReactor.expireUnread")(function* (
+    group: WatchGroup,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const due = group.targets.filter(({ watch }) => deadlineDue(watch, now));
+    yield* eachTarget({ ...group, targets: due }, (target) => {
+      const { readAt } = lifeOf(target);
+      return settleCondition(
+        group.key,
+        target,
+        // A wake waits for a read while there is no checks answer, and none may come.
+        { ...target.watch, checksPending: target.watch.checksPending ?? false },
+        "deadline",
+        {
+          kind: "unread",
+          lastReadAt: readAt === undefined ? null : DateTime.formatIso(DateTime.makeUnsafe(readAt)),
+          serverStartedAt: DateTime.formatIso(DateTime.makeUnsafe(bootedAt)),
+        },
+        target.watch.untold,
+      );
+    });
+    return { ...group, targets: group.targets.filter((target) => !due.includes(target)) };
+  });
+
   const finished = (
     groupKey: string,
     target: WatchTarget,
@@ -657,19 +769,28 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     if (!endedByAgent && agentCommands.length > 0) return Effect.void;
     return endedByAgent
       ? record(target, null).pipe(Effect.tap(() => ended(target, reason)))
-      : hold({
-          groupKey,
-          target,
-          next: null,
-          endedWatch: withoutUntold(target.watch),
-          wake: pullRequestWatchEndMessage({
-            number: target.link.number,
-            url: target.link.url,
-            untold: target.watch.untold,
-            detail,
-          }),
-          reason,
-        });
+      : target.watch.condition !== undefined
+        ? settleCondition(
+            groupKey,
+            target,
+            { ...target.watch, checksPending: false },
+            "merged-or-closed",
+            { kind: "ended", detail },
+            target.watch.untold,
+          )
+        : hold({
+            groupKey,
+            target,
+            next: null,
+            endedWatch: withoutUntold(target.watch),
+            wake: pullRequestWatchEndMessage({
+              number: target.link.number,
+              url: target.link.url,
+              untold: target.watch.untold,
+              detail,
+            }),
+            reason,
+          });
   };
 
   // A merged snapshot still gets one read, so the wake can name the merge commit.
@@ -763,7 +884,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       if (Cause.hasInterruptsOnly(detailRead.cause))
         return yield* Effect.failCause(detailRead.cause);
       if (!pending) lastReads.delete(group.key);
-      const unended = yield* endMergedSnapshots(group);
+      const unended = yield* endMergedSnapshots(group).pipe(Effect.flatMap(expireUnread));
       if (unended.targets.length === 0) {
         readFailures.delete(group.key);
         return;
@@ -779,7 +900,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       readFailures.set(group.key, failures);
       if (
         failures >= READ_FAILURE_LIMIT &&
-        (yield* eachTarget(unended, (target) => giveUp(target, detailRead.cause)))
+        // A deadline ends its watch by itself, however long the host stays unreadable.
+        (yield* eachTarget(unended, (target) =>
+          target.watch.condition?.deadline === undefined
+            ? giveUp(target, detailRead.cause)
+            : Effect.void,
+        ))
       ) {
         readFailures.delete(group.key);
       }
@@ -795,6 +921,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         ...life,
         headSha,
         reads: life.reads + 1,
+        readAt: now,
         ...(pushed
           ? { pushedAt: now, longestQuietMs: Math.max(life.longestQuietMs, now - life.pushedAt) }
           : {}),
@@ -839,6 +966,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           next,
           seen: new Set(),
           comments: new Map(),
+          reviews: new Map(),
           reviewThreads: page.reviewThreads,
         };
       }
@@ -851,6 +979,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ...group.targets.map(({ watch }) => Date.parse(watch.remarksThrough)),
         );
         for (const comment of page.comments) {
+          if (verdictOf(comment) !== null) {
+            const { id, kind, author, reviewState, createdAt, editedAt } = comment;
+            pending.reviews.set(id, { id, kind, author, reviewState, createdAt, editedAt });
+          }
           if (Date.parse(comment.editedAt ?? comment.createdAt) >= since) {
             pending.comments.set(comment.id, comment);
           }
@@ -875,9 +1007,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         else if (result.value === null) pending = undefined;
         else {
           remarks = result.value;
-          // A scan over several pages keeps only the watch's new remarks, which can miss a
-          // reviewer's earlier verdict, so it cannot say who has approved.
-          reviewers = pending || page.commentsTruncated ? null : pullRequestReviewers(remarks);
+          // Cut short, a conversation can miss a reviewer's verdict, so it cannot say who has
+          // approved. More replies in a review thread cut no verdict.
+          const complete =
+            !page.commentsTruncated ||
+            page.reviewThreads.some((thread) => thread.nextCommentsCursor != null);
+          if (!pending) reviewers = complete ? pullRequestReviewers(remarks) : null;
         }
         if (pending && remarks) {
           // A newer tail must not advance past an edit to a page read in an earlier sweep.
@@ -890,6 +1025,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           });
           reread = snapshot.length !== remarks.length || pending.fingerprint !== stamp;
           remarks = snapshot;
+          // A review left for the next scan counts there, along with its text.
+          const reviews = [...pending.reviews.values()];
+          if (
+            reviews.every((review) => Date.parse(review.editedAt ?? review.createdAt) <= startedAt)
+          ) {
+            reviewers = pullRequestReviewers(reviews);
+          }
           pending = undefined;
         }
       }
@@ -930,7 +1072,26 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       reviewers,
     });
     yield* eachTarget({ ...group, targets }, (target) => {
-      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+      const report = evaluatePullRequestWatch(target.watch, { ...detail, reviewers }, remarks, now);
+      const { condition } = target.watch;
+      if (condition !== undefined) {
+        const outcome = pullRequestConditionOutcome({
+          condition,
+          detail,
+          report,
+          reviewers,
+          now,
+        });
+        return settleCondition(
+          group.key,
+          target,
+          report.next,
+          outcome,
+          { kind: "read", detail, gate: report.gate, standing: { ...detail, reviewers } },
+          conditionUntold(target.watch, report, detail.baseBranch, outcome),
+          report.changes.length > 0,
+        );
+      }
       if (report.changes.length > 0) {
         const wake = {
           ...pullRequestWatchMessage({
@@ -940,7 +1101,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             report,
             standing: { ...detail, reviewers },
           }),
-          includesRemarks: report.changes.some((change) => change.kind === "remarks"),
+          includesRemarks: report.changes.some(
+            ({ kind }) => kind === "remarks" || kind === "held-back",
+          ),
         };
         // An ending watch keeps what this pass saw, so watching again starts from it.
         return hold(
@@ -1015,7 +1178,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       const present = new Set(targets.map(lifeKey));
       yield* Effect.forEach(
         [...lives].filter(([key]) => !present.has(key)),
-        ([key, life]) => reportEnd(key, life, "stopped"),
+        ([key, life]) => reportEnd(key, life, life.conditionMet === true ? "condition" : "stopped"),
         { discard: true },
       );
     }
@@ -1102,7 +1265,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           }),
           Effect.flatMap((fingerprint) =>
             fingerprint === "paused"
-              ? endMergedSnapshots(group).pipe(Effect.asVoid)
+              ? endMergedSnapshots(group).pipe(Effect.flatMap(expireUnread), Effect.asVoid)
               : reads.withPermit(
                   readGroup(group, fingerprint).pipe(
                     Effect.catchCause(

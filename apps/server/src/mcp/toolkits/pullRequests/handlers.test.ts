@@ -167,6 +167,8 @@ interface HarnessOptions {
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
+  /** Set, the pull request had already ended when the agent asked to watch it. */
+  readonly endedState?: "merged" | "closed";
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
@@ -197,6 +199,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const realWorkspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
   const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
+  const watchConditions = yield* Ref.make<ReadonlyArray<unknown>>([]);
   const syncRequests = yield* Ref.make<ReadonlyArray<number>>([]);
   const thread = options.thread ?? makeThread([]);
   const project = options.project ?? makeProject();
@@ -225,15 +228,18 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       PullRequestWatchService.PullRequestWatchService,
       PullRequestWatchService.PullRequestWatchService.of({
         // The watch rules have their own tests; the toolkit only adds what it read back.
-        setWatching: ({ target, watching }) =>
-          Effect.succeed({
-            host: "github.com",
-            repository: target.repository ?? "t3tools/t3code",
-            number: target.number ?? 0,
-            url: `https://github.com/${target.repository}/pull/${target.number}`,
-            watching,
-            wasWatching: !watching,
-          }),
+        setWatching: ({ condition, target, watching }) =>
+          Ref.update(watchConditions, (recorded) => [...recorded, condition]).pipe(
+            Effect.as({
+              host: "github.com",
+              repository: target.repository ?? "t3tools/t3code",
+              number: target.number ?? 0,
+              url: `https://github.com/${target.repository}/pull/${target.number}`,
+              watching: watching && options.endedState === undefined,
+              wasWatching: !watching,
+              ...(options.endedState && { state: options.endedState }),
+            }),
+          ),
       }),
     ),
     Layer.succeed(
@@ -365,7 +371,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provide(layerDependencies),
     );
-  return { commands, guideRequests, syncRequests, call };
+  return { commands, guideRequests, syncRequests, watchConditions, call };
 });
 
 it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
@@ -464,6 +470,33 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             number: 278,
           }),
         ).not.toHaveProperty("current");
+      }),
+    );
+
+    it.effect("promises one wake for a condition and refuses a deadline without an offset", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const target = { repository: "t3tools/t3code", number: 278 };
+        const condition = {
+          anyOf: ["checks-passed-and-approved", "check-failed"],
+          deadline: "2026-10-02T20:00:00-05:00",
+        };
+        expect(yield* harness.call("watch_pull_request", { ...target, condition })).toMatchObject({
+          watching: true,
+          next: expect.stringContaining("wakes you once"),
+        });
+        yield* Effect.flip(
+          harness.call("watch_pull_request", {
+            ...target,
+            condition: { ...condition, deadline: "tomorrow at 8" },
+          }),
+        );
+        expect(yield* Ref.get(harness.watchConditions)).toEqual([condition]);
+
+        const ended = yield* makeHarness({ endedState: "merged" });
+        const answer = yield* ended.call("watch_pull_request", { ...target, condition });
+        expect(answer).toMatchObject({ watching: false, state: "merged" });
+        expect(answer).not.toMatchObject({ next: expect.stringContaining("wakes you once") });
       }),
     );
 

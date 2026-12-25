@@ -2297,6 +2297,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
         );
         const checksPage = (name: string, endCursor: string | null) =>
           coreResponse({
+            isInMergeQueue: true,
+            mergeQueueEntry: { state: "QUEUED", position: 1 },
             commits: {
               nodes: [
                 {
@@ -2329,6 +2331,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
         const detail = yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
         expect(detail.checks.map(({ name }) => name)).toEqual(["first", "second"]);
+        // Queued by hand there is no auto-merge request, but the pull request still merges itself.
+        expect(detail).toMatchObject({ autoMergeEnabled: true, mergeQueue: { position: 1 } });
         expect(variablesOf("query PullRequestCoreEnterprise")).toEqual([
           expect.objectContaining({ required: supported, mergeQueue: supported }),
         ]);
