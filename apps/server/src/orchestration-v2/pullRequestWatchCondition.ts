@@ -3,9 +3,14 @@ import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import type {
   PullRequestWatchOutcome,
   ThreadPullRequestConditionMet,
+  ThreadPullRequestLink,
   ThreadPullRequestUntold,
   ThreadPullRequestWatch,
 } from "@t3tools/contracts/threadPullRequest";
+import {
+  threadPullRequestKeysEqual,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 
 import {
   type PullRequestReviewers,
@@ -16,9 +21,11 @@ import {
   failedCheckLine,
   isFailedCheck,
   listed,
+  monitorPullRequestStamps,
   newsLines,
   standingLines,
   untoldLines,
+  verdictOf,
   withUntold,
 } from "./pullRequestWatch.ts";
 
@@ -57,20 +64,75 @@ const isApproved = (detail: ConditionDetail, reviewers: PullRequestReviewers | n
 
 /** A change request the agent was told of before it set the condition is not what it waits for. */
 function changesRequested(
-  condition: Condition,
+  { knownThrough, knownRemarkIds = [] }: Condition,
+  watch: ThreadPullRequestWatch,
   detail: ConditionDetail,
   reviewers: PullRequestReviewers | null,
+  changes: PullRequestWatchReport["changes"],
 ): boolean {
-  const at = reviewers?.changesRequestedAt;
-  if (at !== undefined) {
-    return (
-      condition.knownThrough === undefined || Date.parse(at) > Date.parse(condition.knownThrough)
-    );
+  if (reviewers?.changeRequests !== undefined) {
+    const known = knownThrough === undefined ? -Infinity : Date.parse(knownThrough);
+    return reviewers.changeRequests.some(({ id, at }) => {
+      const requestedAt = Date.parse(at);
+      return requestedAt > known || (requestedAt === known && !knownRemarkIds.includes(id));
+    });
   }
-  return detail.reviewDecision === "changes-requested" && condition.knownThrough === undefined;
+  if (detail.reviewDecision === "changes-requested" && knownThrough === undefined) return true;
+  // A host that never shows every review leaves the new ones, each seen on one read only.
+  return (
+    reviewers === null &&
+    (watch.met?.outcome === "changes-requested" ||
+      changes.some(
+        (change) =>
+          change.kind === "remarks" &&
+          change.remarks.some((remark) => verdictOf(remark) === "changes-requested"),
+      ))
+  );
 }
 
-/** Stays true on later reads, unlike the news of it, until the pull request is queued again. */
+/** What a watch has told its agent. One that ended or was replaced before its wake told nothing. */
+export function toldByWatch(watch: ThreadPullRequestWatch): Omit<Condition, "anyOf" | "deadline"> {
+  if (watch.condition !== undefined && watch.met?.told !== true) {
+    const { anyOf: _anyOf, deadline: _deadline, ...known } = watch.condition;
+    return known;
+  }
+  return {
+    knownThrough: watch.remarksThrough,
+    knownRemarkIds: watch.remarkIds,
+    ...(watch.mergeQueueRemovalId != null && { knownRemovalId: watch.mergeQueueRemovalId }),
+  };
+}
+
+/** A conditional watch as its wake's turn starts, which tells the agent all it knows. */
+export const conditionTold = (watch: ThreadPullRequestWatch): ThreadPullRequestWatch =>
+  watch.met === undefined ? watch : { ...watch, met: { ...watch.met, told: true } };
+
+/** The links whose conditional watch ended for a wake that never ran, each with its watch on again. */
+export function linksToWatchAgain(
+  thread: Parameters<typeof threadPullRequestsOf>[0],
+  source: OrchestrationV2Notification["source"] | undefined,
+): ReadonlyArray<ThreadPullRequestLink> {
+  const stamps = monitorPullRequestStamps(source);
+  return threadPullRequestsOf(thread).flatMap(({ endedWatch, ...link }) => {
+    const unread =
+      link.watch === undefined &&
+      endedWatch?.met !== undefined &&
+      stamps.some(
+        (stamp) =>
+          threadPullRequestKeysEqual(link, stamp) &&
+          stamp.watchStartedAt === endedWatch.startedAt &&
+          stamp.conditionMetAt === endedWatch.met?.at,
+      );
+    if (!unread) return [];
+    const { met: _met, ...watch } = endedWatch;
+    return [{ ...link, watch }];
+  });
+}
+
+/**
+ * Stays true on later reads, unlike the news of it, until the pull request is queued again, which
+ * a read shows as auto-merge even when someone queued it by hand.
+ */
 function leftMergeQueue(watch: ThreadPullRequestWatch, detail: ConditionDetail): boolean {
   const removal = detail.mergeQueueRemoval;
   return (
@@ -91,16 +153,17 @@ export function pullRequestConditionOutcome(input: {
   readonly watch: ThreadPullRequestWatch;
   readonly condition: Condition;
   readonly detail: ConditionDetail;
-  readonly gate: PullRequestWatchReport["gate"];
+  readonly report: Pick<PullRequestWatchReport, "changes" | "gate">;
   readonly reviewers: PullRequestReviewers | null;
   readonly now: number;
 }): MetOutcome | null {
-  const { condition, detail, gate, reviewers, watch } = input;
+  const { condition, detail, reviewers, watch } = input;
+  const { changes, gate } = input.report;
   const holds: Record<PullRequestWatchOutcome, () => boolean> = {
     "merged-or-closed": () => false,
     "left-merge-queue": () => leftMergeQueue(watch, detail),
     "check-failed": () => gate.checks.some(isFailedCheck),
-    "changes-requested": () => changesRequested(condition, detail, reviewers),
+    "changes-requested": () => changesRequested(condition, watch, detail, reviewers, changes),
     "checks-passed-and-approved": () => gate.passed && isApproved(detail, reviewers),
     "checks-passed": () => gate.passed,
   };
@@ -149,7 +212,12 @@ export type ConditionEvidence =
       >;
     }
   /** The deadline passed while the host could not be read. */
-  | { readonly kind: "unread"; readonly lastReadAt: string | null };
+  | {
+      readonly kind: "unread";
+      /** Null when no read has worked since the server started. */
+      readonly lastReadAt: string | null;
+      readonly serverStartedAt: string;
+    };
 
 function missingLines(
   condition: Condition,
@@ -206,9 +274,13 @@ function evidenceLines(
   if (evidence.kind === "unread" || met.outcome === "deadline") {
     const deadline = `- The deadline (${seconds(condition.deadline ?? met.at)}) passed before any of these: ${condition.anyOf.map((outcome) => WAITED_FOR[outcome]).join("; ")}.`;
     if (evidence.kind === "unread") {
+      const lastRead =
+        evidence.lastReadAt === null
+          ? `No read for this watch has worked since T3 Code started, at ${seconds(evidence.serverStartedAt)}.${met.headSha === null ? "" : ` The last commit it saw was ${met.headSha.slice(0, 7)}.`}`
+          : `Its last read was at ${seconds(evidence.lastReadAt)}${commit}.`;
       return [
         deadline,
-        `- T3 Code could not read the pull request from the host at ${seconds(met.at)}, so what is still missing is not known. ${evidence.lastReadAt === null ? "It has not read it since it started." : `Its last read was at ${seconds(evidence.lastReadAt)}${commit}.`} Check it yourself.`,
+        `- T3 Code could not read the pull request from the host at ${seconds(met.at)}, so what is still missing is not known. ${lastRead} Check it yourself.`,
       ];
     }
     return [deadline, `Still missing${commit}${asOf}:`, ...missingLines(condition, evidence)];

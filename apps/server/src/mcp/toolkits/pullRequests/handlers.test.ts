@@ -167,6 +167,8 @@ interface HarnessOptions {
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
+  /** Set, the pull request had already ended when the agent asked to watch it. */
+  readonly endedState?: "merged" | "closed";
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
@@ -233,8 +235,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
               repository: target.repository ?? "t3tools/t3code",
               number: target.number ?? 0,
               url: `https://github.com/${target.repository}/pull/${target.number}`,
-              watching,
+              watching: watching && options.endedState === undefined,
               wasWatching: !watching,
+              ...(options.endedState && { state: options.endedState }),
             }),
           ),
       }),
@@ -489,6 +492,11 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           }),
         );
         expect(yield* Ref.get(harness.watchConditions)).toEqual([condition]);
+
+        const ended = yield* makeHarness({ endedState: "merged" });
+        const answer = yield* ended.call("watch_pull_request", { ...target, condition });
+        expect(answer).toMatchObject({ watching: false, state: "merged" });
+        expect(answer).not.toMatchObject({ next: expect.stringContaining("wakes you once") });
       }),
     );
 

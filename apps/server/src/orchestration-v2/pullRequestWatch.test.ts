@@ -1355,7 +1355,9 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(reviewers, {
       approved: ["carol", "alice"],
       changesRequested: ["bob"],
-      changesRequestedAt: "2026-10-02T12:04:00Z",
+      changeRequests: [
+        { id: "bob-changes_requested-2026-10-02T12:04:00Z", at: "2026-10-02T12:04:00Z" },
+      ],
     });
   });
 

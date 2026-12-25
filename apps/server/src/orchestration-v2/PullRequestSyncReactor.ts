@@ -954,7 +954,7 @@ export const make = Effect.gen(function* () {
       const threads = yield* projections.getThreadsWithPullRequests(threadId);
       const watching = threads.some((thread) =>
         thread.pullRequests?.some(
-          (link) => link.watch !== undefined || link.endedWatch?.met !== undefined,
+          (link) => link.watch !== undefined || link.endedWatch !== undefined,
         ),
       );
       if (!watching) return;

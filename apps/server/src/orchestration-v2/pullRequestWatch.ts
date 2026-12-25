@@ -38,7 +38,7 @@ const SNIPPET_LENGTH = 200;
 type Verdict = "approved" | "changes-requested" | "dismissed";
 
 /** Hosts spell review states differently: GitHub `CHANGES_REQUESTED`, Gitea `changes_requested`. */
-function verdictOf(remark: PullRequestComment): Verdict | null {
+export function verdictOf(remark: PullRequestComment): Verdict | null {
   if (remark.kind !== "review") return null;
   switch (remark.reviewState?.toLowerCase().replaceAll("_", "-")) {
     case "approved":
@@ -55,35 +55,31 @@ function verdictOf(remark: PullRequestComment): Verdict | null {
 export interface PullRequestReviewers {
   readonly approved: ReadonlyArray<string>;
   readonly changesRequested: ReadonlyArray<string>;
-  /** When the newest of the standing change requests was made. */
-  readonly changesRequestedAt?: string;
+  /** The reviews behind `changesRequested`. */
+  readonly changeRequests?: ReadonlyArray<{ readonly id: string; readonly at: string }>;
 }
 
 /** Each reviewer's latest approval or change request; a dismissal clears it. */
 export function pullRequestReviewers(
   remarks: ReadonlyArray<PullRequestComment>,
 ): PullRequestReviewers {
-  const latest = new Map<string, Verdict>();
-  const verdictAt = new Map<string, string>();
+  const latest = new Map<string, { verdict: Verdict; id: string; at: string }>();
   for (const remark of remarks.toSorted((left, right) =>
     left.createdAt.localeCompare(right.createdAt),
   )) {
     const verdict = verdictOf(remark);
-    if (verdict === null || remark.author === null) continue;
-    latest.set(remark.author.login, verdict);
-    verdictAt.set(remark.author.login, remark.createdAt);
+    if (verdict !== null && remark.author !== null) {
+      latest.set(remark.author.login, { verdict, id: remark.id, at: remark.createdAt });
+    }
   }
-  const by = (verdict: Verdict) =>
-    [...latest].flatMap(([login, latestVerdict]) => (latestVerdict === verdict ? [login] : []));
+  const by = (verdict: Verdict) => [...latest].filter(([, review]) => review.verdict === verdict);
   const changesRequested = by("changes-requested");
-  const changesRequestedAt = changesRequested
-    .map((login) => verdictAt.get(login)!)
-    .toSorted()
-    .at(-1);
   return {
-    approved: by("approved"),
-    changesRequested,
-    ...(changesRequestedAt !== undefined && { changesRequestedAt }),
+    approved: by("approved").map(([login]) => login),
+    changesRequested: changesRequested.map(([login]) => login),
+    ...(changesRequested.length > 0 && {
+      changeRequests: changesRequested.map(([, { id, at }]) => ({ id, at })),
+    }),
   };
 }
 
@@ -934,6 +930,18 @@ const WATCHING_CLOSING_PLURAL =
 export interface PullRequestWatchWake {
   readonly text: string;
   readonly notification: OrchestrationV2Notification;
+}
+
+export type MonitorPullRequestStamp = NonNullable<
+  Extract<OrchestrationV2Notification["source"], { readonly kind: "monitor" }>["pullRequest"]
+>;
+
+/** The pull requests a wake tells of. */
+export function monitorPullRequestStamps(
+  source: OrchestrationV2Notification["source"] | undefined,
+): ReadonlyArray<MonitorPullRequestStamp> {
+  if (source?.kind !== "monitor" || source.pullRequest === undefined) return [];
+  return [source.pullRequest, ...(source.otherPullRequests ?? [])];
 }
 
 /** One wake for news on several pull requests, with the closing instructions said once. */

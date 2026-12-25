@@ -109,6 +109,8 @@ export const ThreadPullRequestConditionMet = Schema.Struct({
   outcome: Schema.Union([PullRequestWatchOutcome, Schema.Literal("deadline")]),
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   at: IsoDateTime,
+  /** Set on the ended watch once the wake's turn starts; without it the agent was told nothing. */
+  told: Schema.optional(Schema.Boolean),
 });
 export type ThreadPullRequestConditionMet = typeof ThreadPullRequestConditionMet.Type;
 
@@ -172,9 +174,13 @@ export const ThreadPullRequestWatch = Schema.Struct({
   condition: Schema.optional(
     Schema.Struct({
       ...PullRequestWatchCondition.fields,
-      /** What an earlier watch had told the agent by the time it set this, so it is not met by it. */
+      /** What the agent had been told by the time it set this, so it is not met by it. */
       knownThrough: Schema.optional(IsoDateTime),
+      /** The remarks made at `knownThrough` it was told; hosts can stamp several to one second. */
+      knownRemarkIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
       knownRemovalId: Schema.optional(TrimmedNonEmptyString),
+      /** The start of the ordinary watch this replaced, whose wakes in the queue stay due. */
+      replacedWatchAt: Schema.optional(IsoDateTime),
     }),
   ),
   /**

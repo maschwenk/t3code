@@ -28,6 +28,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { linksToWatchAgain } from "./pullRequestWatchCondition.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
@@ -782,6 +783,37 @@ export const make = Effect.gen(function* () {
             ...(card.nodeId === null ? {} : { nodeId: card.nodeId }),
             occurredAt: now,
             payload: cancelledItem(card, now),
+          });
+        }
+      }
+      // A condition's watch ended as its one wake began, so a wake cut before its turn ran would
+      // leave the agent waiting for nothing. The watch goes back on and tests the condition again.
+      for (const run of unstartedRuns) {
+        const wake = queuedMessages.find((message) => message.id === run.userMessageId);
+        const links = linksToWatchAgain(projection.thread, wake?.notification?.source);
+        if (
+          links.length === 0 ||
+          (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "read-projections",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          ))
+        ) {
+          continue;
+        }
+        for (const link of links) {
+          events.push({
+            id: yield* allocateEventId(),
+            type: "thread.pull-request-link-updated",
+            threadId: projection.thread.id,
+            providerInstanceId: projection.thread.providerInstanceId,
+            occurredAt: now,
+            payload: link,
           });
         }
       }
