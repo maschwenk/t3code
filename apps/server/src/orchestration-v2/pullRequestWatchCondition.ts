@@ -20,12 +20,13 @@ import {
   PULL_REQUEST_WATCH_VERDICT_LOOKBACK_MS,
   failedCheckLine,
   isFailedCheck,
+  joinUntold,
   listed,
   monitorPullRequestStamps,
   newsLines,
+  oneLine,
   standingLines,
   untoldLines,
-  verdictOf,
   withUntold,
 } from "./pullRequestWatch.ts";
 
@@ -64,44 +65,49 @@ const isApproved = (detail: ConditionDetail, reviewers: PullRequestReviewers | n
 
 /** A change request the agent was told of before it set the condition is not what it waits for. */
 function changesRequested(
-  { knownThrough, knownRemarkIds = [] }: Condition,
-  watch: ThreadPullRequestWatch,
+  { known, changeRequest }: ThreadPullRequestWatch,
   detail: ConditionDetail,
   reviewers: PullRequestReviewers | null,
-  changes: PullRequestWatchReport["changes"],
 ): boolean {
-  if (reviewers?.changeRequests !== undefined) {
-    const known = knownThrough === undefined ? -Infinity : Date.parse(knownThrough);
-    return reviewers.changeRequests.some(({ id, at }) => {
-      const requestedAt = Date.parse(at);
-      return requestedAt > known || (requestedAt === known && !knownRemarkIds.includes(id));
-    });
-  }
-  if (detail.reviewDecision === "changes-requested" && knownThrough === undefined) return true;
-  // A host that never shows every review leaves the new ones, each seen on one read only.
-  return (
-    reviewers === null &&
-    (watch.met?.outcome === "changes-requested" ||
-      changes.some(
-        (change) =>
-          change.kind === "remarks" &&
-          change.remarks.some((remark) => verdictOf(remark) === "changes-requested"),
-      ))
-  );
+  const isNew = ({ id, at }: { readonly id: string; readonly at: string }) => {
+    if (known === undefined) return true;
+    const after = Date.parse(at) - Date.parse(known.through);
+    return after > 0 || (after === 0 && !known.remarkIds.includes(id));
+  };
+  if (reviewers?.changeRequests !== undefined) return reviewers.changeRequests.some(isNew);
+  if (detail.reviewDecision === "changes-requested" && known === undefined) return true;
+  // A host that never shows every review shows each new one on one read, which the watch keeps.
+  return reviewers === null && changeRequest !== undefined && isNew(changeRequest);
 }
 
 /** What a watch has told its agent. One that ended or was replaced before its wake told nothing. */
-export function toldByWatch(watch: ThreadPullRequestWatch): Omit<Condition, "anyOf" | "deadline"> {
-  if (watch.condition !== undefined && watch.met?.told !== true) {
-    const { anyOf: _anyOf, deadline: _deadline, ...known } = watch.condition;
-    return known;
-  }
+export function toldByWatch(watch: ThreadPullRequestWatch): ThreadPullRequestWatch["known"] {
+  const unread =
+    watch.condition === undefined ? watch.untold?.wakes === true : watch.met?.told !== true;
+  if (unread) return watch.known;
   return {
-    knownThrough: watch.remarksThrough,
-    knownRemarkIds: watch.remarkIds,
-    ...(watch.mergeQueueRemovalId != null && { knownRemovalId: watch.mergeQueueRemovalId }),
+    through: watch.remarksThrough,
+    remarkIds: watch.remarkIds,
+    ...(watch.mergeQueueRemovalId != null && { removalId: watch.mergeQueueRemovalId }),
   };
 }
+
+/** What a watch saw and never told, for the watch that comes next: an ordinary one, or a wait. */
+export function untoldByWatch(
+  { met, untold }: ThreadPullRequestWatch,
+  next: "ordinary" | "wait",
+): Pick<ThreadPullRequestWatch, "untold" | "met"> {
+  if (met === undefined) return { untold };
+  if (met.told === true) return {};
+  return next === "wait"
+    ? { untold, met: { ...met, told: false } }
+    : { untold: withNews(untold, met) };
+}
+
+const withNews = (
+  untold: ThreadPullRequestUntold | undefined,
+  { news }: Pick<ThreadPullRequestConditionMet, "news">,
+) => joinUntold(untold, news === undefined ? undefined : { total: 1, lines: [news], wakes: true });
 
 /** A conditional watch as its wake's turn starts, which tells the agent all it knows. */
 export const conditionTold = (watch: ThreadPullRequestWatch): ThreadPullRequestWatch =>
@@ -124,8 +130,7 @@ export function linksToWatchAgain(
           stamp.conditionMetAt === endedWatch.met?.at,
       );
     if (!unread) return [];
-    const { met: _met, ...watch } = endedWatch;
-    return [{ ...link, watch }];
+    return [{ ...link, watch: { ...endedWatch, met: { ...endedWatch.met, told: false } } }];
   });
 }
 
@@ -139,7 +144,7 @@ function leftMergeQueue(watch: ThreadPullRequestWatch, detail: ConditionDetail):
     removal !== undefined &&
     removal.reason !== "merged" &&
     detail.autoMergeEnabled !== true &&
-    removal.id !== watch.condition?.knownRemovalId &&
+    removal.id !== watch.known?.removalId &&
     Date.parse(removal.removedAt) >=
       Date.parse(watch.startedAt) - PULL_REQUEST_WATCH_VERDICT_LOOKBACK_MS
   );
@@ -150,20 +155,19 @@ export const deadlinePassed = (watch: ThreadPullRequestWatch, now: number): bool
 
 /** The outcome that holds on this read of an open pull request, bad news first. */
 export function pullRequestConditionOutcome(input: {
-  readonly watch: ThreadPullRequestWatch;
   readonly condition: Condition;
   readonly detail: ConditionDetail;
-  readonly report: Pick<PullRequestWatchReport, "changes" | "gate">;
+  readonly report: Pick<PullRequestWatchReport, "next" | "gate">;
   readonly reviewers: PullRequestReviewers | null;
   readonly now: number;
 }): MetOutcome | null {
-  const { condition, detail, reviewers, watch } = input;
-  const { changes, gate } = input.report;
+  const { condition, detail, reviewers } = input;
+  const { gate, next: watch } = input.report;
   const holds: Record<PullRequestWatchOutcome, () => boolean> = {
     "merged-or-closed": () => false,
     "left-merge-queue": () => leftMergeQueue(watch, detail),
     "check-failed": () => gate.checks.some(isFailedCheck),
-    "changes-requested": () => changesRequested(condition, watch, detail, reviewers, changes),
+    "changes-requested": () => changesRequested(watch, detail, reviewers),
     "checks-passed-and-approved": () => gate.passed && isApproved(detail, reviewers),
     "checks-passed": () => gate.passed,
   };
@@ -187,13 +191,20 @@ export function conditionUntold(
       : [];
   const context = { baseBranch, commit: headSha === null ? "" : ` on ${headSha.slice(0, 7)}` };
   const told = outcome === null ? [] : (TOLD_BY[outcome] ?? []);
-  return withUntold(report.untold ?? report.next.untold, [
-    ...pushed,
-    ...report.changes
-      .filter((change) => !told.includes(change.kind))
-      .flatMap((change) => newsLines(change, context)),
-  ]);
+  const kept = report.changes.filter((change) => !told.includes(change.kind));
+  return withUntold(
+    report.untold ?? report.next.untold,
+    [...pushed, ...kept.flatMap((change) => newsLines(change, context))],
+    kept.length > 0,
+  );
 }
+
+/** Adds the outcome of a wake that never ran, once another outcome or none takes its place. */
+export const withLastOutcome = (
+  untold: ThreadPullRequestUntold | undefined,
+  met: ThreadPullRequestWatch["met"],
+  outcome: MetOutcome | null,
+) => (met === undefined || met.outcome === outcome ? untold : withNews(untold, met));
 
 const seconds = (at: string) => at.replace(/\.\d+Z$/, "Z");
 
@@ -287,7 +298,7 @@ function evidenceLines(
   }
   const { detail, gate, standing } = evidence;
   const names = listed(gate.checks, (check) => `  - ${check.name}`);
-  const passed = `- All ${gate.checks.length} ${gate.required ? "required " : ""}${gate.checks.length === 1 ? "check" : "checks"} passed${commit}${asOf}:`;
+  const passed = `- The ${gate.checks.length} ${gate.required ? "required " : ""}${gate.checks.length === 1 ? "check that has" : "checks that have"} reported passed${commit}${asOf}:`;
   switch (met.outcome) {
     case "check-failed":
       return [
@@ -316,6 +327,19 @@ function evidenceLines(
       return [passed, ...names];
   }
 }
+
+/** The outcome in one line, unless it is the end of the wait or of the pull request itself. */
+export const conditionNews = (
+  met: ThreadPullRequestConditionMet,
+  condition: Condition,
+  evidence: ConditionEvidence,
+): string | undefined =>
+  evidence.kind === "read" && met.outcome !== "deadline"
+    ? oneLine(evidenceLines(met, condition, evidence))
+    : undefined;
+
+const NOT_REPORTED =
+  "- The host does not list a check that has not started, so confirm that none is missing before you merge.";
 
 const CLOSING =
   "T3 Code stopped watching this PR, and it stays linked. Act on this as your task requires. To wait for something else, call watch_pull_request with a new condition and end your turn.";
@@ -347,6 +371,9 @@ export function pullRequestConditionMessage(input: {
     text: [
       `Your wait on pull request #${input.number} (${input.url}) is over:`,
       ...evidenceLines(met, condition, evidence),
+      ...(met.outcome === "checks-passed" || met.outcome === "checks-passed-and-approved"
+        ? [NOT_REPORTED]
+        : []),
       ...untoldLines(input.untold, "- Since you last looked:"),
       ...(evidence.kind === "read" ? standingLines(evidence.standing) : []),
       "",

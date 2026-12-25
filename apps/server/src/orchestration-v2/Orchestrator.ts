@@ -131,9 +131,10 @@ import {
   type MonitorPullRequestStamp,
   monitorPullRequestStamps,
   type PullRequestWatchWake,
+  replaceQueuedConditionWake,
   untoldIn,
 } from "./pullRequestWatch.ts";
-import { conditionTold, toldByWatch } from "./pullRequestWatchCondition.ts";
+import { conditionTold, toldByWatch, untoldByWatch } from "./pullRequestWatchCondition.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -1438,10 +1439,15 @@ function endsUnmetWatch(
 }
 
 /** Whether a watch sent this ordinary wake, or replaced the one that did and so still owes it. */
-const owesWake = (watch: ThreadPullRequestWatch | undefined, stamp: MonitorPullRequestStamp) =>
+const owesWake = (
+  watch: ThreadPullRequestWatch | undefined,
+  { watchStartedAt }: MonitorPullRequestStamp,
+) =>
   watch !== undefined &&
-  (watch.startedAt === stamp.watchStartedAt ||
-    watch.condition?.replacedWatchAt === stamp.watchStartedAt);
+  (watch.startedAt === watchStartedAt ||
+    (watch.onSince !== undefined &&
+      Date.parse(watch.onSince) <= Date.parse(watchStartedAt) &&
+      Date.parse(watchStartedAt) <= Date.parse(watch.startedAt)));
 
 function isStalePullRequestWatchStamp(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
@@ -5452,13 +5458,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         effects,
       );
-      const waiting = (yield* Ref.get(events)).some(
+      // Queued, or put into the wake already waiting there, it is still to be told.
+      const started = (yield* Ref.get(events)).some(
         (event) =>
           event.type === "run.created" &&
           event.payload.userMessageId === wakeMessage.messageId &&
-          event.payload.status === "queued",
+          event.payload.status !== "queued",
       );
-      if (waiting) return;
+      if (!started) return;
       for (const { entry } of entries) {
         if (entry.watch?.met === undefined) continue;
         const { includesRemarks: _, ...mutation } = entry;
@@ -6883,6 +6890,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? existing.watch
               : undefined;
           const earlier = replaced ?? existing.endedWatch;
+          const unread = earlier && untoldByWatch(earlier, condition ? "wait" : "ordinary");
           const watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
@@ -6907,7 +6915,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                         conflicting: earlier.conflicting,
                         rebaseRequired: earlier.rebaseRequired,
                         reportedPreMergeFailures: earlier.reportedPreMergeFailures,
-                        untold: earlier.met?.told === true ? undefined : earlier.untold,
+                        ...unread,
+                        changeRequest: earlier.changeRequest,
                       }),
                       awaitingBaseline: earlier ? earlier.awaitingBaseline : "all",
                       ...(earlier?.owedChecks !== undefined && {
@@ -6927,16 +6936,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ...(earlier?.checksAwaitedSince !== undefined && {
                         checksAwaitedSince: earlier.checksAwaitedSince,
                       }),
-                      ...watchRemarksFrom(now, earlier),
+                      // No remark falls between two watches that were on one after the other.
+                      ...(replaced
+                        ? {
+                            remarksThrough: replaced.remarksThrough,
+                            remarkIds: replaced.remarkIds,
+                            mergeQueueRemovalId: replaced.mergeQueueRemovalId,
+                            onSince: replaced.onSince ?? replaced.startedAt,
+                          }
+                        : watchRemarksFrom(now, earlier)),
                       wakes: 0,
                       ...((condition !== undefined || replaced !== undefined) &&
                         earlier?.pushedAt !== undefined && { pushedAt: earlier.pushedAt }),
-                      ...(condition !== undefined && {
-                        condition: {
-                          ...condition,
-                          ...(replaced && { replacedWatchAt: replaced.startedAt }),
-                          ...(earlier && toldByWatch(earlier)),
-                        },
+                      ...(condition !== undefined && { condition }),
+                      ...((condition !== undefined || unread?.untold?.wakes === true) && {
+                        known: earlier && toldByWatch(earlier),
                       }),
                     },
                     command.until ?? existing.watch?.until,
@@ -10075,8 +10089,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} has a pending merge-back transfer; queued merge-back consumption is not implemented yet.`,
         });
       }
-      if (notification?.source.kind === "monitor" && notification.source.approvalBatch) {
-        const combined = extendQueuedApproval(projection, notification.source, command.text);
+      if (notification?.source.kind === "monitor") {
+        const combined = notification.source.approvalBatch
+          ? extendQueuedApproval(projection, notification.source, command.text)
+          : replaceQueuedConditionWake(projection, command.text, notification);
         if (
           combined &&
           expandAssistantCitationsForProvider(combined.text).length <=

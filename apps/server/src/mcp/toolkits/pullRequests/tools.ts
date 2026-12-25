@@ -521,7 +521,7 @@ const WatchPullRequestInput = Schema.Struct({
       ),
     }).annotate({
       description:
-        "Wakes when any outcome holds on the current head, or at the deadline (ISO time with offset). Checks means required ones.",
+        "Wakes when any outcome holds on the current head, or at the deadline (ISO time with offset). Checks means required ones that have reported; others may still start.",
     }),
   ),
   until: Schema.optional(

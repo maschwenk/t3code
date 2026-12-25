@@ -109,8 +109,15 @@ export const ThreadPullRequestConditionMet = Schema.Struct({
   outcome: Schema.Union([PullRequestWatchOutcome, Schema.Literal("deadline")]),
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   at: IsoDateTime,
-  /** Set on the ended watch once the wake's turn starts; without it the agent was told nothing. */
+  /**
+   * True on the ended watch once the wake's turn starts; without it the agent was told nothing.
+   * False once that wake can no longer run: a restart cut it, or another wait took over.
+   */
   told: Schema.optional(Schema.Boolean),
+  /** The outcome in one line, to tell another way if this wake never runs. */
+  news: Schema.optional(Schema.String),
+  /** The deadline passed while the host could not be read. */
+  unread: Schema.optional(Schema.Boolean),
 });
 export type ThreadPullRequestConditionMet = typeof ThreadPullRequestConditionMet.Type;
 
@@ -118,6 +125,8 @@ export type ThreadPullRequestConditionMet = typeof ThreadPullRequestConditionMet
 export const ThreadPullRequestUntold = Schema.Struct({
   total: PositiveInt,
   lines: Schema.Array(Schema.String),
+  /** Some of it would have woken an ordinary watch, so the next one tells it at once. */
+  wakes: Schema.optional(Schema.Boolean),
 });
 export type ThreadPullRequestUntold = typeof ThreadPullRequestUntold.Type;
 
@@ -171,16 +180,30 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** How long the watch holds its thread. Absent means until every check finished. */
   until: Schema.optional(Schema.Literal("merged")),
   /** Wake once, for this, instead of on every change. */
-  condition: Schema.optional(
+  condition: Schema.optional(PullRequestWatchCondition),
+  /**
+   * What the agent had been told when it set this watch, so a condition is not met by it. An
+   * ordinary watch has it only until it tells what an earlier wait kept to itself.
+   */
+  known: Schema.optional(
     Schema.Struct({
-      ...PullRequestWatchCondition.fields,
-      /** What the agent had been told by the time it set this, so it is not met by it. */
-      knownThrough: Schema.optional(IsoDateTime),
-      /** The remarks made at `knownThrough` it was told; hosts can stamp several to one second. */
-      knownRemarkIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-      knownRemovalId: Schema.optional(TrimmedNonEmptyString),
-      /** The start of the ordinary watch this replaced, whose wakes in the queue stay due. */
-      replacedWatchAt: Schema.optional(IsoDateTime),
+      through: IsoDateTime,
+      /** The remarks made at `through` it was told; hosts can stamp several to one second. */
+      remarkIds: Schema.Array(TrimmedNonEmptyString),
+      removalId: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+  /**
+   * The start of the first of the watches that this one replaced while they were on. Remarks since
+   * then count, and the ordinary wakes those watches queued stay due.
+   */
+  onSince: Schema.optional(IsoDateTime),
+  /** The newest change request read and not taken back, for hosts that cannot list every review. */
+  changeRequest: Schema.optional(
+    Schema.Struct({
+      id: TrimmedNonEmptyString,
+      at: IsoDateTime,
+      by: Schema.NullOr(TrimmedNonEmptyString),
     }),
   ),
   /**

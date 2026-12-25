@@ -38,7 +38,9 @@ const SNIPPET_LENGTH = 200;
 type Verdict = "approved" | "changes-requested" | "dismissed";
 
 /** Hosts spell review states differently: GitHub `CHANGES_REQUESTED`, Gitea `changes_requested`. */
-export function verdictOf(remark: PullRequestComment): Verdict | null {
+export function verdictOf(
+  remark: Pick<PullRequestComment, "kind" | "reviewState">,
+): Verdict | null {
   if (remark.kind !== "review") return null;
   switch (remark.reviewState?.toLowerCase().replaceAll("_", "-")) {
     case "approved":
@@ -59,9 +61,15 @@ export interface PullRequestReviewers {
   readonly changeRequests?: ReadonlyArray<{ readonly id: string; readonly at: string }>;
 }
 
+/** The parts of a review that say who approved or asked for changes. */
+export type PullRequestVerdictRemark = Pick<
+  PullRequestComment,
+  "id" | "kind" | "author" | "reviewState" | "createdAt"
+>;
+
 /** Each reviewer's latest approval or change request; a dismissal clears it. */
 export function pullRequestReviewers(
-  remarks: ReadonlyArray<PullRequestComment>,
+  remarks: ReadonlyArray<PullRequestVerdictRemark>,
 ): PullRequestReviewers {
   const latest = new Map<string, { verdict: Verdict; id: string; at: string }>();
   for (const remark of remarks.toSorted((left, right) =>
@@ -96,7 +104,9 @@ export type PullRequestWatchChange =
   | { readonly kind: "no-checks"; readonly minutes: number }
   | { readonly kind: "conflicting" }
   | { readonly kind: "needs-rebase" }
-  | { readonly kind: "merge-queue-removed"; readonly reason: string | null };
+  | { readonly kind: "merge-queue-removed"; readonly reason: string | null }
+  /** An earlier wait saw news it did not tell, which `untold` lists. */
+  | { readonly kind: "held-back" };
 
 export interface PullRequestWatchReport {
   readonly changes: ReadonlyArray<PullRequestWatchChange>;
@@ -358,6 +368,7 @@ const commentUrl = (line: string) => / (https?:\/\/\S+#\S+)$/.exec(line)?.[1];
 export function withUntold(
   untold: ThreadPullRequestUntold | undefined,
   lines: ReadonlyArray<string>,
+  wakes = false,
 ): ThreadPullRequestUntold | undefined {
   if (lines.length === 0) return untold;
   // A comment edited in place has said one thing, so its new line replaces the old.
@@ -370,6 +381,7 @@ export function withUntold(
   return {
     total: (untold?.total ?? 0) - dropped + lines.length,
     lines: [...kept, ...lines].slice(-LISTED_ITEMS),
+    ...((wakes || untold?.wakes === true) && { wakes: true }),
   };
 }
 
@@ -378,7 +390,7 @@ export function joinUntold(
   older: ThreadPullRequestUntold | undefined,
   newer: ThreadPullRequestUntold | undefined,
 ): ThreadPullRequestUntold | undefined {
-  const joined = withUntold(older, newer?.lines ?? []);
+  const joined = withUntold(older, newer?.lines ?? [], newer?.wakes);
   return joined && newer
     ? { ...joined, total: joined.total + newer.total - newer.lines.length }
     : joined;
@@ -403,11 +415,15 @@ export function evaluatePullRequestWatch(
     | "rebaseRequired"
     | "mergeQueueRemoval"
     | "reviewDecision"
-  >,
+  > & {
+    /** From every page of the conversation, which `remarks` need not hold. */
+    readonly reviewers?: PullRequestReviewers | null;
+  },
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
 ): PullRequestWatchReport {
-  const changes: Array<PullRequestWatchChange> = [];
+  const changes: Array<PullRequestWatchChange> =
+    watch.condition === undefined && watch.untold?.wakes === true ? [{ kind: "held-back" }] : [];
   // A read without a head says nothing about pushes, so it keeps the last known one.
   const headSha = detail.headSha ?? watch.headSha;
   const headMoved = watch.headSha !== null && headSha !== watch.headSha;
@@ -595,7 +611,7 @@ export function evaluatePullRequestWatch(
 
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
   const through = Date.parse(watch.remarksThrough);
-  const startedAt = Date.parse(watch.startedAt);
+  const startedAt = Date.parse(watch.onSince ?? watch.startedAt);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
   // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
   // Before the watch began only approvals and change requests count; the agent handles older
@@ -625,7 +641,7 @@ export function evaluatePullRequestWatch(
     watch.until === "merged" &&
     (detail.reviewDecision === "approved" ||
       (detail.reviewDecision == null &&
-        pullRequestReviewers(remarks ?? []).changesRequested.length === 0));
+        (detail.reviewers ?? pullRequestReviewers(remarks ?? [])).changesRequested.length === 0));
   const isQuiet = (remark: PullRequestComment) =>
     isRoutineBotRemark(remark) && !(awaitedApproval && verdictOf(remark) === "approved");
   const news = actionable.filter((remark) => !isQuiet(remark));
@@ -638,6 +654,17 @@ export function evaluatePullRequestWatch(
     ...(latest === through ? watch.remarkIds : []),
     ...atLatest.map((remark) => remark.id),
   ];
+
+  let changeRequest = watch.changeRequest;
+  for (const remark of fresh.toSorted((left, right) =>
+    left.createdAt.localeCompare(right.createdAt),
+  )) {
+    const verdict = verdictOf(remark);
+    const by = remark.author?.login ?? null;
+    if (verdict === "changes-requested") {
+      changeRequest = { id: remark.id, at: remark.createdAt, by };
+    } else if (verdict !== null && by === changeRequest?.by) changeRequest = undefined;
+  }
 
   // Like a failed check, a conflict or rebase a push did not resolve is news for the new head.
   const toldConflict = !headMoved && watch.conflicting;
@@ -702,6 +729,10 @@ export function evaluatePullRequestWatch(
       checksPending,
       ...(watch.until !== undefined && { until: watch.until }),
       ...(watch.condition !== undefined && { condition: watch.condition }),
+      ...(watch.known !== undefined &&
+        (watch.condition !== undefined || changes.length === 0) && { known: watch.known }),
+      ...(watch.onSince !== undefined && { onSince: watch.onSince }),
+      ...(changeRequest !== undefined && { changeRequest }),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };
@@ -892,6 +923,8 @@ function changeLines(
       return [`- The branch requires a rebase onto ${context.baseBranch}.`];
     case "conflicting":
       return [`- The branch now conflicts with ${context.baseBranch}.`];
+    case "held-back":
+      return [];
     case "merge-queue-removed":
       return [
         `- It was removed from the merge queue without merging${change.reason === null ? "" : `: ${change.reason}`}.`,
@@ -905,9 +938,13 @@ export function newsLines(
   context: { readonly baseBranch: string; readonly commit: string },
 ): ReadonlyArray<string> {
   if (change.kind === "remarks") return change.remarks.map(remarkLine);
-  const [headline = "", ...items] = changeLines(change, context);
-  const names = items.map((item) => item.replace(/^ +- /, "").replace(/ https?:\/\/\S+$/, ""));
-  return [`  ${headline}${names.length > 0 ? ` ${names.join(", ")}` : ""}`];
+  return [oneLine(changeLines(change, context))];
+}
+
+/** A headline and the items under it, as one item of a list. */
+export function oneLine([headline = "", ...items]: ReadonlyArray<string>): string {
+  const names = items.map((item) => item.replace(/^ *- /, "").replace(/ https?:\/\/\S+$/, ""));
+  return `  ${headline}${names.length > 0 ? ` ${names.join(", ")}` : ""}`;
 }
 
 const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
@@ -920,6 +957,7 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   conflicting: "merge conflict",
   "needs-rebase": "rebase required",
   "merge-queue-removed": "removed from merge queue",
+  "held-back": "news from your last wait",
 };
 
 const WATCHING_CLOSING =
@@ -1118,6 +1156,33 @@ export function extendQueuedApproval(
       notification: { ...message.notification, source: { ...previous, approvalBatch: batch } },
     };
   }
+}
+
+/**
+ * The waiting wake that newer news for the same wait replaces, with that news in it. Updated in
+ * place, it keeps its turn in the queue.
+ */
+export function replaceQueuedConditionWake(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  text: string,
+  notification: OrchestrationV2Notification,
+) {
+  const [stamp, ...others] = monitorPullRequestStamps(notification.source);
+  if (stamp?.conditionMetAt === undefined || others.length > 0) return;
+  const queued = new Set(
+    projection.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+  );
+  const message = projection.messages.find((candidate) => {
+    const [previous, ...rest] = monitorPullRequestStamps(candidate.notification?.source);
+    return (
+      queued.has(candidate.id) &&
+      previous?.conditionMetAt !== undefined &&
+      rest.length === 0 &&
+      previous.watchStartedAt === stamp.watchStartedAt &&
+      threadPullRequestKeysEqual(previous, stamp)
+    );
+  });
+  return message && { ...message, text, notification };
 }
 
 export function pullRequestWatchMessage(input: {
