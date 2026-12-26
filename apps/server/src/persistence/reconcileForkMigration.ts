@@ -3,7 +3,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 // The migrator skips every id through the highest recorded. Only remove an old fork
 // entry at the tip, so upstream can use its id without replaying a later migration.
-const FORK_RECORDED_IDS = [59, 68, 81, 99, 126, 136, 183] as const;
+const FORK_RECORDED_IDS = [59, 68, 81, 99, 126, 136, 183, 188] as const;
 
 /** Mirrors the startup delete for read-only preflight. The ledger is ordered by migration id. */
 export function reconciledForkHistory(

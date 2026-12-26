@@ -373,7 +373,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       expect(preflight(preview).status).toBe("ready");
 
       // Preflight must recognize the same fork schedule migration as startup without changing it.
-      for (const forkId of [126, 136, 183]) {
+      for (const forkId of [126, 136, 183, 188]) {
         db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(forkId);
         insert.run(forkId, "ScheduledTaskEndConditions");
         expect(preflight().status).toBe("ready");
