@@ -40,7 +40,9 @@ export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRu
   readonly quietRun?: EnvironmentThreadShell["quietRun"] | undefined;
   readonly tags?: EnvironmentThreadShell["tags"] | undefined;
   readonly lastVisitedAt?: string | null | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunQuiet"> | undefined;
+  readonly source?:
+    | Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">
+    | undefined;
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
@@ -49,9 +51,11 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
   const run = shownLatestRun(thread);
   if (!run?.completedAt || isThreadMuted(thread.tags)) return false;
   if (run.status === "interrupted" || run.status === "cancelled") return false;
-  // A scheduled check that said nothing has no result to mark Done.
-  if (run === thread.latestRun && thread.source?.latestRunQuiet === true) return false;
-  const completedAtMs = Date.parse(run.completedAt);
+  // A quiet check can hide an earlier result that is still unread.
+  const completedAtMs =
+    run === thread.latestRun && thread.source?.latestRunQuiet === true
+      ? (thread.source.lastResultAt?.epochMilliseconds ?? NaN)
+      : Date.parse(run.completedAt);
   if (Number.isNaN(completedAtMs)) return false;
   if (!thread.lastVisitedAt) return false;
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);

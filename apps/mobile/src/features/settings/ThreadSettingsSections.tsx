@@ -108,7 +108,7 @@ export function SettingsLabsRouteScreen() {
           icon="bolt.circle"
           capability="fastWorktreeCheckout"
           setting="fastWorktreeCheckout"
-          description={gt`On a Mac, new worktrees clone a checkout T3 caches per repository, so they open faster and add almost no disk beyond the cache. Falls back to a normal checkout. Turning it off deletes the cache.`}
+          description={gt`On Windows and Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.`}
         />
         <MachineBetaSection
           title={gt`Next-step pills`}

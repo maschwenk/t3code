@@ -5,12 +5,12 @@ import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
-import ScheduledTaskEndConditions from "./Migrations/183_ScheduledTaskEndConditions.ts";
+import ScheduledTaskEndConditions from "./Migrations/189_ScheduledTaskEndConditions.ts";
 
 const latestMigrationId = Math.max(...migrationManifest.map(([id]) => id));
 
 describe("fork migration upgrade", () => {
-  it.effect.each([59, 68, 81, 99, 126, 136])(
+  it.effect.each([59, 68, 81, 99, 126, 136, 183, 188])(
     "runs upstream's %s and later on a database that took that id for end conditions",
     (forkId) =>
       Effect.gen(function* () {

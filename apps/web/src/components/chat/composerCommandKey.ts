@@ -16,6 +16,7 @@ import {
   type ComposerTrigger,
   collapseExpandedComposerCursor,
   composerSubmissionIntentForKey,
+  isComposerMenuShown,
 } from "../../composer-logic";
 import type {
   EnvironmentContextRecord,
@@ -271,7 +272,7 @@ export function composerCommandKeyHandler(input: {
         key === "ArrowRight")
         ? resolveActiveComposerTrigger().trigger
         : null;
-    const menuIsActive = trigger !== null;
+    const menuIsActive = isComposerMenuShown(trigger, composerMenuItemsRef.current.length);
     // What Tab would add: the whole suggestion in an empty composer, or the ghost text after a draft that starts it.
     const readSuggestionToFill = () =>
       promptSuggestion === null

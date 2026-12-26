@@ -3393,6 +3393,7 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
       worker: "running" | "restarted" = "running",
       reply = "The survey team replied.",
     ) {
+      const before = (yield* projections.getThread(threadId)).settledOverride;
       yield* TestClock.adjust("15 minutes");
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -3411,7 +3412,7 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
         candidate.ordinal > latest.ordinal ? candidate : latest,
       );
       // While it runs, the thread stays where the user left it.
-      assert.equal((yield* projections.getThread(threadId)).settledOverride, "settled");
+      assert.equal((yield* projections.getThread(threadId)).settledOverride, before);
       if (verdict !== undefined) verdicts.set(run.id, verdict);
       const now = yield* DateTime.now;
       yield* eventSink.write({
@@ -3478,6 +3479,22 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
     const news = yield* check("news", "completed", { notify: true, quiet: false });
     assert.isNull(news.settledOverride);
     assert.equal(news.unsettleCause, "scheduled_task");
+
+    // News that reopened the thread stays unread through both kinds of quiet check.
+    const reportAt = (yield* projections.getThreadShell(threadId))?.latestRunCompletedAt;
+    assert.isOk(reportAt);
+    const noReply = (name: string) => check(name, "completed", undefined, "running", "");
+    const afterNews = yield* noReply("after-news");
+    const noChange = yield* check(
+      "no-change",
+      "completed",
+      { notify: false, quiet: true },
+      "running",
+      "No change.",
+    );
+    assert.equal(noChange.quietRun?.shownRun?.completedAt, DateTime.formatIso(reportAt));
+    const afterQuiet = yield* noReply("after-quiet");
+    assert.deepEqual([afterNews.lastResultAt, afterQuiet.lastResultAt], [reportAt, reportAt]);
 
     // A check with no reply has nothing to show, so its thread stays settled.
     yield* settle("silent");
@@ -3953,10 +3970,24 @@ const checkQueueAndStopReads = (type: "thread.stop" | "run.interrupt") =>
     const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.provideService(Statement.CurrentTransformer, observe));
 
+    const expectBoundedReads = Effect.fnUntraced(function* (commandType: string) {
+      const unbounded: Array<string> = [];
+      for (const [query, params] of stopReads.splice(0)) {
+        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
+        if (
+          plan.some(({ detail }) => /^SEARCH .*(runs|messages) .*\(thread_id=\?\)$/.test(detail))
+        ) {
+          unbounded.push(query.replace(/\s+/g, " ").trim());
+        }
+      }
+      assert.deepEqual(unbounded, [], `${commandType} read every run or user message`);
+    });
+
     yield* observed(dispatch("queued"));
     const walks = yield* historyWalks("message.dispatch");
     const queuedRun = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
     assert.equal(queuedRun.status, "queued");
+    stopReads.length = 0;
     yield* observed(
       orchestrator.dispatch({
         type: "queued-run.edit",
@@ -3967,7 +3998,7 @@ const checkQueueAndStopReads = (type: "thread.stop" | "run.interrupt") =>
       }),
     );
     walks.push(...(yield* historyWalks("queued-run.edit")));
-    stopReads.length = 0;
+    yield* expectBoundedReads("queued-run.edit");
     yield* observed(
       orchestrator.dispatch({
         type: "queued-message.promote-to-steer",
@@ -3978,18 +4009,23 @@ const checkQueueAndStopReads = (type: "thread.stop" | "run.interrupt") =>
       }),
     );
     walks.push(...(yield* historyWalks("queued-message.promote-to-steer")));
-    const unboundedSteerReads: Array<string> = [];
-    for (const [query, params] of stopReads) {
-      const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
-      if (plan.some(({ detail }) => /^SEARCH .*(runs|messages) .*\(thread_id=\?\)$/.test(detail))) {
-        unboundedSteerReads.push(query.replace(/\s+/g, " ").trim());
-      }
-    }
-    assert.deepEqual(unboundedSteerReads, [], "steering read every run or user message");
+    yield* expectBoundedReads("queued-message.promote-to-steer");
     yield* dispatch("cancelled");
     const cancelledRun = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
     assert.equal(cancelledRun.status, "queued");
     statements.splice(0);
+    stopReads.length = 0;
+    yield* observed(
+      orchestrator.dispatch({
+        type: "queued-run.reorder",
+        commandId: CommandId.make("reorder:long-history-reads"),
+        threadId,
+        runId: cancelledRun.id,
+        beforeRunId: null,
+      }),
+    );
+    walks.push(...(yield* historyWalks("queued-run.reorder")));
+    yield* expectBoundedReads("queued-run.reorder");
     yield* observed(
       orchestrator.dispatch({
         type: "queued-run.cancel",
@@ -3999,7 +4035,7 @@ const checkQueueAndStopReads = (type: "thread.stop" | "run.interrupt") =>
       }),
     );
     walks.push(...(yield* historyWalks("queued-run.cancel")));
-    stopReads.length = 0;
+    yield* expectBoundedReads("queued-run.cancel");
     const commandId = CommandId.make(`${type}:long-history-reads`);
     const result = yield* observed(
       type === "thread.stop"
@@ -5381,9 +5417,9 @@ it.effect.each(["cancels", "settles"] as const)(
           .pipe(
             Effect.tap(() =>
               deliveryRunId !== undefined &&
-              (step === "cancels" ? filter?.messageRunIds : filter?.runIds)?.includes(
-                deliveryRunId,
-              ) &&
+              (step === "cancels"
+                ? filter?.subagentRunIds !== undefined
+                : filter?.runIds?.includes(deliveryRunId)) &&
               fields.some((field) => field === "subagents")
                 ? Deferred.succeed(parentRead, undefined).pipe(
                     Effect.andThen(Deferred.await(releaseRead)),
