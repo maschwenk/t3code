@@ -15,6 +15,7 @@ import {
   menuPathItem,
   nativeFailure,
   relocationMatches,
+  retriesEmptyWebArea,
   systemMenus,
   typeTookEffect,
 } from "./nativeWorker.ts";
@@ -353,4 +354,15 @@ it.each([
   ["tree_item", null, undefined],
 ] as const)("shows a %s with expanded=%s as %s", (role, expanded, state) => {
   expect(expansionState(role, expanded)).toBe(state);
+});
+
+it("raises and reads Chrome again only when a complete walk found an empty page", () => {
+  // A page that loaded under another Chrome window has an empty web area until it shows.
+  expect(retriesEmptyWebArea("Google Chrome", 1, false)).toBe(true);
+  expect(retriesEmptyWebArea("Google Chrome Canary", 2, false)).toBe(true);
+  // Built pages, cut-short walks (no budget left) and other apps return as they are.
+  expect(retriesEmptyWebArea("Google Chrome", 0, false)).toBe(false);
+  expect(retriesEmptyWebArea("Google Chrome", 1, true)).toBe(false);
+  expect(retriesEmptyWebArea("Slack", 1, false)).toBe(false);
+  expect(retriesEmptyWebArea(null, 1, false)).toBe(false);
 });
