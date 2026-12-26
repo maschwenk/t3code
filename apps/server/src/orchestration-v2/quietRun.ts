@@ -39,13 +39,14 @@ export function nextQuietRun(
   }
   if (previous === undefined) return { runId, shownRun: null };
   if (current?.runId === previous.id) return { runId, shownRun: current.shownRun };
+  return { runId, shownRun: shownRunSummary(previous) };
+}
+
+export function shownRunSummary(run: QuietRunInput) {
   return {
-    runId,
-    shownRun: {
-      runId: previous.id,
-      status: previous.status,
-      requestedAt: DateTime.formatIso(previous.requestedAt),
-      completedAt: previous.completedAt === null ? null : DateTime.formatIso(previous.completedAt),
-    },
+    runId: run.id,
+    status: run.status,
+    requestedAt: DateTime.formatIso(run.requestedAt),
+    completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
   };
 }

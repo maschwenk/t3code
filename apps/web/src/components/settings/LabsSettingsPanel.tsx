@@ -12,11 +12,13 @@ import {
 import { T, useGT, useMessages } from "gt-react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { isElectron } from "~/env";
 import {
   updateClientSettings,
   useClientSettings,
   useClientSettingsHydrationStatus,
 } from "~/hooks/useSettings";
+import { isMacPlatform } from "~/lib/utils";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -38,6 +40,7 @@ import {
 } from "./useScopedSettings";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { hasDesktopNotifications, hasNotificationSound } from "~/threadNotifications";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { defaultNextStepPillsModelSelection } from "@t3tools/shared/serverSettings";
@@ -54,6 +57,7 @@ import { toastManager } from "../ui/toast";
 import { CeoModeRow } from "./CeoModeSettings";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
+import { useNotificationMode } from "./useNotificationMode";
 
 export function LabsSettingsPanel() {
   const gt = useGT();
@@ -74,6 +78,7 @@ export function LabsSettingsPanel() {
         <WatchReviewModelRow />
         <BackgroundCompactionRow />
         <FastWorktreeCheckoutRow />
+        {isElectron && !isMacPlatform(navigator.platform) ? <KeepRunningInTrayRow /> : null}
         <DeleteOldToolCallsRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -221,6 +226,49 @@ function BroadcastModeRow() {
           onCheckedChange={(broadcastMode) => updateSettings({ broadcastMode })}
           aria-label={searchableSetting("broadcast-mode").title}
         />
+      }
+    />
+  );
+}
+
+function KeepRunningInTrayRow() {
+  const searchableSetting = useSearchableSetting();
+  const { mode, setMode, requesting, permissionMessage } = useNotificationMode();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("keep-running-in-tray")}
+      devicePreference
+      description={
+        navigator.platform.toLowerCase().includes("linux")
+          ? gt`Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, closing the window quits T3 Code.`
+          : gt`Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon.`
+      }
+      status={permissionMessage}
+      control={
+        <>
+          {settings.keepRunningInTray && !hasDesktopNotifications(mode) ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={requesting}
+              onClick={() =>
+                void setMode(
+                  hasNotificationSound(mode) ? "notifications-and-sound" : "notifications",
+                )
+              }
+            >
+              <T>Turn on notifications</T>
+            </Button>
+          ) : null}
+          <Switch
+            checked={settings.keepRunningInTray}
+            onCheckedChange={(checked) => updateSettings({ keepRunningInTray: Boolean(checked) })}
+            aria-label={gt`Keep running in tray`}
+          />
+        </>
       }
     />
   );
@@ -650,7 +698,7 @@ function WatchReviewModelRow() {
   );
 }
 
-/** Shows only when every machine in scope is a Mac, since only macOS servers honor it. */
+/** Shows only when every machine in scope honors it; older Windows and Linux servers do not. */
 function FastWorktreeCheckoutRow() {
   const searchableSetting = useSearchableSetting();
   const { scope, connectedEnvironments } = useSettingsScope();
@@ -672,7 +720,7 @@ function FastWorktreeCheckoutRow() {
       serverScoped
       {...searchableSetting("worktree-fast-checkout")}
       settingKeys={["fastWorktreeCheckout"]}
-      description={gt`On a Mac, new worktrees clone a checkout T3 caches per repository, so they open faster and add almost no disk beyond the cache. Falls back to a normal checkout. Turning it off deletes the cache.`}
+      description={gt`On Windows and Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.`}
       control={
         <ScopedSwitch
           settingKeys={["fastWorktreeCheckout"]}
