@@ -2840,7 +2840,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    * A wake that started its own turn holds the cohort's one delivery until that turn ends, which can
    * be hours. Once it has answered, its prompt has landed for good, so it counts as delivered and a
    * waiting sibling steers it. Siblings that could only queue behind the turn keep waiting for its
-   * end: a turn that fails would leave that queue held. Returns a wake that has yet to answer.
+   * end: a turn that fails would leave that queue held. Returns a wake that cannot be steered yet.
    */
   const acceptAnsweredWake = Effect.fn("Orchestrator.acceptAnsweredWake")(function* (
     threadId: ThreadId,
@@ -2888,19 +2888,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       waiting.some((task) => task.completionWake !== "always")
     )
       return;
-    if (answers.length === 0) return wakeRunId;
     const { providerTurns } = yield* projectionStore.getThreadRecords(threadId, ["providerTurns"], {
       providerTurnAttemptIds: wake.activeAttemptId === null ? [] : [wake.activeAttemptId],
     });
+    // An answer can be stored just before the update that says its turn runs.
+    if (
+      answers.length === 0 ||
+      wake.status !== "running" ||
+      !providerTurns.some(
+        (turn) => turn.runAttemptId === wake.activeAttemptId && turn.status === "running",
+      )
+    )
+      return wakeRunId;
     const sessionId = providerThreads.find(
       (thread) => thread.id === wake.providerThreadId,
     )?.providerSessionId;
     if (
-      wake.status !== "running" ||
       sessionId == null ||
-      !providerTurns.some(
-        (turn) => turn.runAttemptId === wake.activeAttemptId && turn.status === "running",
-      ) ||
       !Option.exists(
         yield* providerSessions.get(sessionId).pipe(Effect.orElseSucceed(() => Option.none())),
         ({ providerSession }) => steersWithoutInterrupting(providerSession.capabilities),
@@ -2918,7 +2922,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const wakeAnswerWaits = yield* FiberMap.make<RunId>();
 
-  /** Callers hold the thread lock; the wait for a first answer takes it again when that comes. */
+  /** Callers hold the thread lock; the wait for the wake to answer takes it again for each check. */
   const releaseWakeSiblings = Effect.fn("Orchestrator.releaseWakeSiblings")(function* (
     threadId: ThreadId,
     parentRunId: RunId,
@@ -2934,20 +2938,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (event.type === "turn-item.updated" &&
               event.payload.runId === wakeRunId &&
               WAKE_ANSWER_ITEM_TYPES.has(event.payload.type)) ||
-            (event.type === "run.updated" &&
-              event.payload.id === wakeRunId &&
-              !isLiveRun(event.payload)),
+            (event.type === "provider-turn.updated" && event.payload.status === "running") ||
+            (event.type === "run.updated" && event.payload.id === wakeRunId),
         ),
-        Stream.runHead,
-        Effect.andThen(
+        Stream.mapEffect(() =>
           threadDispatch.withLock(threadId, acceptAnsweredWake(threadId, parentRunId)),
         ),
+        Stream.takeUntil((waitingFor) => waitingFor === undefined),
+        Stream.runDrain,
         Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to offer a delegated completion to a running wake", {
-            threadId,
-            runId: wakeRunId,
-            cause,
-          }),
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to offer a delegated completion to a running wake", {
+                threadId,
+                runId: wakeRunId,
+                cause,
+              }),
         ),
       ),
     );

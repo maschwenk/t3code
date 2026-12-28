@@ -216,20 +216,24 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
-  it.effect(
-    "a result that arrives before its sibling's wake has answered steers once it does",
-    () => {
-      const parent = Thread.ref("starting-wake-parent");
+  // Codex can store an answer just before the update that says its turn runs.
+  it.effect.each(["turn first", "answer first"] as const)(
+    "a result that arrives before its sibling's wake has answered steers once it does (%s)",
+    (order) => {
+      const parent = Thread.ref(`starting-wake-parent-${order.replace(" ", "-")}`);
+      const running = Story.emit(Provider.turnRunning(parent));
+      const answer = Story.emit(Provider.assistantMessage(parent, "Reading RESULT_ONE"));
+      const [first, second] = order === "turn first" ? [running, answer] : [answer, running];
       return story(
         ...twoRemoteResults(parent, [
           Story.call(Provider.startTurn, { threadId: parent, text: /RESULT_ONE/ }),
         ]),
         Story.succeed(Provider.startTurn),
-        Story.emit(Provider.turnRunning(parent)),
+        first,
         Story.projection(parent, (p) => {
           assert.deepEqual(deliveryStates(p), ["claimed", "pending"]);
         }),
-        Story.emit(Provider.assistantMessage(parent, "Reading RESULT_ONE")),
+        second,
         Story.call(Provider.steerTurn, {
           threadId: parent,
           text: /RESULT_TWO/,
