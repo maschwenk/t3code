@@ -211,7 +211,6 @@ import {
   carriesAwaitedWorkOf,
   continuationFailedBeforePrompt,
   continuationStartRetryDelayMs,
-  delegatedDeliveryFailedBeforePrompt,
   delegatedDeliveryStartRetry,
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
@@ -1116,6 +1115,25 @@ function mayStartSubagentFollowup(
 function isLiveRun(run: OrchestrationV2Run): boolean {
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
 }
+
+/** What only an agent that read its prompt adds to a run. */
+const WAKE_ANSWER_ITEM_TYPES: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "assistant_message",
+  "reasoning",
+  "proposed_plan",
+  "todo_list",
+  "file_change",
+  "command_execution",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+]);
+
+/** Background results steer a turn only where that leaves its running tools alone. */
+const steersWithoutInterrupting = ({
+  turns,
+}: Pick<OrchestrationV2ProviderSession["capabilities"], "turns">): boolean =>
+  turns.supportsActiveSteering && turns.activeSteeringInterruptsTools !== true;
 
 function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
   return projection.runs.some(isLiveRun);
@@ -2818,14 +2836,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     });
 
-  const wakeLandedCommandId = (messageId: OrchestrationV2ConversationMessage["id"]) =>
-    CommandId.make(`command:wake-landed:${messageId}`);
-
   /**
-   * A wake that started its own turn would hold the cohort's one delivery until that turn ends, which
-   * can be hours. Once a sibling waits, the running wake counts as delivered so the sibling can steer.
+   * A wake that started its own turn holds the cohort's one delivery until that turn ends, which can
+   * be hours. Once it has answered, its prompt has landed for good, so it counts as delivered and a
+   * waiting sibling steers it. Siblings that could only queue behind the turn keep waiting for its
+   * end: a turn that fails would leave that queue held. Returns a wake that has yet to answer.
    */
-  const releaseWakeSiblings = Effect.fn("Orchestrator.releaseWakeSiblings")(function* (
+  const acceptAnsweredWake = Effect.fn("Orchestrator.acceptAnsweredWake")(function* (
     threadId: ThreadId,
     parentRunId: RunId,
   ) {
@@ -2839,38 +2856,101 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
       messageIds: [messageId],
     });
-    if (message == null || message.runId === null) return;
+    const wakeRunId = message?.runId;
+    if (wakeRunId == null) return;
     const {
       runs: [wake],
       subagents,
-    } = yield* projectionStore.getThreadRecords(threadId, ["runs", "subagents"], {
-      runIds: [message.runId],
-      subagentRunIds: [parentRunId],
-      omitSettledSubagents: true,
-    });
+      turnItems: answers,
+      providerThreads,
+    } = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["runs", "subagents", "turnItems", "providerThreads"],
+      {
+        runIds: [wakeRunId],
+        subagentRunIds: [parentRunId],
+        omitSettledSubagents: true,
+        turnItemRunIds: [wakeRunId],
+        turnItemTypes: [...WAKE_ANSWER_ITEM_TYPES],
+      },
+    );
+    const waiting = subagents.filter(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.completionDelivery?.state === "pending" &&
+        isTerminalDelegatedTaskStatus(task.status),
+    );
     if (
-      wake?.status !== "running" ||
+      wake === undefined ||
+      !isLiveRun(wake) ||
       wake.userMessageId !== messageId ||
-      wake.activeAttemptId === null ||
-      !subagents.some(
-        (task) =>
-          task.origin === "app_owned" &&
-          task.completionDelivery?.state === "pending" &&
-          isTerminalDelegatedTaskStatus(task.status),
-      )
+      waiting.length === 0 ||
+      waiting.some((task) => task.completionWake !== "always")
     )
       return;
+    if (answers.length === 0) return wakeRunId;
     const { providerTurns } = yield* projectionStore.getThreadRecords(threadId, ["providerTurns"], {
-      providerTurnAttemptIds: [wake.activeAttemptId],
+      providerTurnAttemptIds: wake.activeAttemptId === null ? [] : [wake.activeAttemptId],
     });
-    const turn = latestProviderTurnForAttempt(providerTurns, wake.activeAttemptId);
-    if (turn?.status !== "running" || !isDeliveredProviderTurn(turn)) return;
+    const sessionId = providerThreads.find(
+      (thread) => thread.id === wake.providerThreadId,
+    )?.providerSessionId;
+    if (
+      wake.status !== "running" ||
+      sessionId == null ||
+      !providerTurns.some(
+        (turn) => turn.runAttemptId === wake.activeAttemptId && turn.status === "running",
+      ) ||
+      !Option.exists(
+        yield* providerSessions.get(sessionId).pipe(Effect.orElseSucceed(() => Option.none())),
+        ({ providerSession }) => steersWithoutInterrupting(providerSession.capabilities),
+      ) ||
+      (yield* projectionStore.hasRunInterruptRequest(threadId, wakeRunId))
+    )
+      return;
     yield* dispatchWithReceiptEffect({
       type: "notification.delivery.accept",
-      commandId: wakeLandedCommandId(messageId),
+      commandId: CommandId.make(`command:wake-answered:${messageId}`),
       threadId,
       messageId,
     });
+  });
+
+  const wakeAnswerWaits = yield* FiberMap.make<RunId>();
+
+  /** Callers hold the thread lock; the wait for a first answer takes it again when that comes. */
+  const releaseWakeSiblings = Effect.fn("Orchestrator.releaseWakeSiblings")(function* (
+    threadId: ThreadId,
+    parentRunId: RunId,
+  ) {
+    // Read first, so an answer stored while the records are read is replayed to the wait.
+    const afterSequence = yield* eventSink.latestSequence({ threadId });
+    const wakeRunId = yield* acceptAnsweredWake(threadId, parentRunId);
+    if (wakeRunId === undefined) return;
+    yield* FiberMap.run(wakeAnswerWaits, wakeRunId, { onlyIfMissing: true })(
+      eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            (event.type === "turn-item.updated" &&
+              event.payload.runId === wakeRunId &&
+              WAKE_ANSWER_ITEM_TYPES.has(event.payload.type)) ||
+            (event.type === "run.updated" &&
+              event.payload.id === wakeRunId &&
+              !isLiveRun(event.payload)),
+        ),
+        Stream.runHead,
+        Effect.andThen(
+          threadDispatch.withLock(threadId, acceptAnsweredWake(threadId, parentRunId)),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to offer a delegated completion to a running wake", {
+            threadId,
+            runId: wakeRunId,
+            cause,
+          }),
+        ),
+      ),
+    );
   });
 
   /** Marks a wake the provider received delivered and reserves the next one for pending siblings. */
@@ -10041,8 +10121,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (
           Option.isSome(session) &&
-          session.value.providerSession.capabilities.turns.supportsActiveSteering &&
-          session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !== true &&
+          steersWithoutInterrupting(session.value.providerSession.capabilities) &&
           // Only a steer receipt proves the model read a launch notice; elsewhere it queues.
           (!launchNotice || session.value.reportsSteerAcceptance) &&
           !(yield* stopReachedRun(command, command.threadId, active.id))
@@ -19519,37 +19598,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (message) => message.delegatedCompletion !== undefined && message.role === "user",
       );
       if (delegated.length === 0) return;
-      const {
-        turnItems,
-        runs: [hostRun],
-      } = yield* projectionStore.getThreadRecords(threadId, ["turnItems", "runs"], {
+      const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
         turnItemTypes: ["notification"],
-        turnItemStatuses: ["pending", "cancelled", "completed"],
+        turnItemStatuses: ["pending", "cancelled"],
         turnItemRunIds: [runId],
-        runIds: [runId],
       });
-      const { providerTurns } = yield* projectionStore.getThreadRecords(
-        threadId,
-        ["providerTurns"],
-        {
-          providerTurnAttemptIds: hostRun?.activeAttemptId == null ? [] : [hostRun.activeAttemptId],
-        },
-      );
-      // `releaseWakeSiblings` counted this run's own wake as delivered, but its prompt never landed.
-      const startDropped =
-        hostRun !== undefined &&
-        delegatedDeliveryFailedBeforePrompt(hostRun, providerTurns) &&
-        Option.isSome(
-          yield* commandReceipts.getByCommandId(wakeLandedCommandId(hostRun.userMessageId)),
-        );
       const unread = delegated.flatMap((message) => {
         const itemId = idAllocator.derive.userTurnItem({ messageId: message.id });
         const item = turnItems.find((candidate) => candidate.id === itemId);
         const ownership = message.delegatedCompletion;
-        if (item === undefined || ownership === undefined) return [];
-        if (item.status === "completed" && !(startDropped && message.id === hostRun.userMessageId))
-          return [];
-        return [{ message, item, ownership }];
+        return item === undefined || ownership === undefined ? [] : [{ message, item, ownership }];
       });
       if (unread.length === 0 || (yield* projectionStore.hasRunInterruptRequest(threadId, runId)))
         return;
@@ -21531,9 +21589,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ),
               );
             }
-            const wake = yield* projectionStore.getRunMessage(threadId, run.id);
-            if (wake?.delegatedCompletion !== undefined)
-              yield* releaseWakeSiblings(threadId, wake.delegatedCompletion.parentRunId);
           },
           (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
           Effect.catchCause((cause) =>

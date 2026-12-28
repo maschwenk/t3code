@@ -1,9 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "../src/orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
-import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { Provider, type Steps, Story, Thread } from "../testkit/story/Story.ts";
 
 const remoteChild = {
   environmentId: EnvironmentId.make("box"),
@@ -137,6 +138,20 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  const deliveryStates = (p: OrchestrationV2ThreadProjection) =>
+    p.subagents.map((task) => task.completionDelivery?.state);
+
+  /** Two tasks spawned in one turn: the first finishes, `wake` happens, then the second finishes. */
+  const twoRemoteResults = (parent: ThreadId, wake: ReadonlyArray<Steps>) => [
+    Story.runningTurn(parent, "spawn two workers"),
+    Story.when(Thread.delegate(parent, "worker one", { remoteChild })),
+    Story.when(Thread.delegate(parent, "worker two", { remoteChild })),
+    Story.emit(Provider.turnCompleted(parent)),
+    Story.when(Thread.completeRemoteDelegated(parent, 0, RunId.make("run:one"), "RESULT_ONE")),
+    ...wake,
+    Story.when(Thread.completeRemoteDelegated(parent, 1, RunId.make("run:two"), "RESULT_TWO")),
+  ];
+
   // A woken turn can run for hours, so a sibling's result cannot wait for it to end.
   it.effect.each(["local", "remote"] as const)(
     "a result that arrives while its sibling's wake is running steers that turn (%s)",
@@ -170,6 +185,7 @@ describe("Spec: Delegated Completion Delivery", () => {
                 Thread.completeRemoteDelegated(parent, 0, RunId.make("run:one"), "RESULT_ONE"),
               ),
               Story.turnStarts(parent, /RESULT_ONE/),
+              Story.emit(Provider.assistantMessage(parent, "Reading RESULT_ONE")),
               Story.when(
                 Thread.completeRemoteDelegated(parent, 1, RunId.make("run:two"), "RESULT_TWO"),
               ),
@@ -178,6 +194,7 @@ describe("Spec: Delegated Completion Delivery", () => {
               Story.emit(Provider.assistantMessage(first, "RESULT_ONE")),
               Story.emit(Provider.turnCompleted(first)),
               Story.turnStarts(parent, /RESULT_ONE/),
+              Story.emit(Provider.assistantMessage(parent, "Reading RESULT_ONE")),
               Story.emit(Provider.assistantMessage(second, "RESULT_TWO")),
               Story.emit(Provider.turnCompleted(second)),
             ]),
@@ -199,43 +216,36 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
-  it.effect("a result that arrives before its sibling's wake has started steers that turn", () => {
-    const parent = Thread.ref("starting-wake-parent");
-    return story(
-      Story.runningTurn(parent, "spawn two workers"),
-      Story.when(Thread.delegate(parent, "worker one", { remoteChild })),
-      Story.when(Thread.delegate(parent, "worker two", { remoteChild })),
-      Story.emit(Provider.turnCompleted(parent)),
+  it.effect(
+    "a result that arrives before its sibling's wake has answered steers once it does",
+    () => {
+      const parent = Thread.ref("starting-wake-parent");
+      return story(
+        ...twoRemoteResults(parent, [
+          Story.call(Provider.startTurn, { threadId: parent, text: /RESULT_ONE/ }),
+        ]),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(parent)),
+        Story.projection(parent, (p) => {
+          assert.deepEqual(deliveryStates(p), ["claimed", "pending"]);
+        }),
+        Story.emit(Provider.assistantMessage(parent, "Reading RESULT_ONE")),
+        Story.call(Provider.steerTurn, {
+          threadId: parent,
+          text: /RESULT_TWO/,
+          delegatedCompletion: true,
+        }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(parent, ["completed", "completed"]),
+      );
+    },
+  );
 
-      Story.when(Thread.completeRemoteDelegated(parent, 0, RunId.make("run:one"), "RESULT_ONE")),
-      Story.call(Provider.startTurn, { threadId: parent, text: /RESULT_ONE/ }),
-      Story.when(Thread.completeRemoteDelegated(parent, 1, RunId.make("run:two"), "RESULT_TWO")),
-      Story.succeed(Provider.startTurn),
-      Story.emit(Provider.turnRunning(parent)),
-      Story.call(Provider.steerTurn, {
-        threadId: parent,
-        text: /RESULT_TWO/,
-        delegatedCompletion: true,
-      }),
-      Story.succeed(Provider.steerTurn),
-      Story.emit(Provider.turnCompleted(parent)),
-      Story.runs(parent, ["completed", "completed"]),
-    );
-  });
-
-  it.effect("a wake whose prompt never landed is sent again after a sibling steered it", () => {
+  it.effect("a wake that dies before it answers is retried later with the waiting result", () => {
     const parent = Thread.ref("dropped-wake-parent");
     return story(
-      Story.runningTurn(parent, "spawn two workers"),
-      Story.when(Thread.delegate(parent, "worker one", { remoteChild })),
-      Story.when(Thread.delegate(parent, "worker two", { remoteChild })),
-      Story.emit(Provider.turnCompleted(parent)),
-
-      Story.when(Thread.completeRemoteDelegated(parent, 0, RunId.make("run:one"), "RESULT_ONE")),
-      Story.turnStarts(parent, /RESULT_ONE/),
-      Story.when(Thread.completeRemoteDelegated(parent, 1, RunId.make("run:two"), "RESULT_TWO")),
-      Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
-      Story.succeed(Provider.steerTurn),
+      ...twoRemoteResults(parent, [Story.turnStarts(parent, /RESULT_ONE/)]),
       Story.emit(
         Provider.turnFailed(parent, {
           message: "The provider timed out.",
@@ -243,14 +253,39 @@ describe("Spec: Delegated Completion Delivery", () => {
           promptDropped: true,
         }),
       ),
-      Story.turnStarts(parent, /RESULT_ONE/),
+      Story.runs(parent, ["completed", "failed"]),
+      Story.advance("5 seconds"),
+      Story.turnStarts(parent, /RESULT_ONE[^]*RESULT_TWO/),
       Story.emit(Provider.turnCompleted(parent)),
       Story.projection(parent, (p) => {
-        assert.deepEqual(
-          p.subagents.map((task) => task.completionDelivery?.state),
-          ["delivered", "delivered"],
-        );
+        assert.deepEqual(deliveryStates(p), ["delivered", "delivered"]);
       }),
+    );
+  });
+
+  it.effect("a result waits for its sibling's wake to end when the agent cannot be steered", () => {
+    const parent = Thread.ref("no-steer-wake-parent");
+    return Story.make({
+      name: "delegated-no-steer",
+      providers: {
+        codex: { driver: "codex", capabilities: { turns: { supportsActiveSteering: false } } },
+      },
+    })(
+      ...twoRemoteResults(parent, [
+        Story.turnStarts(parent, /RESULT_ONE/),
+        Story.emit(Provider.assistantMessage(parent, "Reading RESULT_ONE")),
+      ]),
+      Story.runs(parent, ["completed", "running"]),
+      // A queued wake would be held by this failure.
+      Story.emit(
+        Provider.turnFailed(parent, {
+          message: "The provider timed out.",
+          class: "transport_error",
+        }),
+      ),
+      Story.turnStarts(parent, /RESULT_TWO/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["completed", "failed", "completed"]),
     );
   });
 
