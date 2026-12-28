@@ -211,6 +211,7 @@ import {
   carriesAwaitedWorkOf,
   continuationFailedBeforePrompt,
   continuationStartRetryDelayMs,
+  delegatedDeliveryFailedBeforePrompt,
   delegatedDeliveryStartRetry,
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
@@ -2816,6 +2817,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* offerDelegatedCompletionDelivery(parentThreadId, parentRunId);
       }
     });
+
+  const wakeLandedCommandId = (messageId: OrchestrationV2ConversationMessage["id"]) =>
+    CommandId.make(`command:wake-landed:${messageId}`);
+
+  /**
+   * A wake that started its own turn would hold the cohort's one delivery until that turn ends, which
+   * can be hours. Once a sibling waits, the running wake counts as delivered so the sibling can steer.
+   */
+  const releaseWakeSiblings = Effect.fn("Orchestrator.releaseWakeSiblings")(function* (
+    threadId: ThreadId,
+    parentRunId: RunId,
+  ) {
+    const {
+      runs: [parentRun],
+    } = yield* projectionStore.getThreadRecords(threadId, ["runs"], { runIds: [parentRunId] });
+    const messageId = parentRun?.delegatedCompletion?.delivery?.messageId;
+    if (messageId === undefined) return;
+    const {
+      messages: [message],
+    } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [messageId],
+    });
+    if (message == null || message.runId === null) return;
+    const {
+      runs: [wake],
+      subagents,
+    } = yield* projectionStore.getThreadRecords(threadId, ["runs", "subagents"], {
+      runIds: [message.runId],
+      subagentRunIds: [parentRunId],
+      omitSettledSubagents: true,
+    });
+    if (
+      wake?.status !== "running" ||
+      wake.userMessageId !== messageId ||
+      wake.activeAttemptId === null ||
+      !subagents.some(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.completionDelivery?.state === "pending" &&
+          isTerminalDelegatedTaskStatus(task.status),
+      )
+    )
+      return;
+    const { providerTurns } = yield* projectionStore.getThreadRecords(threadId, ["providerTurns"], {
+      providerTurnAttemptIds: [wake.activeAttemptId],
+    });
+    const turn = latestProviderTurnForAttempt(providerTurns, wake.activeAttemptId);
+    if (turn?.status !== "running" || !isDeliveredProviderTurn(turn)) return;
+    yield* dispatchWithReceiptEffect({
+      type: "notification.delivery.accept",
+      commandId: wakeLandedCommandId(messageId),
+      threadId,
+      messageId,
+    });
+  });
 
   /** Marks a wake the provider received delivered and reserves the next one for pending siblings. */
   const acceptDelegatedCompletionDelivery = Effect.fn(
@@ -19045,6 +19101,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
+      } else if (
+        parentRun !== undefined &&
+        completionPlan.task.completionDelivery?.state === "pending"
+      ) {
+        yield* releaseWakeSiblings(parentThreadId, parentRun.id);
       }
     },
   );
@@ -19458,16 +19519,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (message) => message.delegatedCompletion !== undefined && message.role === "user",
       );
       if (delegated.length === 0) return;
-      const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+      const {
+        turnItems,
+        runs: [hostRun],
+      } = yield* projectionStore.getThreadRecords(threadId, ["turnItems", "runs"], {
         turnItemTypes: ["notification"],
-        turnItemStatuses: ["pending", "cancelled"],
+        turnItemStatuses: ["pending", "cancelled", "completed"],
         turnItemRunIds: [runId],
+        runIds: [runId],
       });
+      const { providerTurns } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["providerTurns"],
+        {
+          providerTurnAttemptIds: hostRun?.activeAttemptId == null ? [] : [hostRun.activeAttemptId],
+        },
+      );
+      // `releaseWakeSiblings` counted this run's own wake as delivered, but its prompt never landed.
+      const startDropped =
+        hostRun !== undefined &&
+        delegatedDeliveryFailedBeforePrompt(hostRun, providerTurns) &&
+        Option.isSome(
+          yield* commandReceipts.getByCommandId(wakeLandedCommandId(hostRun.userMessageId)),
+        );
       const unread = delegated.flatMap((message) => {
         const itemId = idAllocator.derive.userTurnItem({ messageId: message.id });
         const item = turnItems.find((candidate) => candidate.id === itemId);
         const ownership = message.delegatedCompletion;
-        return item === undefined || ownership === undefined ? [] : [{ message, item, ownership }];
+        if (item === undefined || ownership === undefined) return [];
+        if (item.status === "completed" && !(startDropped && message.id === hostRun.userMessageId))
+          return [];
+        return [{ message, item, ownership }];
       });
       if (unread.length === 0 || (yield* projectionStore.hasRunInterruptRequest(threadId, runId)))
         return;
@@ -20776,6 +20858,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.parentThreadId));
     }
+    if (command.type === "delegated_task.remote.complete") {
+      for (const { event } of committed.storedEvents) {
+        if (
+          event.type === "subagent.updated" &&
+          event.payload.runId !== null &&
+          event.payload.completionDelivery?.state === "pending"
+        ) {
+          yield* mapDispatchError(command)(
+            releaseWakeSiblings(command.parentThreadId, event.payload.runId),
+          );
+        }
+      }
+    }
 
     if (
       (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) ||
@@ -21436,6 +21531,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ),
               );
             }
+            const wake = yield* projectionStore.getRunMessage(threadId, run.id);
+            if (wake?.delegatedCompletion !== undefined)
+              yield* releaseWakeSiblings(threadId, wake.delegatedCompletion.parentRunId);
           },
           (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
           Effect.catchCause((cause) =>
