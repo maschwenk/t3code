@@ -619,6 +619,7 @@ export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   number: BranchDefaultNumber,
   repository: Schema.optional(TrimmedNonEmptyString),
+  host: PullRequestTargetInput.fields.host,
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 

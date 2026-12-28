@@ -870,11 +870,13 @@ const make = Effect.gen(function* () {
         : sourceControlDefinitions
             .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
             ?.toLowerCase();
-    // A number names a PR on the project's own host when it has one; links only fill a missing host.
+    const targetHost = input.host?.toLowerCase() ?? projectHost;
+    // A number names a PR on the project's own host when it has one and no other is named; links
+    // only fill a missing host.
     const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
       (link) =>
         link.number === input.number &&
-        (projectHost == null || link.host.toLowerCase() === projectHost) &&
+        (targetHost == null || link.host.toLowerCase() === targetHost) &&
         (targetRepository === undefined ||
           link.repository.toLowerCase() === targetRepository.toLowerCase()),
     );
@@ -883,7 +885,7 @@ const make = Effect.gen(function* () {
     const named =
       known !== undefined
         ? { url: known.url, repository: known.repository, number: known.number }
-        : { number: input.number, repository: targetRepository };
+        : { number: input.number, repository: input.repository, host: input.host };
     const target =
       input.number === undefined
         ? yield* branchTarget(thread, project)

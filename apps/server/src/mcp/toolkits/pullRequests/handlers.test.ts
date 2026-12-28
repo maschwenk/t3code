@@ -1212,8 +1212,23 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           },
         });
         yield* onGitHub.call("pull_request_read", { number: 55282 });
+        // Naming the host reaches the same repository and number there, linked or not.
+        const onGitLab = yield* onGitHub.call("pull_request_read", {
+          number: 55282,
+          host: "GitLab.com",
+        });
+        expect(onGitLab).toMatchObject({
+          url: "https://gitlab.com/t3tools/t3code/-/merge_requests/55282",
+        });
+        yield* onGitHub.call("pull_request_read", {
+          host: "ghes.example.com",
+          repository: "acme/infra",
+          number: 7,
+        });
         expect(projectAsked).toMatchObject([
           { host: "github.com", repository: "t3tools/t3code", number: 55282 },
+          { host: "gitlab.com", repository: "t3tools/t3code", number: 55282 },
+          { host: "ghes.example.com", repository: "acme/infra", number: 7 },
         ]);
       }),
     );
