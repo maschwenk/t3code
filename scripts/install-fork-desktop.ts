@@ -43,6 +43,7 @@ import {
   type RestorePoint,
   type RestoreTargets,
 } from "./lib/fork-install-backup.ts";
+import { startLaunchdJob } from "./lib/fork-install-background.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 
 const PRODUCT_NAME = "T3 Code (Fork)";
@@ -720,9 +721,15 @@ function notify(title: string, message: string) {
 function stopWaitingInstaller() {
   if (!NodeFS.existsSync(installerPidFile)) return;
   const pid = Number(NodeFS.readFileSync(installerPidFile, "utf8"));
+  NodeFS.rmSync(installerPidFile, { force: true });
   if (!Number.isInteger(pid) || pid <= 0) return;
-  // The pid was recorded at spawn; check the command so a reused pid is left alone.
-  if (!capture("ps", ["-p", String(pid), "-o", "command="]).includes(import.meta.filename)) return;
+  // Check the command, so a process that reused the pid is left alone.
+  if (!capture("ps", ["-p", String(pid), "-o", "command="]).includes(import.meta.filename)) {
+    console.log(
+      `[fork-install] The installer waiting from an earlier run (pid ${pid}) was stopped before it installed anything`,
+    );
+    return;
+  }
   process.kill(pid, "SIGTERM");
   console.log(
     `[fork-install] Stopped the installer still waiting from an earlier run (pid ${pid})`,
@@ -732,31 +739,33 @@ function stopWaitingInstaller() {
 /**
  * Quitting the app ends every agent session and terminal inside it, including
  * one running this script, which could die between removing the old app and
- * copying the new one. A detached process outlives the quit, and without --now
- * it also waits out the turn of the agent that started it.
+ * copying the new one. A launchd job outlives the quit, and without --now it
+ * also waits out the turn of the agent that started it.
  */
 function installInBackground() {
   const forwarded = args.filter((arg) => arg !== "--skip-build");
-  const child = NodeChildProcess.spawn(
-    process.execPath,
-    [import.meta.filename, "--skip-build", BACKGROUND_INSTALL_FLAG, ...forwarded],
-    {
-      cwd: repoRoot,
-      detached: true,
-      stdio: ["ignore", NodeFS.openSync(installLog, "a"), NodeFS.openSync(installLog, "a")],
-    },
-  );
-  child.unref();
-  NodeFS.writeFileSync(installerPidFile, String(child.pid));
+  const pid = startLaunchdJob({
+    name: `${BUNDLE_ID}.install`,
+    command: [
+      process.execPath,
+      import.meta.filename,
+      "--skip-build",
+      BACKGROUND_INSTALL_FLAG,
+      ...forwarded,
+    ],
+    cwd: repoRoot,
+    env,
+    log: installLog,
+  });
   console.log(
     graceMs === 0
-      ? `[fork-install] Installing from a background process (pid ${child.pid}).`
-      : `[fork-install] ${PRODUCT_NAME} is running, so a background process (pid ${child.pid}) ` +
+      ? `[fork-install] Installing from a background process (pid ${pid}).`
+      : `[fork-install] ${PRODUCT_NAME} is running, so a background process (pid ${pid}) ` +
           "installs it once no agent turn is working" +
           (graceMs === null ? "" : `, or after ${formatGrace(graceMs)} at most`) +
           ". Turns waiting on your answer do not hold it up, and the app continues any it cuts short.",
   );
-  console.log(`[fork-install] Log: ${installLog}. Cancel: kill ${child.pid}.`);
+  console.log(`[fork-install] Log: ${installLog}. Cancel: kill ${pid}.`);
 }
 
 function waitForAppExit(ms: number): boolean {
@@ -812,7 +821,7 @@ function installedAppVersion(): string | null {
 
 /**
  * Puts back the app and data from a restore point. Quitting the app ends every agent shell in
- * it, so when it is running the rollback moves to a detached process, like an install.
+ * it, so when it is running the rollback moves to a launchd job, like an install.
  */
 function rollBack() {
   const points = listRestorePoints(BACKUPS_DIR);
@@ -829,19 +838,23 @@ function rollBack() {
   if (!backgroundRollback && appIsRunning()) {
     NodeFS.mkdirSync(BACKUPS_DIR, { recursive: true });
     const forwarded = args.filter((arg) => arg !== "--rollback" && arg !== rollbackName);
-    const child = NodeChildProcess.spawn(
-      process.execPath,
-      [import.meta.filename, "--rollback", point.name, BACKGROUND_ROLLBACK_FLAG, ...forwarded],
-      {
-        cwd: repoRoot,
-        detached: true,
-        stdio: ["ignore", NodeFS.openSync(rollbackLog, "a"), NodeFS.openSync(rollbackLog, "a")],
-      },
-    );
-    child.unref();
+    const pid = startLaunchdJob({
+      name: `${BUNDLE_ID}.rollback`,
+      command: [
+        process.execPath,
+        import.meta.filename,
+        "--rollback",
+        point.name,
+        BACKGROUND_ROLLBACK_FLAG,
+        ...forwarded,
+      ],
+      cwd: repoRoot,
+      env,
+      log: rollbackLog,
+    });
     console.log(
       `[fork-install] Rolling back to ${point.name} (${point.appVersion ?? "unknown version"}) ` +
-        `from a background process (pid ${child.pid}); it quits ${PRODUCT_NAME} now. Log: ${rollbackLog}`,
+        `from a background process (pid ${pid}); it quits ${PRODUCT_NAME} now. Log: ${rollbackLog}`,
     );
     return;
   }
@@ -1054,7 +1067,11 @@ function replaceInstalledApp(builtApp: string): Relaunch | null {
   return null;
 }
 
-if (backgroundInstall && graceMs !== 0) waitUntilNoAgentIsWorking(graceMs);
+if (backgroundInstall && graceMs !== 0) {
+  // The run that started this job can't write it: the wait can be over before that run would.
+  NodeFS.writeFileSync(installerPidFile, String(process.pid));
+  waitUntilNoAgentIsWorking(graceMs);
+}
 // A later run stops a waiting installer with SIGTERM; once installing, stopping it could leave
 // the old app moved out and the new one not yet in.
 if (backgroundInstall) {

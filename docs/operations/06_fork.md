@@ -25,8 +25,9 @@ Then iterate in linked worktrees, whose dev servers keep their own `.t3`, and re
 `fork:install` from `main` to pick up merged work.
 
 Quitting the app ends every agent turn and terminal inside it, so when the app is running the
-install step moves to a detached process and the command returns. That process waits until no
-agent turn is working, for a short while at most, then quits, replaces, and relaunches the app;
+install step moves to a one-shot launchd job and the command returns. A detached process is not
+enough: T3 stops everything an agent started, detached or not, once that agent has been idle for a
+couple of minutes. The job waits until no agent turn is working, for a short while at most, then quits, replaces, and relaunches the app;
 turns waiting on an answer or approval don't hold it up. With many agents running, some turn is
 almost always working, so a long wait rarely ends early. `--grace` sets that limit (`--grace 45`,
 `--grace 90s`, `--grace forever`), and `--now` skips the wait. If the app refuses the quit
@@ -69,7 +70,7 @@ vp run fork:rollback                      # newest restore point
 vp run fork:rollback fork-install-<time>  # a specific one
 ```
 
-A rollback quits the app (from a detached process when the app is running, logging to
+A rollback quits the app (from a launchd job when the app is running, logging to
 `~/.t3/backups/rollback.log`), moves the current app and data to `~/.t3/backups/rolled-back-<time>`
 so the rollback can itself be undone, puts the restore point's copies back, and relaunches.
 Anything done in T3 between the install and the rollback stays in that `rolled-back-` folder,
