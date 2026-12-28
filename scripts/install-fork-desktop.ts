@@ -723,7 +723,7 @@ function stopWaitingInstaller() {
   const pid = Number(NodeFS.readFileSync(installerPidFile, "utf8"));
   NodeFS.rmSync(installerPidFile, { force: true });
   if (!Number.isInteger(pid) || pid <= 0) return;
-  // The pid was recorded at spawn; check the command so a reused pid is left alone.
+  // Check the command, so a process that reused the pid is left alone.
   if (!capture("ps", ["-p", String(pid), "-o", "command="]).includes(import.meta.filename)) {
     console.log(
       `[fork-install] The installer waiting from an earlier run (pid ${pid}) was stopped before it installed anything`,
@@ -757,7 +757,6 @@ function installInBackground() {
     env,
     log: installLog,
   });
-  if (graceMs !== 0) NodeFS.writeFileSync(installerPidFile, String(pid));
   console.log(
     graceMs === 0
       ? `[fork-install] Installing from a background process (pid ${pid}).`
@@ -1068,7 +1067,11 @@ function replaceInstalledApp(builtApp: string): Relaunch | null {
   return null;
 }
 
-if (backgroundInstall && graceMs !== 0) waitUntilNoAgentIsWorking(graceMs);
+if (backgroundInstall && graceMs !== 0) {
+  // The run that started this job can't write it: the wait can be over before that run would.
+  NodeFS.writeFileSync(installerPidFile, String(process.pid));
+  waitUntilNoAgentIsWorking(graceMs);
+}
 // A later run stops a waiting installer with SIGTERM; once installing, stopping it could leave
 // the old app moved out and the new one not yet in.
 if (backgroundInstall) {

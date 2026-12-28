@@ -48,7 +48,9 @@ export function startLaunchdJob(job: {
     NodeFS.rmSync(directory, { recursive: true, force: true });
   }
   try {
-    const pid = Number(runTool("launchctl", ["kickstart", "-p", `${domain}/${label}`]));
+    const started = runTool("launchctl", ["kickstart", "-p", `${domain}/${label}`]);
+    // Some macOS versions print "service spawned with pid: 123", others only the number.
+    const pid = Number(/\d+$/.exec(started)?.[0]);
     if (!Number.isInteger(pid) || pid <= 0) throw new Error("launchctl kickstart gave no pid.");
     // launchd gives a pid even for a program it then can't start.
     NodeChildProcess.spawnSync("sleep", ["0.5"]);
