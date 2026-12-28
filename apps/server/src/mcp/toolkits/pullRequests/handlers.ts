@@ -863,7 +863,6 @@ const make = Effect.gen(function* () {
       project.repositoryIdentity == null
         ? undefined
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
-    const targetRepository = input.repository ?? branchRepository;
     const projectHost =
       project.repositoryIdentity == null
         ? null
@@ -871,6 +870,8 @@ const make = Effect.gen(function* () {
             .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
             ?.toLowerCase();
     const targetHost = input.host?.toLowerCase() ?? projectHost;
+    const targetRepository =
+      input.repository ?? (targetHost === projectHost ? branchRepository : undefined);
     // A number names a PR on the project's own host when it has one and no other is named; links
     // only fill a missing host.
     const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
@@ -886,8 +887,9 @@ const make = Effect.gen(function* () {
       known !== undefined
         ? { url: known.url, repository: known.repository, number: known.number }
         : { number: input.number, repository: input.repository, host: input.host };
+    // A named host without a number must fail: the branch's PR may be on another server.
     const target =
-      input.number === undefined
+      input.number === undefined && input.host === undefined
         ? yield* branchTarget(thread, project)
         : yield* resolveTarget(named, project);
     const ref: PullRequestRef = {

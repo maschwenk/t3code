@@ -1198,21 +1198,31 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         // A recognised project host wins over a link to the same repository and number elsewhere.
         const projectAsked: Array<PullRequestRef> = [];
         const onGitHub = yield* makeHarness({
-          thread: makeThread([
-            {
-              ...linked,
-              host: "gitlab.com",
-              repository: "t3tools/t3code",
-              url: "https://gitlab.com/t3tools/t3code/-/merge_requests/55282",
-            },
-          ]),
+          thread: {
+            ...makeThread([
+              {
+                ...linked,
+                host: "gitlab.com",
+                repository: "t3tools/t3code",
+                url: "https://gitlab.com/t3tools/t3code/-/merge_requests/55282",
+              },
+              {
+                ...linked,
+                host: "ghes.example.com",
+                repository: "acme/infra",
+                number: 7,
+                url: "https://ghes.example.com/acme/infra/pull/7",
+              },
+            ]),
+            branchPullRequest: branchThread.branchPullRequest,
+          },
           pullRequests: {
             detail: (ref) => Effect.sync(() => projectAsked.push(ref)).pipe(Effect.as(detail)),
             activity: () => Effect.succeed(activity),
           },
         });
         yield* onGitHub.call("pull_request_read", { number: 55282 });
-        // Naming the host reaches the same repository and number there, linked or not.
+        // Naming the host reaches the PR there. A linked one needs no repository.
         const onGitLab = yield* onGitHub.call("pull_request_read", {
           number: 55282,
           host: "GitLab.com",
@@ -1220,15 +1230,22 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(onGitLab).toMatchObject({
           url: "https://gitlab.com/t3tools/t3code/-/merge_requests/55282",
         });
+        yield* onGitHub.call("pull_request_read", { host: "ghes.example.com", number: 7 });
         yield* onGitHub.call("pull_request_read", {
           host: "ghes.example.com",
           repository: "acme/infra",
-          number: 7,
+          number: 8,
         });
+        // Without a number it must not fall back to the branch's PR on the project's host.
+        const noNumber = yield* onGitHub
+          .call("pull_request_read", { host: "ghes.example.com", repository: "acme/infra" })
+          .pipe(Effect.flip);
+        expect(noNumber).toMatchObject({ _tag: "PullRequestTargetIncompleteError" });
         expect(projectAsked).toMatchObject([
           { host: "github.com", repository: "t3tools/t3code", number: 55282 },
           { host: "gitlab.com", repository: "t3tools/t3code", number: 55282 },
           { host: "ghes.example.com", repository: "acme/infra", number: 7 },
+          { host: "ghes.example.com", repository: "acme/infra", number: 8 },
         ]);
       }),
     );
