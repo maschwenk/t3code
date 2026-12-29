@@ -158,6 +158,17 @@ older, re-signed for development from the same archive so updates still reach it
 installed from TestFlight counts as current. It reports each install and failure with a Mac
 notification and `t3 push send`.
 
+The phone job also checks App Store Connect for the tagged build. Set `FORK_ASC_CLI` to a local
+Node helper that accepts `GET <path>` and prints the HTTP status on its first line and the JSON
+body below it. The release Mac uses `~/Developer/finch-release/asc.mjs` by default. Keep Apple
+credentials on that Mac. Only changes to internal TestFlight availability publish a
+`fork-ios-status/` tag with the observation time and either the build, minimum iOS and expiry or
+`unavailable`. A failed check leaves Wi-Fi installs running.
+
+On this fork, Settings → About shows the installed build and the running JavaScript commit
+separately. If TestFlight has a newer compatible build, About can open it. The home screen gives
+Wi-Fi an hour after availability, then offers that build once.
+
 Build and run the local iOS preview app:
 
 ```bash

@@ -19,6 +19,7 @@ const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
 const RELEASE_ENV_FILE = NodePath.join(MOBILE_ROOT, "fork-release.env");
 // One tag per TestFlight build: <prefix>/<fingerprint>/<build number>.
 const BUILD_TAG_PREFIX = "fork-ios-testflight";
+const STATUS_TAG_PREFIX = "fork-ios-status";
 const EAS_CLI = "eas-cli@27.10.0";
 
 // Inherited variables that feed app.config.ts, fingerprint.config.js or the commit stamp.
@@ -426,6 +427,60 @@ function followMain(): void {
   run("git", ["checkout", "--quiet", "--detach", "origin/main"]);
 }
 
+// Upload tags precede Apple's processing. Only the release Mac can read internal testing
+// status. Publish just the build, minimum OS and expiry, never tester or account data.
+export function testFlightStatus(target: string, response: string): string {
+  const [status, ...body] = response.split("\n");
+  if (status !== "200") throw new Error("App Store Connect lookup failed.");
+  const { data, included } = JSON.parse(body.join("\n"));
+  if (!Array.isArray(data)) throw new Error("Missing App Store Connect builds.");
+  const build = data[0];
+  const attributes = build?.attributes;
+  const detail = included?.find(
+    (item: { type: string; id: string }) =>
+      item.type === "buildBetaDetails" &&
+      item.id === build?.relationships?.buildBetaDetail?.data?.id,
+  );
+  const expiry = Date.parse(attributes?.expirationDate);
+  if (
+    attributes?.version !== target ||
+    attributes.processingState !== "VALID" ||
+    attributes.expired !== false ||
+    detail?.attributes?.internalBuildState !== "IN_BETA_TESTING" ||
+    !/^\d+(?:\.\d+)*$/.test(attributes.minOsVersion) ||
+    !Number.isFinite(expiry)
+  )
+    return "unavailable";
+  return `${target}/${attributes.minOsVersion}/${expiry}`;
+}
+
+function publishTestFlightStatus(target: string): void {
+  const helper =
+    NodeProcess.env.FORK_ASC_CLI ??
+    NodePath.join(NodeOS.homedir(), "Developer/finch-release/asc.mjs");
+  const path =
+    `/v1/builds?filter[app]=6833945008&filter[version]=${target}&limit=1` +
+    "&fields[builds]=version,minOsVersion,expirationDate,processingState,expired,buildBetaDetail" +
+    "&include=buildBetaDetail&fields[buildBetaDetails]=internalBuildState";
+  const response = NodeChildProcess.execFileSync(NodeProcess.execPath, [helper, "GET", path], {
+    encoding: "utf8",
+    timeout: 15_000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const status = testFlightStatus(target, response);
+  const prefix = `refs/tags/${STATUS_TAG_PREFIX}/`;
+  const last = run("git", ["ls-remote", "--tags", "origin", `${prefix}*`], { capture: true })
+    .trim()
+    .split("\n")
+    .map((line) => line.split(prefix)[1] ?? "")
+    .sort()
+    .at(-1);
+  // Preserve first availability across five-minute polls. A withdrawal supersedes the earlier
+  // marker even when the app was offline for the entire release.
+  if (last?.endsWith(`/${status}`)) return;
+  run("git", ["push", "origin", `HEAD:${prefix}${Date.now()}/${status}`]);
+}
+
 function deliverToPhone(env: NodeJS.ProcessEnv, device: string): void {
   const commit = run("git", ["rev-parse", "HEAD"], { capture: true }).trim();
   const known = readPhoneState();
@@ -461,6 +516,13 @@ function deliverToPhone(env: NodeJS.ProcessEnv, device: string): void {
       );
       throw error;
     }
+  }
+
+  try {
+    publishTestFlightStatus(target);
+  } catch {
+    // An Apple API or GitHub outage must never block a local install.
+    log("Could not update TestFlight availability. Retrying on the next phone check.");
   }
 
   const bundleId = env.T3CODE_IOS_BUNDLE_ID ?? "";

@@ -7,7 +7,10 @@ import type { AntigravitySettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import { sortUsageWindows } from "@t3tools/shared/usageLimits";
+import {
+  ANTIGRAVITY_SIGN_IN_MESSAGE as SIGN_IN_MESSAGE,
+  sortUsageWindows,
+} from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -124,7 +127,6 @@ const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 const PROBE_TIMEOUT_MS = 30_000;
 
 const UPDATE_MESSAGE = `Antigravity limits refresh while a session is running. Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to refresh without a session.`;
-const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
 const UsageBucket = Schema.Struct({

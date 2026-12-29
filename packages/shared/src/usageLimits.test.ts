@@ -24,7 +24,11 @@ import {
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
-import { claudeUsageSummary, collectStaleLimitNotices } from "./usageLimitsCopy.ts";
+import {
+  claudeUsageSummary,
+  groupedLimitNotices,
+  collectStaleLimitNotices,
+} from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -1131,6 +1135,71 @@ describe("pooled account columns", () => {
     expect.soft(claude?.windows.map((row) => row.remainingPercent)).toEqual([40, 1, 70]);
     expect.soft(cursor?.windows.map((row) => row.remainingPercent)).toEqual([60, 0, 80]);
     expect(accounts).toEqual(snapshot);
+  });
+
+  it("keeps the freshest windows for each Google login and groups only sign-in notices by Mac", () => {
+    const driver = ProviderDriverKind.make("antigravity");
+    const checkedAt = "2026-09-03T11:00:00.000Z";
+    const login = (name: string, email: string, usedPercent: number, checked = checkedAt) =>
+      provider({
+        driver,
+        instanceId: ProviderInstanceId.make(name),
+        displayName: name,
+        auth: { status: "authenticated", email },
+        usageLimits: { checkedAt: checked, windows: [{ ...window, usedPercent }] },
+      });
+    const warning = (name: string) =>
+      provider({
+        driver,
+        instanceId: ProviderInstanceId.make(name),
+        displayName: name,
+        usageLimits: {
+          checkedAt,
+          windows: [],
+          unavailable: {
+            reason: "unsupported",
+            message: "Sign in with Google to see Antigravity limits.",
+          },
+        },
+      });
+    const mac = (label: string, providers: ServerProvider[]) => ({
+      entry: { target: { label } },
+      serverConfig: { providers },
+    });
+    const air = EnvironmentId.make("air");
+    const presentations = new Map([
+      [
+        EnvironmentId.make("office"),
+        mac("Office", [login("A", "first@example.com", 60), login("B", "second@example.com", 20)]),
+      ],
+      [
+        EnvironmentId.make("studio"),
+        mac("Studio", [login("B", "FIRST@example.com", 75, "2026-09-03T11:59:00.000Z")]),
+      ],
+      [
+        air,
+        mac("Air", [
+          warning("A"),
+          warning("B"),
+          provider({
+            usageLimits: {
+              checkedAt,
+              windows: [],
+              unavailable: { reason: "probeFailed", message: "Offline" },
+            },
+          }),
+        ]),
+      ],
+    ]);
+    const accounts = collectLimitAccounts(presentations);
+    expect(accounts.map((a) => [a.email, a.limits.windows[0]?.usedPercent])).toEqual([
+      ["first@example.com", 75],
+      ["second@example.com", 20],
+    ]);
+    const { notices, signIns } = groupedLimitNotices(presentations);
+    expect(notices).toEqual(["Air · codex: Offline"]);
+    expect([...signIns]).toEqual([[air, { label: "Air", profiles: ["A", "B"] }]]);
+    expect(collectLimitNotices(presentations)).toHaveLength(3);
   });
 
   it.each([false, true])("groups Antigravity model families (unnamed: %s)", (unnamed) => {
