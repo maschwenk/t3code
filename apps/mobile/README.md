@@ -138,7 +138,7 @@ vp run ios:release
 
 T3 Fork, this repository's own-team build, takes over-the-air updates from its own EAS project.
 `apps/mobile/fork-release.env` names the team, bundle, EAS project and channel. Ship a TestFlight
-build from a clean `main` checkout on a Mac with the Apple account signed in to Xcode:
+build from a clean `main` checkout on a Mac set up for iOS development:
 
 ```bash
 node scripts/mobile-fork-release.ts testflight
@@ -149,6 +149,24 @@ then tags the fingerprint (`fork-ios-testflight/<fingerprint>/<build>`). After t
 Update workflow publishes an update for each mobile change on `main`, with the `T3_FORK_EXPO_TOKEN`
 secret. JavaScript-only changes reach the phone on its next two launches. When a change touches
 native code, the workflow summary says no TestFlight build has its fingerprint; ship a new build.
+
+By default Xcode signs and uploads with its signed-in account. If Xcode picks stale App Store
+profiles, install the four replacement profiles on the release Mac. Put their UUIDs and the App
+Store Connect team key identifiers in `~/.config/t3-fork-phone/testflight.env` on that Mac:
+
+```dotenv
+APPLE_API_KEY_ID=<key ID>
+APPLE_API_ISSUER=<issuer UUID>
+APP_PROFILE=<app profile UUID>
+WIDGETS_PROFILE=<widgets profile UUID>
+SHARING_PROFILE=<sharing profile UUID>
+NOTIFICATION_SERVICE_PROFILE=<notification service profile UUID>
+```
+
+Keep the key in `~/.appstoreconnect/private_keys/AuthKey_<key ID>.p8`. Both `testflight` and
+`phone` use this file only for the TestFlight export and upload. Update the UUIDs when renewing
+profiles. Remove `testflight.env` to return to automatic signing. Wi-Fi installs use development
+signing either way.
 
 Or let a Mac ship it: a launch agent on a Mac that shares the phone's Wi-Fi can run
 `FORK_PHONE_DEVICE=<udid> node scripts/mobile-fork-release.ts phone` every few minutes from a clean
