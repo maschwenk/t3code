@@ -35,7 +35,7 @@ describe("fitting a column's items into the Duo vertical bar", () => {
     ]);
   });
 
-  it("opens a shared tools menu in place, so folding does not bury its tools", () => {
+  it("keeps the rail's order and opens a shared tools menu in place", () => {
     const shared: HeaderItem = {
       ...git,
       id: "shared",
@@ -43,9 +43,11 @@ describe("fitting a column's items into the Duo vertical bar", () => {
       icon: { type: "sfSymbol", name: "ellipsis" },
     };
     const fullSend: HeaderItem = { ...files, id: "full-send", title: "Full send" };
-    const more = fitVerticalBarItems([fullSend, shared], () => false)[0]!;
+    const grillMe: HeaderItem = { ...files, id: "grill-me", title: "Grill me" };
+    const more = fitVerticalBarItems([grillMe, fullSend, shared], () => false)[0]!;
     expect(more.type === "item" && "menu" in more ? more.menu?.children : []).toEqual([
       expect.objectContaining({ id: "full-send:more", title: "Full send" }),
+      expect.objectContaining({ id: "grill-me:more", title: "Grill me" }),
       expect.objectContaining({ id: "git:menu", title: undefined, displayInline: true }),
     ]);
   });

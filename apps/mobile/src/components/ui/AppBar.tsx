@@ -296,7 +296,7 @@ export function AppBar(props: AppBarProps) {
       props.confirm ||
       closeInspector ? (
         <Toolbar placement="right">
-          {actions.map(({ loading, railButton: _railButton, ...action }) =>
+          {actions.flatMap(({ loading, railButton, ...action }) => [
             loading ? (
               <Toolbar.Custom key={action.accessibilityLabel}>
                 <View
@@ -314,7 +314,9 @@ export function AppBar(props: AppBarProps) {
                 separateBackground={action.separateBackground ?? true}
               />
             ),
-          )}
+            // The rail joins neighbours into one capsule unless a space parts them.
+            railButton ? <Toolbar.Spacer key={`${action.accessibilityLabel}:space`} /> : null,
+          ])}
           {visibleMenus.map(createNativeHeaderMenu)}
           {props.trailing}
           {props.confirm?.loading ? (
