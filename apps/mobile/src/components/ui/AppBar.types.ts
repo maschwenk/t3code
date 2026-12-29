@@ -19,6 +19,8 @@ export interface AppBarAction {
   readonly overflowOnly?: boolean;
   /** iOS: false shares one glass capsule with neighbouring items. Defaults to true. */
   readonly separateBackground?: boolean;
+  /** iPhone Duo: keeps its own button on the rail instead of joining the shared menu. */
+  readonly railButton?: boolean;
 }
 
 export type AppBarMenuItem =

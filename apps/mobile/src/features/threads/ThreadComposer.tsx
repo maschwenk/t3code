@@ -171,6 +171,7 @@ import { armDirectPushLiveActivity } from "../agent-awareness/directPushLiveActi
 import { insertDraftLocation } from "../../state/draft-location";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { NextStepPillsRow } from "./NextStepPillsRow";
+import { draftWithShortcut, threadShortcutSenderAtom } from "./threadShortcuts";
 import { resolveNextStepRow } from "./nextStepPills.logic";
 import { useNextSteps } from "./useNextSteps";
 
@@ -255,6 +256,8 @@ const COMPOSER_ATTACHMENT_ENTERING =
   Platform.OS === "android"
     ? FadeIn.duration(160)
     : FadeIn.delay(COMPOSER_TRANSITION_DURATION_MS).duration(160).reduceMotion(ReduceMotion.System);
+
+const SHORTCUT_REPEAT_MS = 1_000;
 
 const FOLLOW_UP_ACTION_LABEL = {
   queue: msg({ context: "verb, send after the current turn" })`Queue`,
@@ -952,6 +955,41 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     armAgentAwarenessLiveActivityForLocalWork(armed);
     armDirectPushLiveActivity(armed);
   };
+
+  const sendShortcut = useEffectEvent(async (shortcut: string) => {
+    if (!(await inputRef.current?.flushPendingInput()) || !ownsActiveDraft()) return;
+    const text = draftWithShortcut(getComposerDraftSnapshot(composerDraftKey).text, shortcut);
+    const caret = { start: text.length, end: text.length };
+    setComposerDraftText(composerDraftKey, text);
+    rememberComposerDraftSelection(composerDraftKey, text, caret);
+    composerMenu.onSelectionChange(caret);
+    await dispatchDraft(undefined, true);
+  });
+  const canSendShortcut =
+    props.offersPromptSuggestion === true &&
+    !props.isDraft &&
+    props.canOperateThread &&
+    canSendAfterDictation &&
+    !isSubmissionLocked &&
+    pendingNativeImageCount === 0 &&
+    // After /clear a bare shortcut would reach a session that cannot see what it refers to.
+    (hasContent || freshSessionArmed !== true);
+  const lastShortcutAtRef = useRef(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this composer's sender to the header, which the native bar draws outside this tree
+  useEffect(() => {
+    if (!canSendShortcut) return;
+    const sender = threadShortcutSenderAtom(composerOwnerKey);
+    appAtomRegistry.set(sender, {
+      send: (shortcut) => {
+        // The rail buttons stay enabled after a send, so a double tap would send twice.
+        const now = Date.now();
+        if (now - lastShortcutAtRef.current < SHORTCUT_REPEAT_MS) return;
+        lastShortcutAtRef.current = now;
+        void sendShortcut(shortcut);
+      },
+    });
+    return () => appAtomRegistry.set(sender, null);
+  }, [canSendShortcut, composerOwnerKey]);
 
   const handleDictationSend = (followUp?: ActiveTurnComposerAction) => {
     // Native paste events can precede the render that disables Send.

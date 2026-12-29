@@ -27,6 +27,9 @@ function verticalBarGroupSizes(items: readonly HeaderItem[]) {
 function foldIntoMoreMenu(items: readonly HeaderItem[], resolve: MessageResolver): HeaderItem {
   const children = items.flatMap<StackHeaderMenuElementIOS>((item) => {
     if (item.type !== "item" || "render" in item) return [];
+    // A menu that is already "more" opens in place, so its tools stay one tap away.
+    if (item.menu && item.icon?.type === "sfSymbol" && item.icon.name === "ellipsis")
+      return [{ ...item.menu, title: undefined, displayInline: true }];
     if (item.menu) return [{ ...item.menu, title: item.title ?? item.menu.title, icon: item.icon }];
     return [
       {

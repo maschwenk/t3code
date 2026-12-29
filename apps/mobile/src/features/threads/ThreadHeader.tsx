@@ -33,7 +33,11 @@ import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
+import { isDuoDevice } from "../../lib/device-type";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useDeviceType } from "../../native/native-layout-metrics";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
+import { THREAD_SHORTCUTS, threadShortcutSenderAtom } from "./threadShortcuts";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
   threadTerminalMenu,
@@ -128,6 +132,28 @@ export function ThreadHeader(props: {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
+  const isDuo = isDuoDevice(useDeviceType());
+  const shortcutSender = useAtomValue(
+    threadShortcutSenderAtom(thread ? scopedThreadKey(environmentId, thread.id) : ""),
+  );
+  // Threads another agent drives have no one to tap a shortcut.
+  if (
+    isDuo &&
+    thread &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.delegatedFrom == null
+  ) {
+    // The rail stacks trailing items upwards, so the last one listed sits highest.
+    for (const shortcut of [...THREAD_SHORTCUTS].reverse()) {
+      actions.push({
+        accessibilityLabel: shortcut.label,
+        icon: shortcut.icon,
+        railButton: true,
+        disabled: shortcutSender === null,
+        onPress: () => shortcutSender?.send(shortcut.label),
+      });
+    }
+  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,

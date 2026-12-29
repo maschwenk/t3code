@@ -35,6 +35,21 @@ describe("fitting a column's items into the Duo vertical bar", () => {
     ]);
   });
 
+  it("opens a shared tools menu in place, so folding does not bury its tools", () => {
+    const shared: HeaderItem = {
+      ...git,
+      id: "shared",
+      title: "More actions",
+      icon: { type: "sfSymbol", name: "ellipsis" },
+    };
+    const fullSend: HeaderItem = { ...files, id: "full-send", title: "Full send" };
+    const more = fitVerticalBarItems([fullSend, shared], () => false)[0]!;
+    expect(more.type === "item" && "menu" in more ? more.menu?.children : []).toEqual([
+      expect.objectContaining({ id: "full-send:more", title: "Full send" }),
+      expect.objectContaining({ id: "git:menu", title: undefined, displayInline: true }),
+    ]);
+  });
+
   it("leaves the search field out of the bar's length", () => {
     const sizes: (readonly number[])[] = [];
     fitVerticalBarItems(
