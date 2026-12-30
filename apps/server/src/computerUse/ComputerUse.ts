@@ -616,6 +616,7 @@ const make = Effect.gen(function* () {
       if (previous && hasVisibleSequenceButton(previous.elements, button))
         return yield* stop("stale", "That button was already visible before the previous click.");
       const until = (yield* Clock.currentTimeMillis) + SEQUENCE_WAIT_MS;
+      let retry = 0;
       while (true) {
         const allowed = yield* Effect.result(check(app, false));
         if (Result.isFailure(allowed))
@@ -648,14 +649,15 @@ const make = Effect.gen(function* () {
         if (!match.ok) {
           if (match.reason !== "missing" || index === 0)
             return yield* stop(match.reason, match.message);
-          if (left <= 0) {
+          const delay = SEQUENCE_POLL_MS[retry++];
+          if (left <= 0 || delay === undefined) {
             const stale = hasVisibleSequenceButton(view.elements, buttons[index - 1]!);
             return yield* stop(
               stale ? "stale" : "missing",
               "The next button did not appear in time.",
             );
           }
-          yield* Effect.sleep(Math.min(left, SEQUENCE_POLL_MS));
+          yield* Effect.sleep(Math.min(left, delay));
           continue;
         }
         if (left < 0) return yield* stop("missing", "The next button appeared too late.");
@@ -665,7 +667,8 @@ const make = Effect.gen(function* () {
           index === 0
             ? original.elements.find((e) => e.name === button && e.role === "button")!
             : match.target;
-        const click = { kind: "click", button: "left", count: 1 } as const;
+        // If press disappears between read and dispatch, never fall back to pointer input.
+        const click = { kind: "press" } as const;
         yield* cursor.point(caller, click, target);
         const permission = yield* Effect.result(check(app, false));
         if (Result.isFailure(permission))

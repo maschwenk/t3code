@@ -14,7 +14,9 @@ export const SEQUENCE_VIEW: SnapshotOptions = {
   includeOffscreen: false,
 };
 export const SEQUENCE_WAIT_MS = 2_000;
-export const SEQUENCE_POLL_MS = 200;
+// One first read, seven transitions of up to seven reads each, eight presses
+// and a final view all fit in the native worker’s 64-request session.
+export const SEQUENCE_POLL_MS = [100, 200, 300, 400, 500, 500] as const;
 
 export type SequenceInput = {
   readonly buttons: readonly string[];

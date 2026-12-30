@@ -369,6 +369,7 @@ it.effect(
         "General",
         "Archive",
       ]);
+      expect(actionCalls.every((call) => call.action.kind === "press")).toBe(true);
       expect(actionCalls.map((call) => call.takeover)).toEqual([true, true, true]);
       expect(actionCalls[1]?.ownInputAt).toBe(1234);
       expect(cursorCues.filter((cue) => cue === "click")).toHaveLength(3);
@@ -814,3 +815,40 @@ it.effect("does not retry a failed click and reports that the click was attempte
     ]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "leaves room for the final snapshot even when all seven transitions take two seconds",
+  () => {
+    const buttons = Array.from({ length: 8 }, (_, i) => "Step " + i);
+    let clicks = 0;
+    let reads = 0;
+    let requests = 0;
+    const layer = makeLayer((request) =>
+      Effect.sync(() => {
+        requests++;
+        if (request.kind === "action") {
+          clicks++;
+          reads = 0;
+          return { ok: true as const, via: "accessibility" as const };
+        }
+        const ready = clicks === 0 || ++reads === 7;
+        const controls =
+          clicks === 8 ? [label("Done", 9)] : ready ? [button(buttons[clicks]!)] : [];
+        return { ok: true as const, snapshot: snapshotOf(controls) };
+      }),
+    );
+    return Effect.gen(function* () {
+      const computer = yield* ComputerUse.ComputerUse;
+      const shot = yield* computer.snapshot("a", { app: "Settings", includeImage: false });
+      requests = 0;
+      const batch = yield* computer
+        .act("a", { snapshotId: shot.snapshotId, steps: [{ action: "sequence", buttons }] })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("14 seconds");
+      const result = yield* Fiber.join(batch);
+      expect(result.completed).toEqual(["sequence"]);
+      expect(result.snapshot?.elements[0]?.name).toBe("Done");
+      expect(requests).toBeLessThanOrEqual(64);
+    }).pipe(Effect.provide(layer));
+  },
+);
