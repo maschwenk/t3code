@@ -24,6 +24,9 @@ const KeyRepeat = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })
 const MenuPath = Schema.Array(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
 ).check(Schema.isMinLength(1), Schema.isMaxLength(6));
+const SequenceButtons = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+).check(Schema.isMinLength(2), Schema.isMaxLength(8));
 const WaitMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 5000 }));
 /**
  * Pointer steps reach the app in the background by default. `foreground: true`
@@ -50,6 +53,7 @@ export const ComputerStep = Schema.Struct({
     "menu",
     "wait",
     "goal",
+    "sequence",
   ]),
   ref: Schema.optionalKey(Schema.Int),
   name: Schema.optionalKey(ElementName),
@@ -74,6 +78,7 @@ export const ComputerStep = Schema.Struct({
   goal: Schema.optionalKey(GoalInput.fields.goal),
   maxSteps: GoalInput.fields.maxSteps,
   minConfidence: GoalInput.fields.minConfidence,
+  buttons: Schema.optionalKey(SequenceButtons),
   deny: GoalInput.fields.deny,
   ...Foreground,
 });
@@ -334,6 +339,7 @@ export class ComputerUseError extends Schema.TaggedError<ComputerUseError>()("Co
     "menu_item_disabled",
     "invalid_key",
     "goal_incomplete",
+    "sequence_incomplete",
     "failed",
   ]),
   cause: Schema.optional(Schema.Defect()),
@@ -366,6 +372,8 @@ export class ComputerUseError extends Schema.TaggedError<ComputerUseError>()("Co
         return "That app is not running on the environment machine. Open it with computer_open.";
       case "goal_incomplete":
         return "The goal step stopped before the goal showed; its Goal line says why. Read the snapshot and finish with ordinary steps.";
+      case "sequence_incomplete":
+        return "The sequence step stopped before finishing; its Sequence line says how far it got and why. Read the snapshot before continuing; do not replay blindly.";
       case "unsupported_action":
         return "This element does not support that accessibility action. Use an action listed in a fresh snapshot.";
       case "capture_requires_foreground":

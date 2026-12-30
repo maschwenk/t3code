@@ -12,6 +12,18 @@ import * as AgentCursor from "./agentCursor.ts";
 import * as Driver from "./Driver.ts";
 import { parseKeyChord } from "./keys.ts";
 import { type Capture, captureToScreen } from "./pointerTarget.ts";
+import {
+  hasVisibleSequenceButton,
+  matchSequenceButton,
+  planSequenceStep,
+  SEQUENCE_POLL_MS,
+  SEQUENCE_VIEW,
+  SEQUENCE_WAIT_MS,
+  type SequenceClick,
+  type SequenceInput,
+  type SequenceOutcome,
+  type SequenceStopReason,
+} from "./sequence.ts";
 import { carryRefs, formatElement, listedAction } from "./snapshotTree.ts";
 import {
   ComputerUseError,
@@ -85,7 +97,11 @@ export function resolveStepTarget(
 
 type ActionRequest = Extract<WorkerRequest, { kind: "action" }>;
 type ActionStep = Pick<ActionRequest, "action" | "target" | "drop" | "screen">;
-export type PlannedStep = ActionStep | { readonly goal: GoalInput };
+export type PlannedStep =
+  | ActionStep
+  | { readonly goal: GoalInput }
+  | { readonly sequence: SequenceInput };
+export type { SequenceOutcome };
 
 /**
  * Checks one step against its snapshot and the latest capture, maps its verb to
@@ -98,6 +114,8 @@ export function planStep(
   capture: Capture | undefined,
   step: ComputerStep,
 ): PlannedStep | ComputerUseError["code"] {
+  if (step.action === "sequence") return planSequenceStep(elements, step);
+  if (step.buttons !== undefined) return "invalid_input";
   if (step.action === "goal") {
     if (step.goal === undefined) return "invalid_input";
     const { goal, maxSteps, minConfidence, deny } = step;
@@ -269,10 +287,12 @@ export type ActResult = {
   readonly sentBack?: true;
   /** How each completed step was delivered, in order. */
   readonly completed: ReadonlyArray<
-    NonNullable<Extract<WorkerResponse, { ok: true }>["via"]> | "wait" | "goal"
+    NonNullable<Extract<WorkerResponse, { ok: true }>["via"]> | "wait" | "goal" | "sequence"
   >;
   /** Each goal step's run, including one that stopped the batch. */
   readonly goals?: ReadonlyArray<BrowserGoal.GoalOutcome & { readonly goal: string }>;
+  /** Sequence step outcome, including partial progress and where it stopped. */
+  readonly sequence?: SequenceOutcome;
   /** Why the batch stopped early. Later steps did not run. */
   readonly error?: StepFailure;
   /** The app after the batch, viewed the same way as the snapshot it started from. */
@@ -554,6 +574,131 @@ const make = Effect.gen(function* () {
     };
   };
 
+  const runSequence = Effect.fn("ComputerUse.runSequence")(function* (
+    caller: string,
+    original: NativeSnapshot,
+    input: SequenceInput,
+  ) {
+    const { app, pid } = original;
+    const { buttons, deny } = input;
+    const start = yield* Clock.currentTimeMillis;
+    const clicked: SequenceClick[] = [];
+    const stop = (
+      reason: SequenceStopReason,
+      message: string,
+      error = fail("sequence_incomplete"),
+    ) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.map((now) => {
+          const index = clicked.length;
+          const outcome: SequenceOutcome = {
+            status: "stopped",
+            buttons,
+            clicked,
+            remaining: buttons.slice(index),
+            elapsedMs: now - start,
+            stopped: {
+              index,
+              button: buttons[index]!,
+              reason,
+              clickAttempted: reason === "action_failed",
+              code: error.code,
+              message,
+            },
+          };
+          return { outcome, error };
+        }),
+      );
+
+    let previous: NativeSnapshot | undefined;
+    for (const [index, button] of buttons.entries()) {
+      // A later name already on the previous screen cannot confirm navigation.
+      if (previous && hasVisibleSequenceButton(previous.elements, button))
+        return yield* stop("stale", "That button was already visible before the previous click.");
+      const until = (yield* Clock.currentTimeMillis) + SEQUENCE_WAIT_MS;
+      while (true) {
+        const allowed = yield* Effect.result(check(app, false));
+        if (Result.isFailure(allowed))
+          return yield* stop("unauthorized", allowed.failure.message, allowed.failure);
+        const read = yield* Effect.result(
+          execute({
+            kind: "snapshot",
+            app,
+            goalPid: pid,
+            includeImage: false,
+            options: SEQUENCE_VIEW,
+          }),
+        );
+        if (Result.isFailure(read)) {
+          const reason =
+            read.failure.code === "target_changed" || read.failure.code === "app_not_running"
+              ? "app_changed"
+              : "snapshot_failed";
+          return yield* stop(reason, read.failure.message, read.failure);
+        }
+        const view = read.success.snapshot;
+        if (!view)
+          return yield* stop("snapshot_failed", "The app returned no view.", fail("failed"));
+        if (view.pid !== pid || view.app !== app)
+          return yield* stop("app_changed", "The original app changed.", fail("target_changed"));
+        if (view.truncated || view.nextOffset !== undefined)
+          return yield* stop("truncated", "Cannot confirm a unique button in a partial view.");
+        const match = matchSequenceButton(view.elements, button, deny);
+        const left = until - (yield* Clock.currentTimeMillis);
+        if (!match.ok) {
+          if (match.reason !== "missing" || index === 0)
+            return yield* stop(match.reason, match.message);
+          if (left <= 0) {
+            const stale = hasVisibleSequenceButton(view.elements, buttons[index - 1]!);
+            return yield* stop(
+              stale ? "stale" : "missing",
+              "The next button did not appear in time.",
+            );
+          }
+          yield* Effect.sleep(Math.min(left, SEQUENCE_POLL_MS));
+          continue;
+        }
+        if (left < 0) return yield* stop("missing", "The next button appeared too late.");
+        // Keep the original target's identity checks on the first click, even when
+        // a replacement button with the same name is now the only visible one.
+        const target =
+          index === 0
+            ? original.elements.find((e) => e.name === button && e.role === "button")!
+            : match.target;
+        const click = { kind: "click", button: "left", count: 1 } as const;
+        yield* cursor.point(caller, click, target);
+        const permission = yield* Effect.result(check(app, false));
+        if (Result.isFailure(permission))
+          return yield* stop("unauthorized", permission.failure.message, permission.failure);
+        const action = yield* Effect.result(
+          execute({
+            kind: "action",
+            app,
+            pid,
+            target,
+            action: click,
+            takeover: permission.success.enableComputerPointerTakeover,
+            ...(pointerInputAt !== undefined ? { ownInputAt: pointerInputAt } : {}),
+          }),
+        );
+        if (Result.isFailure(action))
+          return yield* stop("action_failed", action.failure.message, action.failure);
+        if (action.success.inputAt !== undefined) pointerInputAt = action.success.inputAt;
+        clicked.push({ index, button, via: action.success.via ?? "accessibility" });
+        previous = view;
+        break;
+      }
+    }
+    const outcome: SequenceOutcome = {
+      status: "completed",
+      buttons,
+      clicked,
+      remaining: [],
+      elapsedMs: (yield* Clock.currentTimeMillis) - start,
+    };
+    return { outcome, error: undefined };
+  });
+
   const act: ComputerUse["Service"]["act"] = (caller, input) =>
     mutex.withPermits(1)(
       Effect.gen(function* () {
@@ -562,6 +707,8 @@ const make = Effect.gen(function* () {
         if (!receipt || receipt.caller !== caller || now - receipt.at > RECEIPT_TTL_MS)
           return yield* fail("snapshot_expired");
         if (input.steps.length === 0 || input.steps.length > MAX_BATCH_STEPS)
+          return yield* fail("invalid_input");
+        if (input.steps.some((step) => step.action === "sequence") && input.steps.length !== 1)
           return yield* fail("invalid_input");
         // Every step is checked against the snapshot before any of them runs.
         const steps: PlannedStep[] = [];
@@ -583,8 +730,19 @@ const make = Effect.gen(function* () {
                 if (held.caller === caller || held.snapshot.pid === pid) receipts.delete(id);
               const completed: ActResult["completed"][number][] = [];
               const goals: NonNullable<ActResult["goals"]>[number][] = [];
+              let sequence: SequenceOutcome | undefined;
               let error: ComputerUseError | undefined;
               for (const step of steps) {
+                if ("sequence" in step) {
+                  const run = yield* runSequence(caller, receipt.snapshot, step.sequence);
+                  sequence = run.outcome;
+                  if (run.error) {
+                    error = run.error;
+                    break;
+                  }
+                  completed.push("sequence");
+                  continue;
+                }
                 // Turning computer use off, or removing the app, stops the rest of a batch.
                 const allowed = yield* Effect.result(check(app, false));
                 if (Result.isFailure(allowed)) {
@@ -659,6 +817,7 @@ const make = Effect.gen(function* () {
                 total: steps.length,
                 completed,
                 ...(goals.length ? { goals } : {}),
+                ...(sequence ? { sequence } : {}),
                 ...(error ? { error: stepFailure(error) } : {}),
                 ...(Result.isSuccess(after)
                   ? {

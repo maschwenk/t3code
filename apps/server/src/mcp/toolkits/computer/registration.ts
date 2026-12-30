@@ -45,6 +45,22 @@ function afterBatch(
   return changes.length < whole.length ? changes : whole;
 }
 
+function formatSequenceOutcome(run: ComputerUse.SequenceOutcome): string {
+  const clicked = run.clicked.length
+    ? run.clicked.map((item) => `${JSON.stringify(item.button)} (${item.via})`).join(" -> ")
+    : "nothing";
+  if (run.status === "completed") {
+    return `Sequence: completed ${run.clicked.length} of ${run.buttons.length} buttons in ${(run.elapsedMs / 1000).toFixed(1)} s. Clicked: ${clicked}.`;
+  }
+  const stopped = run.stopped;
+  const remaining = run.remaining.map((name) => JSON.stringify(name)).join(", ");
+  if (!stopped) {
+    return `Sequence: stopped after clicking ${run.clicked.length} of ${run.buttons.length} buttons (${clicked}). Remaining: ${remaining || "none"}.`;
+  }
+  const attempt = stopped.clickAttempted ? "click attempted, result unknown" : "not clicked";
+  return `Sequence: stopped at button ${stopped.index + 1} of ${run.buttons.length} (${JSON.stringify(stopped.button)}; ${attempt}; ${stopped.reason}) after clicking ${run.clicked.length} of ${run.buttons.length} (${clicked}): ${stopped.message} Remaining: ${remaining || "none"}.`;
+}
+
 /** One line per completed step, then why the batch stopped, then the app as it is now. */
 function actionContent(result: ComputerUse.ActResult, full: boolean): Content[] {
   const lines = [
@@ -56,6 +72,7 @@ function actionContent(result: ComputerUse.ActResult, full: boolean): Content[] 
       (run) =>
         `Goal ${JSON.stringify(run.goal)}: ${run.status} after ${run.decisions} decisions in ${(run.elapsedMs / 1000).toFixed(1)} s${run.message ? ` (${run.message})` : ""}. Clicked: ${run.actions.join("; ") || "nothing"}.`,
     ),
+    ...(result.sequence ? [formatSequenceOutcome(result.sequence)] : []),
   ];
   if (result.error)
     lines.push(`Step ${result.completed.length + 1} stopped the batch: ${result.error.message}`);
@@ -90,7 +107,10 @@ export const renderComputerToolResult = (
       const acted = result as ComputerUse.ActResult;
       return {
         content: actionContent(acted, input?.fullSnapshot === true),
-        isError: acted.error !== undefined && acted.completed.length === 0,
+        isError:
+          acted.error !== undefined &&
+          acted.completed.length === 0 &&
+          (acted.sequence?.clicked.length ?? 0) === 0,
       };
     }
     case "computer_open":

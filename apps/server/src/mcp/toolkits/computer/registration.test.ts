@@ -264,3 +264,145 @@ it.effect("tells the agent why a step stopped the batch, with the app as it is n
     Effect.provide(layerTest(calls, 2)),
   );
 });
+
+it.effect("renders sequence progress and failed-click state in computer_action responses", () => {
+  const sequenceLayer = (failSecondClick: boolean) => {
+    const calls: WorkerRequest[] = [];
+    let clicks = 0;
+    const screens = [["Workspace"], ["General"], ["Done"]];
+    const layer = McpHttpServer.layerComputerTools.pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(
+        ComputerUse.layer.pipe(
+          Layer.provide(
+            Layer.succeed(
+              BrowserGoal.GoalDecider,
+              BrowserGoal.GoalDecider.of({ decide: () => Effect.die("unused") }),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(Driver.Driver, {
+              withSession: (effect) => effect,
+              execute: (request) =>
+                Effect.sync(() => {
+                  calls.push(request);
+                  if (request.kind === "action") {
+                    clicks++;
+                    if (failSecondClick && clicks === 2) {
+                      return { ok: false as const, code: "failed" as const };
+                    }
+                    return { ok: true as const, via: "accessibility" as const };
+                  }
+                  if (request.kind !== "snapshot") return { ok: true as const };
+                  const names = screens[Math.min(clicks, screens.length - 1)]!;
+                  return {
+                    ok: true as const,
+                    snapshot: {
+                      app: "Settings",
+                      pid: 42,
+                      truncated: false,
+                      offscreen: 0,
+                      frontmost: false,
+                      elements: names.map((name, index) => ({
+                        ref: index + 1,
+                        role: "button",
+                        name,
+                        value: null,
+                        enabled: true,
+                        editable: false,
+                        actions: ["press"],
+                        path: [0, index],
+                        stableId: `btn-${name}`,
+                        bounds: { x: index * 40, y: 0, width: 80, height: 30 },
+                        description: null,
+                        states: [],
+                        depth: 1,
+                      })),
+                    },
+                  };
+                }),
+            }),
+          ),
+        ),
+      ),
+      Layer.provideMerge(
+        ServerSettings.layerTest({
+          enableAgentComputerAccess: true,
+          computerUseAllowedApps: ["Settings"],
+        }),
+      ),
+      Layer.provide(DesktopTelemetryReceiver.layerTest()),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return { calls, layer };
+  };
+
+  return Effect.gen(function* () {
+    const okRun = sequenceLayer(false);
+    yield* Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const shot = yield* server.callTool({
+        name: "computer_snapshot",
+        arguments: { app: "Settings" },
+      });
+      const snapshotId = /snapshotId=([\w-]+)/.exec((shot.content[0] as { text: string }).text)![1];
+
+      const invalid = yield* server.callTool({
+        name: "computer_action",
+        arguments: {
+          snapshotId,
+          steps: [{ action: "sequence", buttons: ["Workspace"] }],
+        },
+      });
+      expect(invalid.isError).toBe(true);
+      expect(okRun.calls.filter((call) => call.kind === "action")).toHaveLength(0);
+
+      const done = yield* server.callTool({
+        name: "computer_action",
+        arguments: {
+          snapshotId,
+          steps: [{ action: "sequence", buttons: ["Workspace", "General"], deny: ["Delete"] }],
+        },
+      });
+      expect(done.isError).toBe(false);
+      const text = (done.content[0] as { text: string }).text;
+      expect(text).toContain("Completed 1 of 1 steps (sequence).");
+      expect(text).toContain('Clicked: "Workspace" (accessibility) -> "General" (accessibility).');
+      expect(text).toContain("Settings snapshotId=");
+    }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+      Effect.provideService(McpSchema.McpServerClient, client),
+      Effect.provide(okRun.layer),
+    );
+
+    const failRun = sequenceLayer(true);
+    yield* Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const shot = yield* server.callTool({
+        name: "computer_snapshot",
+        arguments: { app: "Settings" },
+      });
+      const snapshotId = /snapshotId=([\w-]+)/.exec((shot.content[0] as { text: string }).text)![1];
+      const stopped = yield* server.callTool({
+        name: "computer_action",
+        arguments: {
+          snapshotId,
+          steps: [{ action: "sequence", buttons: ["Workspace", "General"] }],
+        },
+      });
+      expect(stopped.isError).toBe(false);
+      const text = (stopped.content[0] as { text: string }).text;
+      expect(text).toContain("Completed 0 of 1 steps.");
+      expect(text).toContain(
+        'Sequence: stopped at button 2 of 2 ("General"; click attempted, result unknown; action_failed) after clicking 1 of 2 ("Workspace" (accessibility)):',
+      );
+      expect(text).toContain('Remaining: "General".');
+      expect(text).toContain("Step 1 stopped the batch:");
+      expect(text).toContain("Settings snapshotId=");
+    }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+      Effect.provideService(McpSchema.McpServerClient, client),
+      Effect.provide(failRun.layer),
+    );
+  });
+});
