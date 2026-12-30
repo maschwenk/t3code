@@ -315,7 +315,7 @@ it.effect(
       {
         showComputerCursor: ({ cue }) =>
           Effect.sync(() => {
-            cursorCues.push(cue);
+            if (cue) cursorCues.push(cue);
             return false;
           }),
       },

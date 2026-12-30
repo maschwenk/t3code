@@ -6,15 +6,15 @@ import type {
   WorkerResponse,
 } from "./protocol.ts";
 
-export const SEQUENCE_MIN_BUTTONS = 2;
-export const SEQUENCE_MAX_BUTTONS = 8;
+const SEQUENCE_MIN_BUTTONS = 2;
+const SEQUENCE_MAX_BUTTONS = 8;
 export const SEQUENCE_VIEW: SnapshotOptions = {
   offset: 0,
   limit: 1000,
   includeOffscreen: false,
 };
 export const SEQUENCE_WAIT_MS = 2_000;
-export const SEQUENCE_POLL_MS = 70;
+export const SEQUENCE_POLL_MS = 200;
 
 export type SequenceInput = {
   readonly buttons: readonly string[];
@@ -76,7 +76,7 @@ export type SequenceTargetMatch =
 const SEQUENCE_ALLOWED_KEYS = new Set(["action", "buttons", "deny"]);
 const MAX_BUTTON_NAME_LENGTH = 500;
 
-export function isDeniedButton(name: string, deny: readonly string[] | undefined): boolean {
+function isDeniedButton(name: string, deny: readonly string[] | undefined): boolean {
   if (!deny?.length) return false;
   const lower = name.toLowerCase();
   return deny.some((entry) => lower.includes(entry.toLowerCase()));
