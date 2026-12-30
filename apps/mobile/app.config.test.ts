@@ -64,6 +64,11 @@ it("signs a full build for another team only when its team and bundle are both s
   expect(config.ios?.appleTeamId).toBe("ABCDE12345");
   expect(config.ios?.bundleIdentifier).toBe("com.example.t3code");
   expect(JSON.stringify(config.plugins)).toContain('"groupIdentifier":"group.com.example.t3code"');
+  // iOS saves to the first group. Builds before December 24 saved sign-ins there, so it stays first.
+  expect(config.ios?.entitlements?.["keychain-access-groups"]).toEqual([
+    "$(AppIdentifierPrefix)com.t3tools.t3code",
+    "$(AppIdentifierPrefix)com.example.t3code",
+  ]);
   // It installs beside the store app, so it can't share its name and icon.
   expect(config.name).toBe("T3 Fork");
   expect(config.ios?.icon).toContain("nightly");
