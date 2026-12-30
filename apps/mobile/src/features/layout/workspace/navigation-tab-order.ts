@@ -26,6 +26,17 @@ export function sharedSlotAbsentee(
   return holder === "issues" ? "pullRequests" : "issues";
 }
 
+/**
+ * The tabs to hide where the user has not chosen. The Duo's short rail gives the slot pull
+ * requests and issues share to a thread's shortcut buttons.
+ */
+export function hiddenNavigationTabsOrDefault(
+  saved: readonly unknown[] | undefined,
+  duo: boolean,
+): readonly unknown[] {
+  return saved ?? (duo ? SHARED_SLOT_TABS : []);
+}
+
 export function effectiveHiddenNavigationTabs(
   saved: readonly unknown[] | undefined,
   selected: NavigationTab,

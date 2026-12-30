@@ -167,6 +167,7 @@ import IconCurrentLocation from "@tabler/icons-react-native/IconCurrentLocation"
 import IconVolumeOff from "@tabler/icons-react-native/IconVolumeOff";
 import IconTrophy from "@tabler/icons-react-native/IconTrophy";
 import IconFlame from "@tabler/icons-react-native/IconFlame";
+import IconHandStop from "@tabler/icons-react-native/IconHandStop";
 
 const ANDROID_ICON_BY_SF_SYMBOL = {
   plusminus: IconPlusMinus,
@@ -243,6 +244,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "ellipsis.circle": IconDotsCircleHorizontal,
   "envelope.badge": IconMail,
   flame: IconFlame,
+  "hand.raised": IconHandStop,
   "flame.fill": IconFlame,
   "exclamationmark.triangle": IconAlertTriangle,
   "exclamationmark.circle": IconAlertCircle,

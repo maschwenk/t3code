@@ -99,6 +99,23 @@ describe("a folded Duo thread's vertical bar", () => {
     expect(threadBar(folded(174))).toEqual(["terminal", "git", "files"]);
   });
 
+  it("fits three shortcut buttons beside the shared menu once a tab makes room", () => {
+    const space: HeaderItem = { type: "spacer", id: "space", sizing: "fixed", width: 8 };
+    const shortcut = (id: string): HeaderItem[] => [{ ...files, id }, space];
+    const shortcuts = (tabCount: number, cameraHeight: number) =>
+      fitColumnVerticalBarItems(folded(cameraHeight), tabCount, {
+        backButtonVisible: true,
+        detailRoot: true,
+        leading: [],
+        trailing: [...shortcut("grill"), ...shortcut("stop"), ...shortcut("send"), git],
+        compose: false,
+        keyboardVisible: false,
+      }).flatMap((item) => (item.type === "item" ? [item.id] : []));
+    expect(shortcuts(3, 174)).toEqual(["grill", "stop", "send", "git"]);
+    expect(shortcuts(4, 174)).toEqual(["vertical-bar-more"]);
+    expect(shortcuts(3, 264)).toEqual(["vertical-bar-more"]);
+  });
+
   it("counts the Back button above the actions when a Live Activity grows the camera", () => {
     expect(threadBar(folded(224))).toEqual(["vertical-bar-more"]);
     expect(threadBar(folded(255))).toEqual(["vertical-bar-more"]);

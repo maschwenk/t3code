@@ -6,9 +6,12 @@ import {
   NAVIGATION_TAB_LABELS,
   effectiveHiddenNavigationTabs,
   enabledNavigationTabs,
+  hiddenNavigationTabsOrDefault,
   type NavigationTab,
 } from "./navigation-tab-order";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
+import { isDuoDevice } from "../../../lib/device-type";
+import { useDeviceType } from "../../../native/native-layout-metrics";
 import { mobilePreferencesAtom } from "../../../state/preferences";
 import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
 import { useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
@@ -44,7 +47,11 @@ export function useHiddenNavigationTabs() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const selected = useWorkspaceTabsSelector((state) => state.selectedTab) ?? "threads";
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-  return effectiveHiddenNavigationTabs(saved?.hiddenNavigationTabs, selected, saved?.sharedSlotTab);
+  const hidden = hiddenNavigationTabsOrDefault(
+    saved?.hiddenNavigationTabs,
+    isDuoDevice(useDeviceType()),
+  );
+  return effectiveHiddenNavigationTabs(hidden, selected, saved?.sharedSlotTab);
 }
 
 export function useEnabledNavigationTabs() {

@@ -5,7 +5,10 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { isDuoDevice } from "../../lib/device-type";
+import { useDeviceType } from "../../native/native-layout-metrics";
 import {
+  hiddenNavigationTabsOrDefault,
   moveNavigationTab,
   navigationCustomizationAvailable,
   toggleNavigationTabVisibility,
@@ -37,8 +40,12 @@ export function SettingsNavigationRouteScreen() {
   const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
   const enabled = useEnabledNavigationTabs();
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const duo = isDuoDevice(useDeviceType());
   const hidden = resolveHiddenNavigationTabs(
-    AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
+    hiddenNavigationTabsOrDefault(
+      AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
+      duo,
+    ),
   );
   const customizable = navigationCustomizationAvailable();
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
@@ -91,7 +98,7 @@ export function SettingsNavigationRouteScreen() {
                     void save({
                       transform: (current) => ({
                         hiddenNavigationTabs: toggleNavigationTabVisibility(
-                          current.hiddenNavigationTabs,
+                          hiddenNavigationTabsOrDefault(current.hiddenNavigationTabs, duo),
                           tab,
                         ),
                       }),
@@ -142,7 +149,12 @@ export function SettingsNavigationRouteScreen() {
           tone="text"
           disabled={!ready}
           onPress={() => {
-            void save({ navigationTabOrder: [], hiddenNavigationTabs: [] });
+            void save({
+              navigationTabOrder: [],
+              hiddenNavigationTabs: resolveHiddenNavigationTabs(
+                hiddenNavigationTabsOrDefault(undefined, duo),
+              ),
+            });
           }}
         />
       </ScreenScrollView>

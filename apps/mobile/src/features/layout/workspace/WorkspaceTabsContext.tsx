@@ -3,11 +3,14 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { createContext, use, useMemo, useState, type Dispatch, type ReactNode } from "react";
 
+import { deriveDeviceType, isDuoDevice } from "../../../lib/device-type";
+import { currentNativeLayoutMetrics } from "../../../native/native-layout-metrics";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
   isSharedSlotTab,
   effectiveHiddenNavigationTabs,
+  hiddenNavigationTabsOrDefault,
   resolveSelectedNavigationTab,
 } from "./navigation-tab-order";
 import {
@@ -66,8 +69,9 @@ function resolveWorkspaceTabsSelection(
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder);
+  const deviceType = deriveDeviceType({ isPad: false, metrics: currentNativeLayoutMetrics() });
   const hidden = effectiveHiddenNavigationTabs(
-    saved?.hiddenNavigationTabs,
+    hiddenNavigationTabsOrDefault(saved?.hiddenNavigationTabs, isDuoDevice(deviceType)),
     state.selectedTab,
     saved?.sharedSlotTab,
   );

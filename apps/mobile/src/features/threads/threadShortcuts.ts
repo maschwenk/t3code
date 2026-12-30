@@ -5,6 +5,8 @@ export const THREAD_SHORTCUTS = [
   // oxlint-disable-next-line t3code/no-untranslated-copy -- sent to the agent as is
   { label: "Full send", icon: "bolt" },
   // oxlint-disable-next-line t3code/no-untranslated-copy -- sent to the agent as is
+  { label: "Full stop", icon: "hand.raised" },
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- sent to the agent as is
   { label: "Grill me", icon: "flame" },
 ] as const;
 
