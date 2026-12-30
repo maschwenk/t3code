@@ -181,6 +181,8 @@ export const WorkerRequest = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("snapshot"),
     app: Schema.String,
+    /** Internal goal reads follow the original process and only need its element tree. */
+    goalPid: Schema.optionalKey(Schema.Int),
     includeImage: Schema.Boolean,
     options: SnapshotOptions,
   }),

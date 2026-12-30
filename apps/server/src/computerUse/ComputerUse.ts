@@ -207,7 +207,7 @@ const GOAL_VIEW: SnapshotOptions = { offset: 0, limit: 600, includeOffscreen: fa
 const GOAL_BUDGET_MS = 90_000;
 const GOAL_QUIET_MS = 600;
 const GOAL_SETTLE_MS = 5000;
-const GOAL_SETTLE_GAP = "200 millis";
+const GOAL_SETTLE_GAP_MS = 200;
 const GOAL_STATES = new Set(["selected", "checked", "mixed", "expanded"]);
 
 /** What a goal step's decider reads of an app, and the elements it may click: enabled ones
@@ -494,9 +494,15 @@ const make = Effect.gen(function* () {
     pid: number,
     deny: ReadonlyArray<string> | undefined,
   ): BrowserGoal.GoalSurface<AppGoalAction, ComputerUseError> => {
-    const read = execute({ kind: "snapshot", app, includeImage: false, options: GOAL_VIEW }).pipe(
+    const read = execute({
+      kind: "snapshot",
+      app,
+      goalPid: pid,
+      includeImage: false,
+      options: GOAL_VIEW,
+    }).pipe(
       Effect.flatMap((result) =>
-        result.snapshot?.pid === pid
+        result.snapshot?.pid === pid && result.snapshot.app === app
           ? Effect.succeed(appGoalView(result.snapshot, deny))
           : Effect.fail(fail("target_changed")),
       ),
@@ -517,7 +523,11 @@ const make = Effect.gen(function* () {
             clicked = false;
             return view;
           }
-          yield* Effect.sleep(GOAL_SETTLE_GAP);
+          const remaining = Math.min(
+            GOAL_QUIET_MS - (now - quietSince),
+            GOAL_SETTLE_MS - (now - start),
+          );
+          yield* Effect.sleep(Math.min(GOAL_SETTLE_GAP_MS, remaining));
           const next = yield* read;
           if (next.page !== view.page) {
             view = next;

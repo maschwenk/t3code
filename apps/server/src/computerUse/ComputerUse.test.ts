@@ -667,9 +667,14 @@ it.effect(
           ],
         })
         .pipe(Effect.forkChild);
-      // The step re-reads the app after its click until two reads agree.
-      yield* TestClock.adjust("1 second");
+      yield* TestClock.adjust("599 millis");
+      expect(requests).toHaveLength(1);
+      yield* TestClock.adjust("401 millis");
       const done = yield* Fiber.join(running);
+      const reads = calls.filter((call) => call.kind === "snapshot");
+      expect(reads[0]?.goalPid).toBeUndefined();
+      expect(reads.at(-1)?.goalPid).toBeUndefined();
+      expect(reads.slice(1, -1).map((r) => r.goalPid)).toEqual([42, 42, 42, 42, 42]);
       expect(done.completed).toEqual(["goal", "accessibility"]);
       expect(done.goals).toMatchObject([
         { goal: "Enter 7", status: "needs_verification", actions: ['Click button "7" (0.90)'] },

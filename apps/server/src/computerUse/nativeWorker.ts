@@ -221,6 +221,14 @@ export async function pidsNamed(
     .map((app) => app.pid);
 }
 
+function runningApp(App: Xa11y["App"], pid: number): Promise<App | undefined> {
+  return App.byPid(pid, { timeout: 0 }).catch((cause: unknown) => {
+    // The process exited or has no accessibility bridge; permission errors propagate.
+    if (cause instanceof Error && cause.name === "SelectorNotMatchedError") return undefined;
+    throw cause;
+  });
+}
+
 // xa11y's App.byName and App.foreground query every windowed app, so one unresponsive app stalls
 // them for a full AX timeout (a minute). LaunchServices names apps without contacting them, then
 // attaching by pid talks only to the target. A windowless same-name helper (Wispr Flow's
@@ -228,11 +236,7 @@ export async function pidsNamed(
 async function appByName(App: Xa11y["App"], name: string): Promise<App | undefined> {
   let first: App | undefined;
   for (const pid of await pidsNamed(name)) {
-    const app = await App.byPid(pid, { timeout: 0 }).catch((cause: unknown) => {
-      // The process exited or has no accessibility bridge; permission errors propagate.
-      if (cause instanceof Error && cause.name === "SelectorNotMatchedError") return undefined;
-      throw cause;
-    });
+    const app = await runningApp(App, pid);
     if (app?.name !== name) continue;
     if ((await app.children()).some((child) => child.role === "window")) return app;
     first ??= app;
@@ -476,9 +480,10 @@ async function takeSnapshot(
     textSize = visited = matched = offscreen = 0;
     await visit(start, startPath, 0, 0, startClip, [], false);
   }
-  const menus = options.root
-    ? undefined
-    : agentMenuBar(native.menuBar(app.pid)).flatMap((item) => (item.title ? [item.title] : []));
+  const menus =
+    options.root || request.goalPid !== undefined
+      ? undefined
+      : agentMenuBar(native.menuBar(app.pid)).flatMap((item) => (item.title ? [item.title] : []));
   const frontmost = native.frontmostPid() === app.pid;
   let image: NativeSnapshot["image"];
   if (request.includeImage) {
@@ -1218,12 +1223,17 @@ async function execute(
   try {
     stage("app_lookup");
     if (request.kind === "open") return await openApp(App, request, focus);
+    const pinned = request.kind === "snapshot" ? request.goalPid : request.pid;
     const app =
-      request.kind === "snapshot"
-        ? await appByName(App, request.app)
-        : await App.byPid(request.pid, { timeout: 0 });
-    if (!app) return { ok: false, code: "app_not_running" };
-    if (app.name !== request.app || app.pid === null) return { ok: false, code: "target_changed" };
+      pinned === undefined ? await appByName(App, request.app) : await runningApp(App, pinned);
+    if (!app && pinned === undefined) return { ok: false, code: "app_not_running" };
+    if (
+      !app ||
+      app.name !== request.app ||
+      app.pid === null ||
+      (pinned !== undefined && app.pid !== pinned)
+    )
+      return { ok: false, code: "target_changed" };
     const attached = app as App & { pid: number };
     focus.watch(attached.pid);
     if (request.kind === "action") {
