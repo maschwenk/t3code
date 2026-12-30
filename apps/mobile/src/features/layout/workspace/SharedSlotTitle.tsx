@@ -8,7 +8,13 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Menu } from "../../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
-import { isSharedSlotTab, type SharedSlotTab } from "./navigation-tab-order";
+import { isDuoDevice } from "../../../lib/device-type";
+import { useDeviceType } from "../../../native/native-layout-metrics";
+import {
+  hiddenNavigationTabsOrDefault,
+  isSharedSlotTab,
+  type SharedSlotTab,
+} from "./navigation-tab-order";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
 const TITLES = {
@@ -23,9 +29,10 @@ export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
   const selectTab = useSelectWorkspaceTab();
   const { scale } = useAndroidControlSizing();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const hidden = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.hiddenNavigationTabs ?? [])
-    : [];
+  const hidden = hiddenNavigationTabsOrDefault(
+    AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
+    isDuoDevice(useDeviceType()),
+  );
   const title = (
     <Text
       allowFontScaling={Platform.OS === "ios"}

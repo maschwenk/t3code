@@ -3,11 +3,13 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { createContext, use, useMemo, useState, type Dispatch, type ReactNode } from "react";
 
+import { duoDeviceAtom } from "../../../native/native-layout-metrics";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
   isSharedSlotTab,
   effectiveHiddenNavigationTabs,
+  hiddenNavigationTabsOrDefault,
   resolveSelectedNavigationTab,
 } from "./navigation-tab-order";
 import {
@@ -63,11 +65,12 @@ type MobilePreferencesResult = Atom.Type<typeof mobilePreferencesAtom>;
 function resolveWorkspaceTabsSelection(
   state: WorkspaceTabsState,
   preferences: MobilePreferencesResult,
+  duo: boolean,
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder);
   const hidden = effectiveHiddenNavigationTabs(
-    saved?.hiddenNavigationTabs,
+    hiddenNavigationTabsOrDefault(saved?.hiddenNavigationTabs, duo),
     state.selectedTab,
     saved?.sharedSlotTab,
   );
@@ -92,7 +95,7 @@ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   return {
     stored,
     resolved: Atom.make((get) =>
-      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom)),
+      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom), get(duoDeviceAtom)),
     ),
     getScrollOffset: (tab: WorkspaceSearchTab) => scrollOffsets[tab],
     recordScrollOffset: (tab: WorkspaceSearchTab, offset: number) => {

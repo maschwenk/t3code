@@ -134,19 +134,22 @@ export function AppBar(props: AppBarProps) {
   const trailingMenus = compactSearch ? (menus?.slice(1) ?? []) : (menus ?? []);
   // The Duo's vertical bar never overflows: items that don't fit slide under the workspace tabs,
   // and a Live Activity pushes them down further. More than one tool shares one menu there.
+  const menuActions = props.actions?.filter((action) => !action.railButton) ?? [];
   const groupTrailing =
     usesNativeWorkspaceColumns &&
     isDuoDevice(deviceType) &&
     props.onClose === undefined &&
-    (props.actions?.length ?? 0) + trailingMenus.length > 1;
-  const actions = groupTrailing ? [] : (props.actions ?? []);
+    menuActions.length + trailingMenus.length > 1;
+  const actions = groupTrailing
+    ? (props.actions?.filter((action) => action.railButton) ?? [])
+    : (props.actions ?? []);
   const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
     ? [
         {
           title: gt`More actions`,
           icon: "ellipsis",
           items: [
-            ...(props.actions ?? []).map((action) => ({
+            ...menuActions.map((action) => ({
               id: action.accessibilityLabel,
               title: action.accessibilityLabel,
               icon: iosIcon(action.icon),
@@ -293,7 +296,7 @@ export function AppBar(props: AppBarProps) {
       props.confirm ||
       closeInspector ? (
         <Toolbar placement="right">
-          {actions.map(({ loading, ...action }) =>
+          {actions.flatMap(({ loading, railButton, ...action }) => [
             loading ? (
               <Toolbar.Custom key={action.accessibilityLabel}>
                 <View
@@ -311,7 +314,9 @@ export function AppBar(props: AppBarProps) {
                 separateBackground={action.separateBackground ?? true}
               />
             ),
-          )}
+            // The rail joins neighbours into one capsule unless a space parts them.
+            railButton ? <Toolbar.Spacer key={`${action.accessibilityLabel}:space`} /> : null,
+          ])}
           {visibleMenus.map(createNativeHeaderMenu)}
           {props.trailing}
           {props.confirm?.loading ? (

@@ -92,6 +92,7 @@ export function verticalBarGroupsFitAboveTabBar(
   metrics: NativeLayoutMetrics,
   tabCount: number,
   groupSizes: readonly number[],
+  keyboardHeight = 0,
 ) {
   const groups = groupSizes.filter((size) => size > 0);
   const needed = groups.reduce(
@@ -104,7 +105,9 @@ export function verticalBarGroupsFitAboveTabBar(
     (metrics.bottomBarInset ?? metrics.safeArea.bottom) -
     tabCount * TAB_BAR_ITEM_PITCH -
     TAB_BAR_PADDING;
-  return verticalBarTopEdge(metrics) + needed <= tabBarTop;
+  // An open keyboard covers the tab bar, and on the unfolded Duo it ends the bar well above it.
+  const bottom = Math.min(tabBarTop, metrics.height - keyboardHeight);
+  return verticalBarTopEdge(metrics) + needed <= bottom;
 }
 
 /**
