@@ -92,7 +92,7 @@ describe("a folded Duo thread's vertical bar", () => {
       leading: [],
       trailing: [terminal, git, files],
       compose: false,
-      keyboardVisible: false,
+      keyboardHeight: 0,
     }).map((item) => item.id);
 
   it("keeps the thread actions while the outer camera is at rest", () => {
@@ -109,7 +109,7 @@ describe("a folded Duo thread's vertical bar", () => {
         leading: [],
         trailing: [...shortcut("grill"), ...shortcut("stop"), ...shortcut("send"), git],
         compose: false,
-        keyboardVisible: false,
+        keyboardHeight: 0,
       }).flatMap((item) => (item.type === "item" ? [item.id] : []));
     expect(shortcuts(3, 174)).toEqual(["grill", "stop", "send", "git"]);
     expect(shortcuts(4, 174)).toEqual(["vertical-bar-more"]);
@@ -148,11 +148,26 @@ describe("an unfolded Duo's detail column", () => {
         filter,
       ],
       compose: false,
-      keyboardVisible: false,
+      keyboardHeight: 0,
     }).map((item) => item.id);
 
   it("leaves Back out of the first screen, which starts the column's own stack", () => {
     expect(detailBar(true)).toEqual(["files", "group", "terminal", "git", "filter"]);
+  });
+
+  it("folds the shortcut buttons when the keyboard shortens the bar", () => {
+    const space: HeaderItem = { type: "spacer", id: "space", sizing: "fixed", width: 8 };
+    const bar = (keyboardHeight: number) =>
+      fitColumnVerticalBarItems(landscape, 3, {
+        backButtonVisible: true,
+        detailRoot: true,
+        leading: [],
+        trailing: [files, space, terminal, space, filter, space, git],
+        compose: false,
+        keyboardHeight,
+      }).flatMap((item) => (item.type === "item" ? [item.id] : []));
+    expect(bar(0)).toEqual(["files", "terminal", "filter", "git"]);
+    expect(bar(264)).toEqual(["vertical-bar-more"]);
   });
 
   it("counts Back on a screen pushed over the first one", () => {

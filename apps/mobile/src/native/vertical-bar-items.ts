@@ -83,7 +83,8 @@ export function fitColumnVerticalBarItems(
     readonly leading: readonly HeaderItem[];
     readonly trailing: readonly HeaderItem[];
     readonly compose: boolean;
-    readonly keyboardVisible: boolean;
+    /** Zero while the keyboard is closed. */
+    readonly keyboardHeight: number;
   },
   resolve: MessageResolver = mSource,
 ) {
@@ -93,12 +94,12 @@ export function fitColumnVerticalBarItems(
   return fitVerticalBarItems(
     bar.trailing,
     (groupSizes) =>
-      verticalBarGroupsFitAboveTabBar(metrics, tabCount, [
-        ...leadingGroupSizes,
-        ...groupSizes,
-        bar.compose ? 1 : 0,
-        bar.keyboardVisible ? 1 : 0,
-      ]),
+      verticalBarGroupsFitAboveTabBar(
+        metrics,
+        tabCount,
+        [...leadingGroupSizes, ...groupSizes, bar.compose ? 1 : 0, bar.keyboardHeight > 0 ? 1 : 0],
+        bar.keyboardHeight,
+      ),
     resolve,
   );
 }
