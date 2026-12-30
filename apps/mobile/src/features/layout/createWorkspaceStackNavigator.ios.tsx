@@ -314,6 +314,7 @@ function WorkspaceColumns(
     hostRef,
     usesSplitView: layout.usesSplitView,
     compactColumn,
+    detailLeaving: screens.routes.length > props.detail.length,
     primaryKey: props.primary.key,
     navigation: props.navigation,
   });

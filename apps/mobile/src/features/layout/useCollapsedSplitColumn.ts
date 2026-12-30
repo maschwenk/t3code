@@ -14,6 +14,8 @@ export function useCollapsedSplitColumn(input: {
   readonly hostRef: RefObject<SplitHostCommands | null>;
   readonly usesSplitView: boolean;
   readonly compactColumn: CollapsedSplitColumn["visible"];
+  /** Whether closed detail screens are still on the detail column's native stack. */
+  readonly detailLeaving: boolean;
   readonly primaryKey: string;
   readonly navigation: {
     readonly getState: () => Pick<NavigationState, "key" | "index" | "routes">;
@@ -26,6 +28,9 @@ export function useCollapsedSplitColumn(input: {
 
   const showCompactColumn = () => {
     if (usesSplitView || column.current.visible === compactColumn) return;
+    // The detail column holds a pop until its running animation ends. If UIKit hides the column
+    // first, that late pop replaces the bar item UIKit is removing, and the list keeps a dead Back.
+    if (compactColumn === "primary" && input.detailLeaving) return;
     column.current = { ...column.current, visible: compactColumn };
     hostRef.current?.show(compactColumn);
   };
