@@ -107,6 +107,16 @@ it.each([
   expect(launchServicesApp(info)).toEqual(app);
 });
 
+it("reads the targeted macOS 27.2 process row without listing unrelated apps", async () => {
+  const run = async ([command]: string[]) => {
+    if (command === "find") return 'ASN:0x0-0x1-"Calculator":';
+    if (command === "info")
+      return '[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    pid = 4192 !cgsConnection !signalled type="Foreground" flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n';
+    throw new Error("Unexpected full list lookup");
+  };
+  expect(await pidsNamed("Calculator", run)).toEqual([4192]);
+});
+
 it("uses the exact GUI app name when macOS returns a listing instead of the requested fields", async () => {
   const run = async ([command]: string[]) => {
     if (command === "find") return 'ASN:0x0-0x1-"Calculator":';

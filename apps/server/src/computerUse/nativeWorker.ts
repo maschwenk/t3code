@@ -192,6 +192,12 @@ const lsappinfo = (args: string[]) =>
 
 /** The pid of one app from `lsappinfo info -only pid -only applicationtype`, when it is a GUI app. */
 export function launchServicesApp(info: string): { pid: number; foreground: boolean } | undefined {
+  // macOS 27.2 can return a single listing with no name or bundle path.
+  // appByName still verifies the exact name through accessibility before use.
+  if (info.startsWith("[ NULL ]  [ NULL ]")) {
+    const row = /^ +pid = (\d+) [^\n]*?\btype="(Foreground|UIElement)" flavor=/m.exec(info);
+    if (row) return { pid: Number(row[1]), foreground: row[2] === "Foreground" };
+  }
   const pid = /^"pid"=(\d+)$/m.exec(info)?.[1];
   const type = /^"ApplicationType"="(Foreground|UIElement)"$/m.exec(info)?.[1];
   return pid && type ? { pid: Number(pid), foreground: type === "Foreground" } : undefined;
@@ -201,7 +207,7 @@ export function launchServicesApp(info: string): { pid: number; foreground: bool
  * Pids of the GUI apps named `name`, foreground apps first. Asking LaunchServices
  * about one name takes a few milliseconds; `lsappinfo list` describes every
  * process and takes about 50, so it is only the fallback when `find` misses or
- * targeted `info` is unparseable (macOS 27.2 returns `[ NULL ]` headers).
+ * targeted `info` is unparseable.
  */
 export async function pidsNamed(
   name: string,
@@ -212,11 +218,12 @@ export async function pidsNamed(
   const infos = await Promise.all(
     asns.map((asn) => run(["info", "-only", "pid", "-only", "applicationtype", asn])),
   );
-  if (infos.some((info) => !/^"ApplicationType"="/m.test(info))) {
+  const apps = infos.map(launchServicesApp);
+  if (apps.some((app, i) => !app && !/^"ApplicationType"="/m.test(infos[i]!))) {
     return launchServicesPids(await run(["list"]), name);
   }
-  return infos
-    .flatMap((info) => launchServicesApp(info) ?? [])
+  return apps
+    .filter((app) => app !== undefined)
     .toSorted((a, b) => Number(b.foreground) - Number(a.foreground))
     .map((app) => app.pid);
 }
