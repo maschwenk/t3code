@@ -1343,13 +1343,13 @@ describe("observation quiet readiness", () => {
       advance,
       startWait,
       mutate: () => {
-        for (const entry of [...observers]) entry.callback();
+        for (const entry of observers) entry.callback();
       },
       emitDoc: (type: string) => {
-        for (const fn of [...(docListeners.get(type) ?? [])]) fn();
+        for (const fn of docListeners.get(type) ?? []) fn();
       },
       emitWin: (type: string) => {
-        for (const fn of [...(winListeners.get(type) ?? [])]) fn();
+        for (const fn of winListeners.get(type) ?? []) fn();
       },
       queuePendingMutation: () => {
         pendingRecords.push({});
