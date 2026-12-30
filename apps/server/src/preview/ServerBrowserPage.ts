@@ -131,8 +131,41 @@ const refNamespace = NodeCrypto.randomUUID().slice(0, 8);
 let snapshotSequence = 0;
 const nextRefGeneration = () => `${refNamespace}-${(++snapshotSequence).toString(36)}`;
 
+type PageQuietState = {
+  actionsInFlight: number;
+  quietFloorAt: number | undefined;
+};
+
+const pageQuiet = new WeakMap<Page, PageQuietState>();
+
+const quietStateFor = (page: Page): PageQuietState => {
+  let state = pageQuiet.get(page);
+  if (!state) {
+    state = { actionsInFlight: 0, quietFloorAt: undefined };
+    pageQuiet.set(page, state);
+  }
+  return state;
+};
+
+const markQuietFloor = (page: Page) => {
+  quietStateFor(page).quietFloorAt = performance.now();
+};
+
+const trackPageAction = async <A>(page: Page, run: () => Promise<A>): Promise<A> => {
+  const state = quietStateFor(page);
+  state.actionsInFlight += 1;
+  state.quietFloorAt = performance.now();
+  try {
+    return await run();
+  } finally {
+    state.actionsInFlight -= 1;
+    state.quietFloorAt = performance.now();
+  }
+};
+
 /** A takeover revokes previously issued refs even when the document stays unchanged. */
 export const invalidateRefs = (page: Page) => {
+  markQuietFloor(page);
   const state = pageRefs.get(page);
   if (state) {
     state.epoch = state.generation = nextRefGeneration();
@@ -151,6 +184,7 @@ const refsFor = (page: Page) => {
     pageRefs.set(page, state);
     page.on("framenavigated", () => invalidateRefs(page));
     page.on("framedetached", () => invalidateRefs(page));
+    page.on("dialog", () => markQuietFloor(page));
   }
   return state;
 };
@@ -981,7 +1015,7 @@ const capture = async (
   const generation = state.generation;
   const epoch = state.epoch;
   const readiness = input.settle
-    ? await track("page state", () => waitForQuiet(input.cdp))
+    ? await track("page state", () => waitForQuiet(input.page, input.cdp))
     : "dom_quiet";
   const { readers, read } = await track("frames", () => openReaders(input.page, input.cdp));
   const before = await track("frames", () => read());
@@ -1021,8 +1055,10 @@ const capture = async (
     track("frames", () => withViewportBoxes(input.page, pageTree)),
   ]);
   // A value that changed meanwhile may be in the tree under neither reading.
-  if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
+  if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i]))) {
+    markQuietFloor(input.page);
     throw pageChanged();
+  }
   // First, so a long page's tree can't push a sign-in panel past the cut.
   const extensions = await extensionTrees(input.page, pageTree, deadline - 1_000);
   const tree = [...extensions, viewportTree].join("\n");
@@ -1087,37 +1123,225 @@ const captureRevisions = new WeakMap<
   }
 >();
 
+export const QUIET_MS = 100;
+export const QUIET_BUDGET_MS = 750;
+export const QUIET_OBSERVER_TTL_MS = 1_500;
+const QUIET_MAX_IDLE_EVENTS = 32;
+
+// Reuse only elapsed quiet within one isolated-world document lifetime; auto-stop on idle or burst.
+export const quietReadinessScript = (options?: {
+  readonly quietMs?: number;
+  readonly budgetMs?: number;
+  readonly ttlMs?: number;
+  readonly maxCreditMs?: number;
+}) => {
+  const quietMs = options?.quietMs ?? QUIET_MS;
+  const budgetMs = options?.budgetMs ?? QUIET_BUDGET_MS;
+  const ttlMs = options?.ttlMs ?? QUIET_OBSERVER_TTL_MS;
+  const maxCreditMs = Math.max(0, Math.min(quietMs, options?.maxCreditMs ?? quietMs));
+  return `((quietMs, budgetMs, ttlMs, maxCreditMs) => new Promise(resolve => {
+    const key = "__t3ObservationReadiness";
+    const now = () => performance.now();
+    const inputEvents = [
+      "pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick",
+      "contextmenu", "touchstart", "touchend", "keydown", "keyup",
+      "beforeinput", "input", "change", "submit", "reset", "wheel", "scroll", "focusin"
+    ];
+    const urlEvents = ["hashchange", "popstate"];
+    const docEvents = ["DOMContentLoaded", "readystatechange"];
+    const inputOptions = { capture: true, passive: true };
+    const urlOptions = { passive: true };
+    const currentNow = now();
+    const currentHref = location.href;
+    const currentRoot = document.documentElement;
+    let tracker = globalThis[key];
+    let reused = false;
+
+    if (
+      tracker &&
+      (tracker.stopped ||
+        tracker.doc !== document ||
+        tracker.root !== currentRoot ||
+        currentNow >= tracker.expiresAt ||
+        currentNow < tracker.createdAt)
+    ) {
+      tracker.stop();
+      tracker = undefined;
+    }
+
+    if (tracker) {
+      reused = true;
+      tracker.idleEvents = 0;
+      clearTimeout(tracker.idleTimer);
+      tracker.idleTimer = undefined;
+    } else {
+      const waiters = new Set();
+      const abortWaiters = new Set();
+      const state = {
+        doc: document,
+        root: currentRoot,
+        href: currentHref,
+        createdAt: currentNow,
+        quietSince: document.readyState === "loading" ? null : currentNow,
+        expiresAt: currentNow + ttlMs,
+        idleTimer: undefined,
+        idleEvents: 0,
+        stopped: false,
+        waiters,
+        abortWaiters,
+        observer: null,
+        markChanged(at) {
+          if (state.stopped) return;
+          state.href = location.href;
+          state.quietSince = document.readyState === "loading" ? null : at;
+          if (waiters.size === 0) {
+            state.idleEvents += 1;
+            if (state.root !== document.documentElement || state.idleEvents >= ${QUIET_MAX_IDLE_EVENTS}) {
+              state.stop();
+            }
+          } else {
+            for (const notify of waiters) notify();
+          }
+        },
+        scheduleIdle(at, lifetimeMs) {
+          clearTimeout(state.idleTimer);
+          state.idleTimer = undefined;
+          if (state.stopped || waiters.size > 0) return;
+          if (lifetimeMs <= 0 || state.root !== document.documentElement) {
+            state.stop();
+            return;
+          }
+          state.expiresAt = at + lifetimeMs;
+          state.idleTimer = setTimeout(() => {
+            if (waiters.size === 0) state.stop();
+          }, lifetimeMs);
+        },
+        stop() {
+          if (state.stopped) return;
+          state.stopped = true;
+          clearTimeout(state.idleTimer);
+          state.idleTimer = undefined;
+          state.observer.disconnect();
+          for (const type of docEvents) document.removeEventListener(type, onActivity);
+          for (const type of urlEvents) window.removeEventListener(type, onActivity, urlOptions);
+          for (const type of inputEvents) window.removeEventListener(type, onActivity, inputOptions);
+          window.removeEventListener("pagehide", onPageHide);
+          if (globalThis[key] === state) delete globalThis[key];
+        },
+      };
+      const onActivity = () => state.markChanged(now());
+      const onPageHide = () => {
+        const pending = [...abortWaiters];
+        state.stop();
+        for (const abort of pending) abort();
+      };
+      state.observer = new MutationObserver(() => state.markChanged(now()));
+      state.observer.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
+      for (const type of docEvents) document.addEventListener(type, onActivity);
+      for (const type of urlEvents) window.addEventListener(type, onActivity, urlOptions);
+      for (const type of inputEvents) window.addEventListener(type, onActivity, inputOptions);
+      window.addEventListener("pagehide", onPageHide, { once: true });
+      globalThis[key] = state;
+      tracker = state;
+    }
+
+    const pendingMutations = reused ? tracker.observer.takeRecords().length > 0 : false;
+    if (
+      pendingMutations ||
+      tracker.href !== currentHref ||
+      document.readyState === "loading" ||
+      (tracker.quietSince !== null && currentNow < tracker.quietSince)
+    ) {
+      tracker.href = currentHref;
+      tracker.quietSince = document.readyState === "loading" ? null : currentNow;
+    }
+
+    const creditCap = Math.max(0, Math.min(quietMs, maxCreditMs));
+    if (tracker.quietSince !== null) {
+      const floor = currentNow - creditCap;
+      if (tracker.quietSince < floor) tracker.quietSince = floor;
+    }
+
+    const elapsed =
+      reused && tracker.quietSince !== null && document.readyState !== "loading"
+        ? Math.max(0, currentNow - tracker.quietSince)
+        : 0;
+    const credited = Math.min(elapsed, creditCap);
+    const initialDelay = Math.max(0, quietMs - credited);
+
+    if (document.readyState !== "loading" && initialDelay === 0) {
+      tracker.scheduleIdle(currentNow, ttlMs);
+      resolve("dom_quiet");
+      return;
+    }
+
+    let quiet;
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      clearTimeout(quiet);
+      clearTimeout(limit);
+      tracker.waiters.delete(onChange);
+      tracker.abortWaiters.delete(onAbort);
+      if (value === "budget_exhausted" && tracker.waiters.size === 0) {
+        tracker.stop();
+      } else {
+        tracker.scheduleIdle(now(), ttlMs);
+      }
+      resolve(value);
+    };
+    const onChange = () => {
+      clearTimeout(quiet);
+      quiet = undefined;
+      if (document.readyState !== "loading") {
+        quiet = setTimeout(() => finish("dom_quiet"), quietMs);
+      }
+    };
+    const onAbort = () => finish("page_changed");
+    tracker.waiters.add(onChange);
+    tracker.abortWaiters.add(onAbort);
+    const limit = setTimeout(() => finish("budget_exhausted"), budgetMs);
+    if (document.readyState !== "loading") {
+      quiet = setTimeout(() => finish("dom_quiet"), initialDelay);
+    }
+  }))(${quietMs}, ${budgetMs}, ${ttlMs}, ${maxCreditMs})`;
+};
+
 // Isolated-world timers and observers cannot be replaced by page scripts. This
 // bounds main-document mutation quiet, not network completion or app readiness.
-const waitForQuiet = async (
+export const waitForQuiet = async (
+  page: Page,
   cdp: CDPSession,
+  options?: { readonly ttlMs?: number },
 ): Promise<PreviewAutomationObservation["readiness"]> => {
   const { frameTree } = await cdp.send("Page.getFrameTree");
   const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
     frameId: frameTree.frame.id,
     worldName: "t3-observation-readiness",
   });
+  const state = pageQuiet.get(page);
+  const maxCreditMs =
+    state === undefined
+      ? QUIET_MS
+      : state.actionsInFlight > 0
+        ? 0
+        : state.quietFloorAt === undefined
+          ? QUIET_MS
+          : Math.max(0, Math.min(QUIET_MS, performance.now() - state.quietFloorAt));
   const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
     contextId: executionContextId,
     awaitPromise: true,
     returnByValue: true,
-    expression: `new Promise(resolve => {
-      let quiet;
-      const finish = value => {
-        clearTimeout(quiet); clearTimeout(limit); observer.disconnect();
-        document.removeEventListener('DOMContentLoaded', changed);
-        resolve(value);
-      };
-      const changed = () => {
-        clearTimeout(quiet);
-        if (document.readyState !== 'loading') quiet = setTimeout(() => finish('dom_quiet'), 100);
-      };
-      const observer = new MutationObserver(changed);
-      observer.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
-      document.addEventListener('DOMContentLoaded', changed);
-      const limit = setTimeout(() => finish('budget_exhausted'), 750);
-      changed();
-    })`,
+    expression: quietReadinessScript({
+      maxCreditMs,
+      ...(options?.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
+    }),
   });
   if (exceptionDetails || (result.value !== "dom_quiet" && result.value !== "budget_exhausted"))
     throw pageChanged();
@@ -1350,17 +1574,18 @@ export const click = async (
   page: Page,
   input: PreviewAutomationClickInput,
   pointer: PointerReporter = noPointer,
-): Promise<{ readonly x: number; readonly y: number }> => {
-  // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input);
-  try {
-    return await clickTarget(page, locator, input, remaining, pointer);
-  } catch (cause) {
-    throw locator === null ? cause : await namedTargetTimeout("click", locator, cause);
-  }
-};
+): Promise<{ readonly x: number; readonly y: number }> =>
+  trackPageAction(page, async () => {
+    // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
+    const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const locator = targetLocator(page, input);
+    try {
+      return await clickTarget(page, locator, input, remaining, pointer);
+    } catch (cause) {
+      throw locator === null ? cause : await namedTargetTimeout("click", locator, cause);
+    }
+  });
 
 // A count after the timeout cannot establish dispatch. A click can time out waiting for navigation.
 const namedTargetTimeout = async (action: "click" | "hover", locator: Locator, cause: unknown) => {
@@ -1728,248 +1953,257 @@ const guardTyping = (target: FocusCandidate | null, timeout: number) => {
   };
 };
 
-export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
-  // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
-  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
-  const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input);
-  // Human-like typing presses every key, so it also clears with keys instead of filling.
-  const fill = input.clear === true && !input.humanLike;
-  const timeout = remaining();
-  await using field =
-    locator === null
-      ? // A `*:focus` locator needs Playwright's utility world, which some desktop tabs never get.
-        await focusedTextTarget(page, remaining)
-      : await pageAnswer(locator.evaluateHandle(textTarget, fill, { timeout }), timeout);
-  const element = field?.asElement() ?? null;
-  if (!field || !element) {
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationTargetNotEditableError",
-      message: "The target is not an enabled text field, so no text was typed.",
-    });
-  }
-  if (locator !== null) {
-    const ownerFrame = await pageAnswer(element.ownerFrame(), remaining());
-    if (ownerFrame && ownerFrame !== page.mainFrame()) {
-      await focusFrameChain(page, ownerFrame, remaining);
-      if (!fill) {
-        await pageAnswer(element.focus(), remaining());
-      }
-    }
-  }
-
-  // Pickers and sliders ignore typed keys, and some reject an empty value.
-  const fieldType = await pageAnswer(field.evaluate(inputType), remaining());
-  if (isValueFieldType(fieldType)) {
-    await setFieldValue(field, fieldType, input.text, remaining());
-    return;
-  }
-  if (fill && locator !== null && (fieldType === "color" || fieldType === "range")) {
-    await element.fill(input.text, { timeout: remaining() });
-    return;
-  }
-
-  const guardTimeout = remaining();
-  await using guard = await pageAnswer(
-    field.evaluateHandle(guardTyping, guardTimeout),
-    guardTimeout,
-  );
-  let interrupted = false;
-  const interrupt = () => {
-    interrupted = true;
-  };
-  void guard.evaluate((g) => g.lost).then(interrupt, interrupt);
-  let sent = 0;
-  const progress = () =>
-    `Sent ${sent} of ${input.text.length} UTF-16 code units. Check the field before retrying.`;
-  const lostFocus = () =>
-    new ServerBrowserOperationError({
-      tag: "PreviewAutomationExecutionError",
-      message: `The target lost focus. ${progress()}`,
-    });
-  const checkDeadline = () => {
-    if (Date.now() >= deadline) {
+export const type = async (page: Page, input: PreviewAutomationTypeInput) =>
+  trackPageAction(page, async () => {
+    // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
+    const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const locator = targetLocator(page, input);
+    // Human-like typing presses every key, so it also clears with keys instead of filling.
+    const fill = input.clear === true && !input.humanLike;
+    const timeout = remaining();
+    await using field =
+      locator === null
+        ? // A `*:focus` locator needs Playwright's utility world, which some desktop tabs never get.
+          await focusedTextTarget(page, remaining)
+        : await pageAnswer(locator.evaluateHandle(textTarget, fill, { timeout }), timeout);
+    const element = field?.asElement() ?? null;
+    if (!field || !element) {
       throw new ServerBrowserOperationError({
-        tag: "PreviewAutomationTimeoutError",
-        message: progress(),
-        detail: { timeoutMs, reason: progress() },
+        tag: "PreviewAutomationTargetNotEditableError",
+        message: "The target is not an enabled text field, so no text was typed.",
       });
     }
-  };
-  const requireFocus = async () => {
-    checkDeadline();
-    const ready = await pageAnswer(
-      guard.evaluate((g) => g.ready()),
-      remaining(),
+    if (locator !== null) {
+      const ownerFrame = await pageAnswer(element.ownerFrame(), remaining());
+      if (ownerFrame && ownerFrame !== page.mainFrame()) {
+        await focusFrameChain(page, ownerFrame, remaining);
+        if (!fill) {
+          await pageAnswer(element.focus(), remaining());
+        }
+      }
+    }
+
+    // Pickers and sliders ignore typed keys, and some reject an empty value.
+    const fieldType = await pageAnswer(field.evaluate(inputType), remaining());
+    if (isValueFieldType(fieldType)) {
+      await setFieldValue(field, fieldType, input.text, remaining());
+      return;
+    }
+    if (fill && locator !== null && (fieldType === "color" || fieldType === "range")) {
+      await element.fill(input.text, { timeout: remaining() });
+      return;
+    }
+
+    const guardTimeout = remaining();
+    await using guard = await pageAnswer(
+      field.evaluateHandle(guardTyping, guardTimeout),
+      guardTimeout,
     );
-    if (!ready) throw lostFocus();
-  };
+    let interrupted = false;
+    const interrupt = () => {
+      interrupted = true;
+    };
+    void guard.evaluate((g) => g.lost).then(interrupt, interrupt);
+    let sent = 0;
+    const progress = () =>
+      `Sent ${sent} of ${input.text.length} UTF-16 code units. Check the field before retrying.`;
+    const lostFocus = () =>
+      new ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `The target lost focus. ${progress()}`,
+      });
+    const checkDeadline = () => {
+      if (Date.now() >= deadline) {
+        throw new ServerBrowserOperationError({
+          tag: "PreviewAutomationTimeoutError",
+          message: progress(),
+          detail: { timeoutMs, reason: progress() },
+        });
+      }
+    };
+    const requireFocus = async () => {
+      checkDeadline();
+      const ready = await pageAnswer(
+        guard.evaluate((g) => g.ready()),
+        remaining(),
+      );
+      if (!ready) throw lostFocus();
+    };
 
-  const stop = () => guard.evaluate((g) => g.stop());
-  const pauseAfterKey = input.humanLike ? HumanInput.keyPauses(input.text) : undefined;
-  try {
-    if (fill && locator !== null) {
-      await element.fill("", { timeout: remaining() });
-    } else if (input.clear) {
-      await requireFocus();
-      await page.keyboard.press("ControlOrMeta+A");
-      await requireFocus();
-      await page.keyboard.press("Delete");
-    }
+    const stop = () => guard.evaluate((g) => g.stop());
+    const pauseAfterKey = input.humanLike ? HumanInput.keyPauses(input.text) : undefined;
+    try {
+      if (fill && locator !== null) {
+        await element.fill("", { timeout: remaining() });
+      } else if (input.clear) {
+        await requireFocus();
+        await page.keyboard.press("ControlOrMeta+A");
+        await requireFocus();
+        await page.keyboard.press("Delete");
+      }
 
-    // A single keyboard.type call cannot be cancelled when focus leaves the frame.
-    for (const [key] of input.text.matchAll(/[\r\n]+|./gsu)) {
-      // A document cannot intercept events routed to a different frame.
-      if (sent === 0 || page.frames().length > 1) await requireFocus();
-      else checkDeadline();
-      if (interrupted) throw lostFocus();
-      // Typing a line break or, for human-like input, a tab would submit the form or move focus.
-      if (key[0] === "\r" || key[0] === "\n" || (input.humanLike && key === "\t"))
-        await page.keyboard.insertText(key);
-      else await page.keyboard.type(key);
-      sent += key.length;
-      await pauseAfterKey?.();
+      // A single keyboard.type call cannot be cancelled when focus leaves the frame.
+      for (const [key] of input.text.matchAll(/[\r\n]+|./gsu)) {
+        // A document cannot intercept events routed to a different frame.
+        if (sent === 0 || page.frames().length > 1) await requireFocus();
+        else checkDeadline();
+        if (interrupted) throw lostFocus();
+        // Typing a line break or, for human-like input, a tab would submit the form or move focus.
+        if (key[0] === "\r" || key[0] === "\n" || (input.humanLike && key === "\t"))
+          await page.keyboard.insertText(key);
+        else await page.keyboard.type(key);
+        sent += key.length;
+        await pauseAfterKey?.();
+      }
+    } catch (cause) {
+      // Preserve the original error even if the deadline passed or the page navigated.
+      await pageAnswer(stop(), 100).catch(() => undefined);
+      throw cause;
     }
-  } catch (cause) {
-    // Preserve the original error even if the deadline passed or the page navigated.
-    await pageAnswer(stop(), 100).catch(() => undefined);
-    throw cause;
-  }
-  if (await pageAnswer(stop(), remaining())) throw lostFocus();
-};
+    if (await pageAnswer(stop(), remaining())) throw lostFocus();
+  });
 
 export const hover = async (
   page: Page,
   input: PreviewAutomationHoverInput,
   pointer: PointerReporter = noPointer,
-) => {
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input);
-  try {
-    const point = await targetPoint(page, locator, input, remaining);
-    await pointer(point, "move");
-    if (input.humanLike) {
-      await HumanInput.move(page, point);
-      return;
+) =>
+  trackPageAction(page, async () => {
+    const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const locator = targetLocator(page, input);
+    try {
+      const point = await targetPoint(page, locator, input, remaining);
+      await pointer(point, "move");
+      if (input.humanLike) {
+        await HumanInput.move(page, point);
+        return;
+      }
+      if (locator === null) {
+        await page.mouse.move(input.x ?? 0, input.y ?? 0);
+        return;
+      }
+      await locator.hover({ timeout: remaining() });
+    } catch (cause) {
+      throw locator === null ? cause : await namedTargetTimeout("hover", locator, cause);
     }
-    if (locator === null) {
-      await page.mouse.move(input.x ?? 0, input.y ?? 0);
-      return;
-    }
-    await locator.hover({ timeout: remaining() });
-  } catch (cause) {
-    throw locator === null ? cause : await namedTargetTimeout("hover", locator, cause);
-  }
-};
+  });
 
 export const select = async (
   page: Page,
   input: PreviewAutomationSelectInput,
-): Promise<PreviewAutomationSelectResult> => {
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const remaining = () => Math.max(1, deadline - Date.now());
-  const locator = targetLocator(page, input)!;
-  const options = await locator.evaluate(
-    (element) =>
-      element.tagName === "SELECT"
-        ? Array.from(
-            (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
-              .options,
-            ({ value, label }) => ({ value, label }),
-          )
-        : null,
-    undefined,
-    { timeout: remaining() },
-  );
-  if (options === null)
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationTargetNotEditableError",
-      message: "This element is not a <select>. Click a custom dropdown, then click its option.",
-    });
-  // A label match passes value and label: options can share a value, and Playwright matches labels
-  // whitespace-normalized, so either alone can pick an earlier option.
-  const choices = input.values.map((entry) => {
-    if (options.some((option) => option.value === entry)) return { value: entry };
-    const option =
-      options.find((option) => option.label === entry) ??
-      options.find((option) => option.label.trim() === entry.trim());
-    return option && { value: option.value, label: option.label };
-  });
-  const resolved = choices.filter((choice) => choice !== undefined);
-  // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
-  return {
-    selected: await locator.selectOption(
-      resolved.length === choices.length
-        ? resolved
-        : choices.map((choice, index) => choice?.value ?? input.values[index]!),
+): Promise<PreviewAutomationSelectResult> =>
+  trackPageAction(page, async () => {
+    const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const locator = targetLocator(page, input)!;
+    const options = await locator.evaluate(
+      (element) =>
+        element.tagName === "SELECT"
+          ? Array.from(
+              (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
+                .options,
+              ({ value, label }) => ({ value, label }),
+            )
+          : null,
+      undefined,
       { timeout: remaining() },
-    ),
-  };
-};
+    );
+    if (options === null)
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTargetNotEditableError",
+        message: "This element is not a <select>. Click a custom dropdown, then click its option.",
+      });
+    // A label match passes value and label: options can share a value, and Playwright matches labels
+    // whitespace-normalized, so either alone can pick an earlier option.
+    const choices = input.values.map((entry) => {
+      if (options.some((option) => option.value === entry)) return { value: entry };
+      const option =
+        options.find((option) => option.label === entry) ??
+        options.find((option) => option.label.trim() === entry.trim());
+      return option && { value: option.value, label: option.label };
+    });
+    const resolved = choices.filter((choice) => choice !== undefined);
+    // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
+    return {
+      selected: await locator.selectOption(
+        resolved.length === choices.length
+          ? resolved
+          : choices.map((choice, index) => choice?.value ?? input.values[index]!),
+        { timeout: remaining() },
+      ),
+    };
+  });
 
 export const drag = async (
   page: Page,
   input: PreviewAutomationDragInput,
   pointer: PointerReporter = noPointer,
-) => {
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const remaining = () => Math.max(1, deadline - Date.now());
-  const source = targetLocator(page, { locator: input.source })!;
-  const target = targetLocator(page, { locator: input.target })!;
-  await pointer(await targetPoint(page, source, {}, remaining), "move");
-  // Observe drag rejection immediately; an unhandled rejection during cursor movement exits the server.
-  // Chromium delivers a single move before dragstart; steps give the page mousemoves during the drag.
-  const dragFailure = source.dragTo(target, { timeout: remaining(), steps: 5 }).then(
-    () => null,
-    (error: unknown) => ({ error }),
-  );
-  const end = await target.boundingBox({ timeout: remaining() }).catch(() => null);
-  if (end) await pointer({ x: end.x + end.width / 2, y: end.y + end.height / 2 }, "move");
-  const failure = await dragFailure;
-  if (failure) throw failure.error;
-};
+) =>
+  trackPageAction(page, async () => {
+    const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const source = targetLocator(page, { locator: input.source })!;
+    const target = targetLocator(page, { locator: input.target })!;
+    await pointer(await targetPoint(page, source, {}, remaining), "move");
+    // Observe drag rejection immediately; an unhandled rejection during cursor movement exits the server.
+    // Chromium delivers a single move before dragstart; steps give the page mousemoves during the drag.
+    const dragFailure = source.dragTo(target, { timeout: remaining(), steps: 5 }).then(
+      () => null,
+      (error: unknown) => ({ error }),
+    );
+    const end = await target.boundingBox({ timeout: remaining() }).catch(() => null);
+    if (end) await pointer({ x: end.x + end.width / 2, y: end.y + end.height / 2 }, "move");
+    const failure = await dragFailure;
+    if (failure) throw failure.error;
+  });
 
-export const setInputFiles = async (page: Page, input: PreviewAutomationUploadInput) => {
-  const locator = targetLocator(page, input);
-  if (locator === null) return false;
-  await locator.setInputFiles([...input.paths], { timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS });
-  return true;
-};
+export const setInputFiles = async (page: Page, input: PreviewAutomationUploadInput) =>
+  trackPageAction(page, async () => {
+    const locator = targetLocator(page, input);
+    if (locator === null) return false;
+    await locator.setInputFiles([...input.paths], {
+      timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    });
+    return true;
+  });
 
 export const press = async (
   page: Page,
   input: PreviewAutomationPressInput,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-) => {
-  const deadline = Date.now() + timeoutMs;
-  const remaining = () => Math.max(1, deadline - Date.now());
-  if (page.frames().length > 1 && !holdsFocus(await activeTagName(page.mainFrame(), remaining))) {
-    const frame = await focusedChildFrame(page, remaining);
-    if (frame !== null) await focusFrameChain(page, frame, remaining);
-  }
-  if (Date.now() >= deadline) {
-    const reason = "The page did not say in time where the focus is, so the key was not pressed.";
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationTimeoutError",
-      message: reason,
-      detail: { reason },
-    });
-  }
-  await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
-};
+) =>
+  trackPageAction(page, async () => {
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
+    if (page.frames().length > 1 && !holdsFocus(await activeTagName(page.mainFrame(), remaining))) {
+      const frame = await focusedChildFrame(page, remaining);
+      if (frame !== null) await focusFrameChain(page, frame, remaining);
+    }
+    if (Date.now() >= deadline) {
+      const reason = "The page did not say in time where the focus is, so the key was not pressed.";
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTimeoutError",
+        message: reason,
+        detail: { reason },
+      });
+    }
+    await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
+  });
 
-export const scroll = async (page: Page, input: PreviewAutomationScrollInput, timeout: number) => {
-  const delta = [input.deltaX ?? 0, input.deltaY ?? 0] as const;
-  const locator = targetLocator(page, input);
-  if (locator === null) {
-    // Page-side code is passed as source: the server compiles without DOM types.
-    await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
-    return;
-  }
-  await locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta, { timeout });
-};
+export const scroll = async (page: Page, input: PreviewAutomationScrollInput, timeout: number) =>
+  trackPageAction(page, async () => {
+    const delta = [input.deltaX ?? 0, input.deltaY ?? 0] as const;
+    const locator = targetLocator(page, input);
+    if (locator === null) {
+      // Page-side code is passed as source: the server compiles without DOM types.
+      await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
+      return;
+    }
+    await locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta, { timeout });
+  });
 
 const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;
 
@@ -1997,84 +2231,85 @@ export const evaluate = async (
   cdp: CDPSession,
   input: PreviewAutomationEvaluateInput,
   timeoutMs: number,
-) => {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let abandoned = false;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
+) =>
+  trackPageAction(page, async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abandoned = false;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abandoned = true;
+        // Stops a busy script; an awaited promise is abandoned and settles unread.
+        void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
+        reject(
+          new ServerBrowserOperationError({
+            tag: "PreviewAutomationTimeoutError",
+            message: `Evaluation did not finish within ${timeoutMs}ms and was stopped.`,
+          }),
+        );
+      }, timeoutMs);
+    });
+    const params = {
+      expression: input.expression,
+      awaitPromise: input.awaitPromise ?? true,
+      returnByValue: true,
+    };
+    const runEvaluation = async (options: typeof params & { replMode?: true }) => {
+      const response = await cdp.send("Runtime.evaluate", options);
+      // Chromium can return handles for thrown objects even with returnByValue.
+      // Release them on arrival, including replies that arrive after the deadline.
+      const handles = new Set([
+        response.result.objectId,
+        response.exceptionDetails?.exception?.objectId,
+      ]);
+      for (const objectId of handles) {
+        if (objectId !== undefined)
+          void cdp.send("Runtime.releaseObject", { objectId }).catch(Function.constVoid);
+      }
+      return response;
+    };
+    // The devtools console's replMode allows top-level await but returns a trailing promise unawaited,
+    // so it only retries what the page's parser rejected. A parse error has a scriptId but no stack and
+    // ran nothing; a browser-internal rejection has neither.
+    const evaluation = runEvaluation(params).then((classic) => {
+      const failure = classic.exceptionDetails;
+      const unparsed =
+        failure?.exception?.className === "SyntaxError" &&
+        failure.scriptId !== undefined &&
+        failure.stackTrace === undefined;
+      return unparsed && !abandoned && input.expression.includes("await")
+        ? runEvaluation({ ...params, replMode: true })
+        : classic;
+    });
+    void evaluation.catch(Function.constVoid);
+    // A dialog also ends the deadline: stopping the script would discard what it does with the answer.
+    const result = await orDialog(page, Promise.race([evaluation, expired]), () => {
       abandoned = true;
-      // Stops a busy script; an awaited promise is abandoned and settles unread.
-      void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
-      reject(
-        new ServerBrowserOperationError({
-          tag: "PreviewAutomationTimeoutError",
-          message: `Evaluation did not finish within ${timeoutMs}ms and was stopped.`,
-        }),
-      );
-    }, timeoutMs);
-  });
-  const params = {
-    expression: input.expression,
-    awaitPromise: input.awaitPromise ?? true,
-    returnByValue: true,
-  };
-  const runEvaluation = async (options: typeof params & { replMode?: true }) => {
-    const response = await cdp.send("Runtime.evaluate", options);
-    // Chromium can return handles for thrown objects even with returnByValue.
-    // Release them on arrival, including replies that arrive after the deadline.
-    const handles = new Set([
-      response.result.objectId,
-      response.exceptionDetails?.exception?.objectId,
-    ]);
-    for (const objectId of handles) {
-      if (objectId !== undefined)
-        void cdp.send("Runtime.releaseObject", { objectId }).catch(Function.constVoid);
+      throw new BrowserControlInterrupted({
+        message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+        reason: "dialogPending",
+      });
+    }).finally(() => clearTimeout(timer));
+    if (result.exceptionDetails) {
+      const { exception, text } = result.exceptionDetails;
+      // A thrown string, boolean or null has a value but no description.
+      const thrown = exception && "value" in exception ? `${text} ${exception.value}` : text;
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: exception?.description ?? thrown,
+      });
     }
-    return response;
-  };
-  // The devtools console's replMode allows top-level await but returns a trailing promise unawaited,
-  // so it only retries what the page's parser rejected. A parse error has a scriptId but no stack and
-  // ran nothing; a browser-internal rejection has neither.
-  const evaluation = runEvaluation(params).then((classic) => {
-    const failure = classic.exceptionDetails;
-    const unparsed =
-      failure?.exception?.className === "SyntaxError" &&
-      failure.scriptId !== undefined &&
-      failure.stackTrace === undefined;
-    return unparsed && !abandoned && input.expression.includes("await")
-      ? runEvaluation({ ...params, replMode: true })
-      : classic;
+    const value =
+      "value" in result.result ? result.result.value : (result.result.description ?? null);
+    const actualBytes = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
+    if (actualBytes > MAX_EVALUATION_BYTES) {
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationResultTooLargeError",
+        message: `Evaluation result is ${actualBytes} bytes; the limit is ${MAX_EVALUATION_BYTES}.`,
+        detail: { maximumBytes: MAX_EVALUATION_BYTES },
+      });
+    }
+    return value;
   });
-  void evaluation.catch(Function.constVoid);
-  // A dialog also ends the deadline: stopping the script would discard what it does with the answer.
-  const result = await orDialog(page, Promise.race([evaluation, expired]), () => {
-    abandoned = true;
-    throw new BrowserControlInterrupted({
-      message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
-      reason: "dialogPending",
-    });
-  }).finally(() => clearTimeout(timer));
-  if (result.exceptionDetails) {
-    const { exception, text } = result.exceptionDetails;
-    // A thrown string, boolean or null has a value but no description.
-    const thrown = exception && "value" in exception ? `${text} ${exception.value}` : text;
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationExecutionError",
-      message: exception?.description ?? thrown,
-    });
-  }
-  const value =
-    "value" in result.result ? result.result.value : (result.result.description ?? null);
-  const actualBytes = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
-  if (actualBytes > MAX_EVALUATION_BYTES) {
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationResultTooLargeError",
-      message: `Evaluation result is ${actualBytes} bytes; the limit is ${MAX_EVALUATION_BYTES}.`,
-      detail: { maximumBytes: MAX_EVALUATION_BYTES },
-    });
-  }
-  return value;
-};
 
 const frameHasText = (frame: Frame, text: string) =>
   frame

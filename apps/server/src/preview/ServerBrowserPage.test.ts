@@ -376,6 +376,35 @@ describe("server browser element refs", () => {
     expect((await observe(current.revision)).mode).toBe("full");
   });
 
+  const readQuietTracker = async () => {
+    const { frameTree } = await cdp.send("Page.getFrameTree");
+    const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
+      frameId: frameTree.frame.id,
+      worldName: "t3-observation-readiness",
+    });
+    const { result } = await cdp.send("Runtime.evaluate", {
+      contextId: executionContextId,
+      returnByValue: true,
+      expression: `(() => {
+        const tracker = globalThis.__t3ObservationReadiness;
+        return tracker
+          ? {
+              stopped: tracker.stopped,
+              createdAt: tracker.createdAt,
+              quietSince: tracker.quietSince,
+              href: tracker.href,
+            }
+          : null;
+      })()`,
+    });
+    return result.value as {
+      readonly stopped: boolean;
+      readonly createdAt: number;
+      readonly quietSince: number | null;
+      readonly href: string;
+    } | null;
+  };
+
   it("bounds readiness on a changing page and reports quiet after mutations stop", async () => {
     await page.setContent(`<p>loading</p><script>
       let count = 0;
@@ -383,12 +412,97 @@ describe("server browser element refs", () => {
     </script>`);
     const busy = await observe();
     expect(busy.readiness).toBe("budget_exhausted");
+    expect(await readQuietTracker()).toBeNull();
     await page.evaluate(
       "clearInterval(window.changes); document.querySelector('p').textContent = 'ready'",
     );
     const ready = await observe();
     expect(ready.readiness).toBe("dom_quiet");
     expect(ready.mode === "full" && ready.tree).toContain("ready");
+  });
+
+  it("waits past an 80ms post-click mutation after both agent clicks and direct user input", async () => {
+    await page.setContent(`
+      <p id="status">old</p>
+      <button id="agent" onclick="setTimeout(() => document.querySelector('#status').textContent = 'agent-updated', 80)">Agent</button>
+      <button id="user" onclick="setTimeout(() => document.querySelector('#status').textContent = 'user-updated', 80)">User</button>
+    `);
+    const initial = await observe();
+    expect(initial.readiness).toBe("dom_quiet");
+    if (initial.mode !== "full") throw new Error("Expected initial full observation");
+    expect(initial.tree).toContain("old");
+
+    const agentRef = /button "Agent" \[ref=([^\]]+)\]/.exec(initial.tree)?.[1];
+    if (!agentRef) throw new Error("Missing Agent button ref");
+    await ServerBrowserPage.click(page, { locator: `aria-ref=${initial.refPrefix}${agentRef}` });
+    const afterAgent = await observe();
+    expect(afterAgent.readiness).toBe("dom_quiet");
+    if (afterAgent.mode !== "full") throw new Error("Expected full observation after agent click");
+    expect(afterAgent.tree).toContain("agent-updated");
+
+    // Direct Playwright click simulates user intervention outside ServerBrowserPage.click.
+    await page.locator("#user").click();
+    const afterUser = await observe();
+    expect(afterUser.readiness).toBe("dom_quiet");
+    if (afterUser.mode !== "full") throw new Error("Expected full observation after user click");
+    expect(afterUser.tree).toContain("user-updated");
+  });
+
+  it("reuses bounded quiet across same-document reads and resets on mutations, URL or document replacement, and expiry", async () => {
+    await page.route("http://quiet.test/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: route.request().url().endsWith("/next")
+          ? "<button>navigated</button>"
+          : "<p>initial</p><button>go</button>",
+      }),
+    );
+    await page.goto("http://quiet.test/start");
+
+    const first = await observe();
+    if (first.mode !== "full") throw new Error("Expected initial full observation");
+    const tracker1 = await readQuietTracker();
+    expect(tracker1).toMatchObject({ stopped: false, href: "http://quiet.test/start" });
+
+    const second = await observe();
+    if (second.mode !== "full") throw new Error("Expected second full observation");
+    const tracker2 = await readQuietTracker();
+    expect(tracker2?.createdAt).toBe(tracker1?.createdAt);
+    expect(second.revision).not.toBe(first.revision);
+    const oldRef = /button "go" \[ref=([^\]]+)\]/.exec(first.tree)?.[1];
+    if (!oldRef) throw new Error("Missing go button ref");
+    await expect(
+      ServerBrowserPage.click(page, { locator: `aria-ref=${first.refPrefix}${oldRef}` }),
+    ).rejects.toThrow("stale");
+
+    await page.evaluate("document.querySelector('p').textContent = 'mutated'");
+    const trackerAfterMutation = await readQuietTracker();
+    expect(trackerAfterMutation?.quietSince).toBeGreaterThan(tracker1!.quietSince!);
+    const third = await observe();
+    expect(third.mode === "full" && third.tree).toContain("mutated");
+
+    await page.evaluate("history.pushState({}, '', '/step-2')");
+    const fourth = await observe();
+    expect(fourth.url).toBe("http://quiet.test/step-2");
+    const trackerAfterUrl = await readQuietTracker();
+    expect(trackerAfterUrl?.href).toBe("http://quiet.test/step-2");
+    expect(trackerAfterUrl?.quietSince).toBeGreaterThan(trackerAfterMutation!.quietSince!);
+
+    await page.evaluate(
+      "document.open(); document.write('<button>rewritten</button>'); document.close();",
+    );
+    const fifth = await observe();
+    expect(fifth.mode === "full" && fifth.tree).toContain('button "rewritten"');
+    const trackerAfterRewrite = await readQuietTracker();
+    expect(trackerAfterRewrite?.createdAt).not.toBe(trackerAfterUrl?.createdAt);
+
+    await page.goto("http://quiet.test/next");
+    const sixth = await observe();
+    expect(sixth.mode === "full" && sixth.tree).toContain('button "navigated"');
+    expect(await readQuietTracker()).not.toBeNull();
+
+    expect(await ServerBrowserPage.waitForQuiet(page, cdp, { ttlMs: 50 })).toBe("dom_quiet");
+    await expect.poll(readQuietTracker).toBeNull();
   });
 
   it("bounds the emitted baseline without leaking password values", async () => {
@@ -1087,5 +1201,294 @@ describe("recording encoder cursor", () => {
     recorder.cursor(80, 0, false);
     expect(at(now, "cursor")).toBe(80);
     expect(at(now, "ring")).toBe(80);
+  });
+});
+
+describe("observation quiet readiness", () => {
+  const createQuietHarness = (initialHref = "http://app.test/start") => {
+    let now = 0;
+    let nextTimerId = 1;
+    const timers = new Map<number, { readonly at: number; readonly fn: () => void }>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<() => void>>();
+    let observerCount = 0;
+    let activeObservers = 0;
+    let pendingRecords: Array<object> = [];
+    const observers = new Set<{ readonly callback: () => void; active: boolean }>();
+
+    const addTo = (map: Map<string, Set<() => void>>, type: string, fn: () => void) => {
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(fn);
+    };
+    const removeFrom = (map: Map<string, Set<() => void>>, type: string, fn: () => void) => {
+      map.get(type)?.delete(fn);
+    };
+    const countListeners = (map: Map<string, Set<() => void>>) =>
+      [...map.values()].reduce((total, set) => total + set.size, 0);
+
+    class FakeMutationObserver {
+      private readonly entry: { readonly callback: () => void; active: boolean };
+      constructor(callback: () => void) {
+        observerCount += 1;
+        this.entry = { callback, active: false };
+      }
+      observe() {
+        if (!this.entry.active) {
+          this.entry.active = true;
+          activeObservers += 1;
+          observers.add(this.entry);
+        }
+      }
+      disconnect() {
+        if (this.entry.active) {
+          this.entry.active = false;
+          activeObservers -= 1;
+          observers.delete(this.entry);
+        }
+      }
+      takeRecords() {
+        const records = pendingRecords;
+        pendingRecords = [];
+        return records;
+      }
+    }
+
+    const doc = {
+      readyState: "complete" as "loading" | "interactive" | "complete",
+      documentElement: {} as object,
+      addEventListener: (type: string, fn: () => void) => addTo(docListeners, type, fn),
+      removeEventListener: (type: string, fn: () => void) => removeFrom(docListeners, type, fn),
+    };
+    const loc = { href: initialHref };
+    const win = {
+      addEventListener: (type: string, fn: () => void) => addTo(winListeners, type, fn),
+      removeEventListener: (type: string, fn: () => void) => removeFrom(winListeners, type, fn),
+    };
+
+    const scheduleTimer = (fn: () => void, delay = 0) => {
+      const id = nextTimerId++;
+      timers.set(id, { at: now + Math.max(0, delay), fn });
+      return id;
+    };
+    const cancelTimer = (id?: number) => {
+      if (id !== undefined) timers.delete(id);
+    };
+
+    const sandbox = NodeVM.createContext({
+      Promise,
+      Set,
+      Math,
+      MutationObserver: FakeMutationObserver,
+      performance: { now: () => now },
+      setTimeout: scheduleTimer,
+      clearTimeout: cancelTimer,
+      document: doc,
+      location: loc,
+      window: win,
+    });
+
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const advance = async (ms: number, fireTimers = true) => {
+      const target = now + ms;
+      if (!fireTimers) {
+        now = target;
+        await flush();
+        return;
+      }
+      for (;;) {
+        let nextId: number | undefined;
+        let nextAt = Infinity;
+        for (const [id, timer] of timers) {
+          if (timer.at <= target && timer.at < nextAt) {
+            nextAt = timer.at;
+            nextId = id;
+          }
+        }
+        if (nextId === undefined) break;
+        const timer = timers.get(nextId)!;
+        timers.delete(nextId);
+        now = timer.at;
+        timer.fn();
+        await flush();
+      }
+      now = target;
+      await flush();
+    };
+
+    const startWait = (options?: Parameters<typeof ServerBrowserPage.quietReadinessScript>[0]) => {
+      let settled: string | undefined;
+      const promise = (
+        NodeVM.runInContext(
+          ServerBrowserPage.quietReadinessScript(options),
+          sandbox,
+        ) as Promise<string>
+      ).then((value) => {
+        settled = value;
+        return value;
+      });
+      return { promise, value: () => settled };
+    };
+
+    return {
+      doc,
+      loc,
+      advance,
+      startWait,
+      mutate: () => {
+        for (const entry of [...observers]) entry.callback();
+      },
+      emitDoc: (type: string) => {
+        for (const fn of [...(docListeners.get(type) ?? [])]) fn();
+      },
+      emitWin: (type: string) => {
+        for (const fn of [...(winListeners.get(type) ?? [])]) fn();
+      },
+      queuePendingMutation: () => {
+        pendingRecords.push({});
+      },
+      observerCount: () => observerCount,
+      activeObservers: () => activeObservers,
+      listenerCount: () => countListeners(docListeners) + countListeners(winListeners),
+      timerCount: () => timers.size,
+    };
+  };
+
+  it("reuses elapsed quiet on closely spaced reads, resets on mutations/inputs/caps, and cleans up on expiry or burst", async () => {
+    const harness = createQuietHarness();
+
+    const first = harness.startWait();
+    await harness.advance(99);
+    expect(first.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(first.value()).toBe("dom_quiet");
+    expect(harness.observerCount()).toBe(1);
+    expect(harness.activeObservers()).toBe(1);
+
+    await harness.advance(134);
+    const reused = harness.startWait();
+    await harness.advance(0);
+    expect(reused.value()).toBe("dom_quiet");
+    expect(harness.observerCount()).toBe(1);
+
+    harness.mutate();
+    await harness.advance(40);
+    const afterMutation = harness.startWait();
+    await harness.advance(59);
+    expect(afterMutation.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterMutation.value()).toBe("dom_quiet");
+
+    harness.queuePendingMutation();
+    const afterPending = harness.startWait();
+    await harness.advance(99);
+    expect(afterPending.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterPending.value()).toBe("dom_quiet");
+
+    // A click with an 80ms delayed DOM update resets pre-action quiet so the update is caught.
+    harness.emitWin("click");
+    await harness.advance(10);
+    const afterDelayedClick = harness.startWait({ maxCreditMs: 7 });
+    await harness.advance(70);
+    expect(afterDelayedClick.value()).toBeUndefined();
+    harness.mutate();
+    await harness.advance(99);
+    expect(afterDelayedClick.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterDelayedClick.value()).toBe("dom_quiet");
+
+    // Node action floor caps credited quiet even without a main-frame event (e.g. iframe click).
+    await harness.advance(200);
+    const afterIframeAction = harness.startWait({ maxCreditMs: 10 });
+    await harness.advance(89);
+    expect(afterIframeAction.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterIframeAction.value()).toBe("dom_quiet");
+
+    // Idle expiry disconnects the observer and removes every listener if no second read arrives.
+    await harness.advance(ServerBrowserPage.QUIET_OBSERVER_TTL_MS);
+    expect(harness.activeObservers()).toBe(0);
+    expect(harness.listenerCount()).toBe(0);
+    expect(harness.timerCount()).toBe(0);
+
+    const afterExpiry = harness.startWait();
+    await harness.advance(99);
+    expect(afterExpiry.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterExpiry.value()).toBe("dom_quiet");
+    expect(harness.observerCount()).toBe(2);
+
+    // Even if a background tab throttles the idle timer, passing expiresAt forces a fresh wait.
+    await harness.advance(ServerBrowserPage.QUIET_OBSERVER_TTL_MS, false);
+    const afterThrottledExpiry = harness.startWait();
+    await harness.advance(99);
+    expect(afterThrottledExpiry.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterThrottledExpiry.value()).toBe("dom_quiet");
+    expect(harness.observerCount()).toBe(3);
+
+    // Rapid idle mutations disconnect before TTL so noisy idle pages do zero ongoing work.
+    for (let i = 0; i < 32; i++) harness.mutate();
+    expect(harness.activeObservers()).toBe(0);
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it("resets on loading state, URL/root replacement, pagehide, and disconnects on budget exhaustion", async () => {
+    const harness = createQuietHarness();
+
+    const initial = harness.startWait();
+    await harness.advance(ServerBrowserPage.QUIET_MS);
+    expect(initial.value()).toBe("dom_quiet");
+
+    harness.loc.href = "http://app.test/step-2";
+    const afterUrl = harness.startWait();
+    await harness.advance(99);
+    expect(afterUrl.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterUrl.value()).toBe("dom_quiet");
+
+    harness.doc.documentElement = {};
+    const afterRootSwap = harness.startWait();
+    await harness.advance(99);
+    expect(afterRootSwap.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(afterRootSwap.value()).toBe("dom_quiet");
+    expect(harness.observerCount()).toBe(2);
+
+    harness.doc.readyState = "loading";
+    const whileLoading = harness.startWait();
+    await harness.advance(200);
+    expect(whileLoading.value()).toBeUndefined();
+    harness.doc.readyState = "interactive";
+    harness.emitDoc("DOMContentLoaded");
+    await harness.advance(99);
+    expect(whileLoading.value()).toBeUndefined();
+    await harness.advance(1);
+    expect(whileLoading.value()).toBe("dom_quiet");
+
+    harness.mutate();
+    const busy = harness.startWait();
+    for (let elapsed = 0; elapsed < ServerBrowserPage.QUIET_BUDGET_MS; elapsed += 20) {
+      await harness.advance(20);
+      if (elapsed + 20 < ServerBrowserPage.QUIET_BUDGET_MS) harness.mutate();
+    }
+    expect(busy.value()).toBe("budget_exhausted");
+    expect(harness.activeObservers()).toBe(0);
+    expect(harness.listenerCount()).toBe(0);
+
+    const hidden = harness.startWait();
+    harness.emitWin("pagehide");
+    await harness.advance(0);
+    expect(hidden.value()).toBe("page_changed");
+    expect(harness.activeObservers()).toBe(0);
+    expect(harness.listenerCount()).toBe(0);
   });
 });
