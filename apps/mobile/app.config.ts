@@ -325,7 +325,12 @@ const config: ExpoConfig = {
       `applinks:${HOSTED_APP_HOST}`,
     ],
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
+      // iOS saves to the first group and reads from all of them. Own-team builds first saved their
+      // sign-ins and pairings under the variant's identifier; dropping or reordering it loses them.
+      "keychain-access-groups": [
+        ...(ownTeamId ? [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`] : []),
+        `$(AppIdentifierPrefix)${iosBundleIdentifier}`,
+      ],
     },
     infoPlist: {
       UISupportedInterfaceOrientations: [
