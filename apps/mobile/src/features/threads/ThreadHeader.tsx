@@ -1,6 +1,6 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { use, useState } from "react";
 import { View } from "react-native";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -34,10 +34,9 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { isDuoDevice } from "../../lib/device-type";
-import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
-import { THREAD_SHORTCUTS, threadShortcutSenderAtom } from "./threadShortcuts";
+import { THREAD_SHORTCUTS, ThreadShortcutSenderContext } from "./threadShortcuts";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
   threadTerminalMenu,
@@ -133,9 +132,7 @@ export function ThreadHeader(props: {
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
   const isDuo = isDuoDevice(useDeviceType());
-  const shortcutSender = useAtomValue(
-    threadShortcutSenderAtom(thread ? scopedThreadKey(environmentId, thread.id) : ""),
-  );
+  const shortcutSender = useAtomValue(use(ThreadShortcutSenderContext));
   // Threads another agent drives have no one to tap a shortcut.
   if (
     isDuo &&

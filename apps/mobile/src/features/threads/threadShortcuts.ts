@@ -1,4 +1,5 @@
 import * as Atom from "effect/reactivity/Atom";
+import { createContext } from "react";
 
 /** Tapping one sends its label to the agent. */
 export const THREAD_SHORTCUTS = [
@@ -11,14 +12,17 @@ export const THREAD_SHORTCUTS = [
 ] as const;
 
 /**
- * Sends a shortcut through a thread's composer, keyed by scoped thread key. Null while that
- * composer is not mounted or could not send, such as during dictation or an open question.
+ * Sends a shortcut through a screen's composer. Null while that composer is not mounted or could
+ * not send, such as during dictation or an open question.
  */
-export const threadShortcutSenderAtom = Atom.family((threadKey: string) =>
-  Atom.make<{ readonly send: (shortcut: string) => void } | null>(null).pipe(
-    Atom.withLabel(`mobile:thread-shortcut-sender:${threadKey}`),
-  ),
-);
+export function makeThreadShortcutSenderAtom() {
+  return Atom.make<{ readonly send: (shortcut: string) => void } | null>(null).pipe(
+    Atom.withLabel("mobile:thread-shortcut-sender"),
+  );
+}
+
+/** One per thread screen: two screens can show the same thread, each with its own composer. */
+export const ThreadShortcutSenderContext = createContext(makeThreadShortcutSenderAtom());
 
 /** A half-written message keeps its text; the shortcut goes last, on its own line. */
 export function draftWithShortcut(draft: string, shortcut: string): string {
