@@ -14,6 +14,7 @@ import {
   launchServicesPids,
   menuPathItem,
   nativeFailure,
+  pidsNamed,
   relocationMatches,
   systemMenus,
   typeTookEffect,
@@ -104,6 +105,24 @@ it.each([
   ["", undefined],
 ])("reads a GUI app's pid from lsappinfo info %#", (info, app) => {
   expect(launchServicesApp(info)).toEqual(app);
+});
+
+it("uses the exact GUI app name when macOS returns a listing instead of the requested fields", async () => {
+  const run = async ([command]: string[]) => {
+    if (command === "find") return 'ASN:0x0-0x1-"Calculator":';
+    if (command === "info") return '[ NULL ]  [ NULL ]\n    pid = 22 !signalled type="UIElement"';
+    return lsappinfoList;
+  };
+  expect(await pidsNamed("Calculator", run)).toEqual([33082]);
+});
+
+it("does not list every app when a targeted lookup finds only a background helper", async () => {
+  const run = async ([command]: string[]) => {
+    if (command === "find") return 'ASN:0x0-0x1-"Calculator":';
+    if (command === "info") return '"pid"=22\n"ApplicationType"="BackgroundOnly"';
+    throw new Error("Unexpected full list lookup");
+  };
+  expect(await pidsNamed("Calculator", run)).toEqual([]);
 });
 
 it.each([

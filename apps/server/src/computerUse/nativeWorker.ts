@@ -175,7 +175,7 @@ const scrollPageAction = (dx: number, dy: number) =>
  */
 export function launchServicesPids(listing: string, name: string): number[] {
   const matches: { pid: number; foreground: boolean }[] = [];
-  for (const entry of listing.split(/^(?=\s*\d+\) ")/m)) {
+  for (const entry of listing.split(/^(?=\s*\d+\) )/m)) {
     const fields = /\bpid = (\d+)[^\n]*?\btype="(Foreground|UIElement)"/.exec(entry);
     if (fields && /^\s*\d+\) "(.*)" ASN:/.exec(entry)?.[1] === name)
       matches.push({ pid: Number(fields[1]), foreground: fields[2] === "Foreground" });
@@ -200,14 +200,21 @@ export function launchServicesApp(info: string): { pid: number; foreground: bool
 /**
  * Pids of the GUI apps named `name`, foreground apps first. Asking LaunchServices
  * about one name takes a few milliseconds; `lsappinfo list` describes every
- * process and takes about 50, so it is only the fallback.
+ * process and takes about 50, so it is only the fallback when `find` misses or
+ * targeted `info` is unparseable (macOS 27.2 returns `[ NULL ]` headers).
  */
-async function pidsNamed(name: string): Promise<number[]> {
-  const asns = (await lsappinfo(["find", `name=${name}`])).match(/ASN:0x[\da-f]+-0x[\da-f]+-/gi);
-  if (!asns) return launchServicesPids(await lsappinfo(["list"]), name);
+export async function pidsNamed(
+  name: string,
+  run: (args: string[]) => Promise<string> = lsappinfo,
+): Promise<number[]> {
+  const asns = (await run(["find", `name=${name}`])).match(/ASN:0x[\da-f]+-0x[\da-f]+-/gi);
+  if (!asns) return launchServicesPids(await run(["list"]), name);
   const infos = await Promise.all(
-    asns.map((asn) => lsappinfo(["info", "-only", "pid", "-only", "applicationtype", asn])),
+    asns.map((asn) => run(["info", "-only", "pid", "-only", "applicationtype", asn])),
   );
+  if (infos.some((info) => !/^"ApplicationType"="/m.test(info))) {
+    return launchServicesPids(await run(["list"]), name);
+  }
   return infos
     .flatMap((info) => launchServicesApp(info) ?? [])
     .toSorted((a, b) => Number(b.foreground) - Number(a.foreground))
