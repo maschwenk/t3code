@@ -22,6 +22,7 @@ import {
   type SnapshotOptions,
   type WorkerRequest,
   type WorkerResponse,
+  UNNAMED_APP,
 } from "./protocol.ts";
 
 type Receipt = {
@@ -337,6 +338,19 @@ const make = Effect.gen(function* () {
   // The mutex runs one operation at a time.
   let sentBack = false;
   const fail = (code: ComputerUseError["code"]) => new ComputerUseError({ code });
+  /** Keeps the name of an app the user has not allowed from the agent. */
+  const redact = (response: WorkerResponse) =>
+    response.secureInputApp === undefined
+      ? Effect.succeed(response)
+      : settings.getSettings.pipe(
+          Effect.map(
+            (current) =>
+              current.computerUseAllowAllApps ||
+              current.computerUseAllowedApps.includes(response.secureInputApp!),
+          ),
+          Effect.orElseSucceed(() => false),
+          Effect.map((named) => (named ? response : { ...response, secureInputApp: UNNAMED_APP })),
+        );
   const execute = (request: WorkerRequest) =>
     driver.execute(request).pipe(
       Effect.tap((result) =>
@@ -344,6 +358,7 @@ const make = Effect.gen(function* () {
           if (result.sentBack) sentBack = true;
         }),
       ),
+      Effect.flatMap(redact),
       Effect.filterOrFail(
         (result): result is Extract<WorkerResponse, { readonly ok: true }> => result.ok,
         // orFailWith sees the whole union, so the failure fields are read with `in`.
@@ -377,8 +392,13 @@ const make = Effect.gen(function* () {
             screenRecordingPermission: host.permissions.screenRecording,
           }
         : {}),
-      ...(host?.systemDialogs?.length ? { waitingSystemDialogs: host.systemDialogs } : {}),
-      ...(host?.secureInputApp ? { secureInputApp: host.secureInputApp } : {}),
+      // What is on the user's screen is the agent's business only while computer use is on.
+      ...(current.enableAgentComputerAccess && host?.systemDialogs?.length
+        ? { waitingSystemDialogs: host.systemDialogs }
+        : {}),
+      ...(current.enableAgentComputerAccess && host?.secureInputApp
+        ? { secureInputApp: host.secureInputApp }
+        : {}),
     };
   });
   /**

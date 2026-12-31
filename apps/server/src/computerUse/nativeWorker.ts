@@ -27,6 +27,7 @@ import {
   type ElementTarget,
   type WorkerResponse,
   type FailureStage,
+  UNNAMED_APP,
 } from "./protocol.ts";
 import {
   childClip,
@@ -851,7 +852,7 @@ async function runPointer(
   );
   return outcome.ok
     ? { ok: true, via: outcome.via, inputAt: outcome.inputAt }
-    : { ok: false, code: outcome.code };
+    : { ok: false, code: outcome.code, ...(outcome.refused ? secureInputApp(native) : {}) };
 }
 
 /** click_at, move_at and drag: pointer gestures between capture pixels and elements. */
@@ -1198,12 +1199,12 @@ function systemDialogs(owners: ReadonlyArray<string | null>): string[] {
   });
 }
 
-/** Names the app holding secure input, unless that is `except`. */
-function secureInputApp(native: MacNative, except?: number) {
+/** Names the app holding secure input. */
+function secureInputApp(native: MacNative) {
   const pid = native.secureInputPid();
-  if (pid === null || pid === except) return {};
-  const owner = native.windows(pid)[0]?.owner;
-  return { secureInputApp: owner ? (SYSTEM_DIALOGS[owner] ?? owner) : "Another app" };
+  if (pid === null) return {};
+  const owner = native.ownerName(pid);
+  return { secureInputApp: owner ? (SYSTEM_DIALOGS[owner] ?? owner) : UNNAMED_APP };
 }
 
 let nativeLibrary: Promise<MacNative> | undefined;
@@ -1246,10 +1247,7 @@ async function execute(
     focus.watch(attached.pid);
     if (request.kind === "action") {
       stage("action");
-      const outcome = await act(xa11y, native, attached, request);
-      return !outcome.ok && outcome.code === "input_requires_foreground"
-        ? { ...outcome, ...secureInputApp(native, attached.pid) }
-        : outcome;
+      return await act(xa11y, native, attached, request);
     }
     stage("element_tree");
     return await takeSnapshot(native, attached, request, stage);

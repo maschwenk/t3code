@@ -342,10 +342,15 @@ export async function loadMacNative() {
       [T.I32, T.U32],
       [HID_SYSTEM_STATE, type],
     );
-  /** On-screen windows front to back from the window server, of one app or all of them. */
-  const onScreenWindows = (only?: number): NativeWindow[] => {
-    // kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
-    const list = call<bigint>("cg", "CGWindowListCopyWindowInfo", Ref, [T.U32, T.U32], [1 | 16, 0]);
+  // kCGWindowListOptionOnScreenOnly
+  const ON_SCREEN = 1;
+  /** Windows from the window server, front to back when `scope` is ON_SCREEN, of one app or all. */
+  const listWindows = (scope: number, only?: number): NativeWindow[] => {
+    // kCGWindowListExcludeDesktopElements
+    const options = [scope | 16, 0];
+    const list = call<bigint>("cg", "CGWindowListCopyWindowInfo", Ref, [T.U32, T.U32], options);
+    // Without a window server session there is no list, and releasing null crashes.
+    if (!list) return [];
     const windows: NativeWindow[] = [];
     for (const entry of toArray(list)) {
       const pid = toNumber(field(entry, "kCGWindowOwnerPID"));
@@ -380,9 +385,11 @@ export async function loadMacNative() {
 
   return {
     /** On-screen windows of `pid`, front to back. */
-    windows: (pid: number) => onScreenWindows(pid),
+    windows: (pid: number) => listWindows(ON_SCREEN, pid),
     /** Every on-screen window, system dialogs above the normal layer included. */
-    allWindows: () => onScreenWindows(),
+    allWindows: () => listWindows(ON_SCREEN),
+    /** The process name of `pid`, when it has any window, hidden or on another Space included. */
+    ownerName: (pid: number) => listWindows(0, pid)[0]?.owner ?? null,
     /**
      * The process holding secure input, as a focused password field does. Until it lets go, the
      * window server refuses every other app that tries to come forward without the user.
@@ -395,7 +402,7 @@ export async function loadMacNative() {
       return pid;
     },
     /** Every app's normal on-screen windows, front to back. */
-    stack: () => onScreenWindows().filter((window) => window.layer === 0),
+    stack: () => listWindows(ON_SCREEN).filter((window) => window.layer === 0),
     /**
      * Posts one pointer transition to `pid` only, addressed to `window` so the
      * app handles it where `point` lies. The app need not be in front and the

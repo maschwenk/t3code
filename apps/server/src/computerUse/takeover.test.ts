@@ -179,7 +179,7 @@ describe("pointer delivery", () => {
         { pid: TARGET, points: [AT], takeover: true },
         stuck.gesture,
       ),
-    ).toEqual({ ok: false, code: "input_requires_foreground" });
+    ).toEqual({ ok: false, code: "input_requires_foreground", refused: true });
     for (const { state } of [covered, stuck]) expect(state.gestureFront).toBeUndefined();
   });
 });
