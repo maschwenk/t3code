@@ -101,6 +101,10 @@ it.each([
   ['"pid"=35089\n"ApplicationType"="Foreground"\n', { pid: 35089, foreground: true }],
   ['"pid"=30619\n"ApplicationType"="UIElement"\n', { pid: 30619, foreground: false }],
   ['"pid"=29302\n"ApplicationType"="BackgroundOnly"\n', undefined],
+  [
+    '[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    pid = 4192 !cgsConnection !signalled type="Foreground" flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n',
+    { pid: 4192, foreground: true },
+  ],
   ["", undefined],
 ])("reads a GUI app's pid from lsappinfo info %#", (info, app) => {
   expect(launchServicesApp(info)).toEqual(app);
