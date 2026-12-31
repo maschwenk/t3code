@@ -55,6 +55,8 @@ way; for those the agent can use your real pointer instead:
   leaves your pointer where you put it.
 - If you are active, or the setting is off, the step stops and the agent switches to another
   approach or asks you.
+- While an app has a password field active, macOS keeps the agent from bringing another app forward.
+  The step stops and the agent tells you which app is holding it.
 
 In a background Mac app, a shortcut runs the matching menu command; shortcuts that act on a text
 selection, such as Select All, may do nothing until the app is in front.

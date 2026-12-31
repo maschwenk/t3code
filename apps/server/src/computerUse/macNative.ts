@@ -18,6 +18,8 @@ type Rect = { x: number; y: number; width: number; height: number };
 export type NativeWindow = {
   readonly id: number;
   readonly pid: number;
+  /** The owning process's name, which macOS gives without Screen Recording permission. */
+  readonly owner: string | null;
   readonly layer: number;
   readonly bounds: Rect;
 };
@@ -367,6 +369,7 @@ export async function loadMacNative() {
       windows.push({
         id,
         pid,
+        owner: toString(field(entry, "kCGWindowOwnerName")),
         layer: toNumber(field(entry, "kCGWindowLayer")) ?? 0,
         bounds: rect as Rect,
       });
@@ -378,6 +381,19 @@ export async function loadMacNative() {
   return {
     /** On-screen windows of `pid`, front to back. */
     windows: (pid: number) => onScreenWindows(pid),
+    /** Every on-screen window, system dialogs above the normal layer included. */
+    allWindows: () => onScreenWindows(),
+    /**
+     * The process holding secure input, as a focused password field does. Until it lets go, the
+     * window server refuses every other app that tries to come forward without the user.
+     */
+    secureInputPid: () => {
+      const session = call<bigint>("cg", "CGSessionCopyCurrentDictionary", Ref, [], []);
+      if (!session) return null;
+      const pid = toNumber(field(session, "kCGSSessionSecureInputPID"));
+      release(session);
+      return pid;
+    },
     /** Every app's normal on-screen windows, front to back. */
     stack: () => onScreenWindows().filter((window) => window.layer === 0),
     /**

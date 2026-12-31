@@ -1183,6 +1183,29 @@ async function openApp(
   return { ok: false, code: "app_not_running" };
 }
 
+/** Processes that show macOS's own dialogs, which wait for a person. */
+const SYSTEM_DIALOGS: Readonly<Record<string, string>> = {
+  SecurityAgent: "password prompt",
+  UserNotificationCenter: "permission request or system alert",
+  universalAccessAuthWarn: "accessibility permission request",
+};
+
+/** The macOS dialogs among on-screen windows' owners, one entry a kind, with how many are open. */
+function systemDialogs(owners: ReadonlyArray<string | null>): string[] {
+  return Object.entries(SYSTEM_DIALOGS).flatMap(([owner, label]) => {
+    const open = owners.filter((name) => name === owner).length;
+    return open === 0 ? [] : [open === 1 ? label : `${label} (${open})`];
+  });
+}
+
+/** Names the app holding secure input, unless that is `except`. */
+function secureInputApp(native: MacNative, except?: number) {
+  const pid = native.secureInputPid();
+  if (pid === null || pid === except) return {};
+  const owner = native.windows(pid)[0]?.owner;
+  return { secureInputApp: owner ? (SYSTEM_DIALOGS[owner] ?? owner) : "Another app" };
+}
+
 let nativeLibrary: Promise<MacNative> | undefined;
 
 async function execute(
@@ -1203,6 +1226,8 @@ async function execute(
         accessibility: native.isAccessibilityTrusted(),
         screenRecording: native.canCaptureScreen(),
       },
+      systemDialogs: systemDialogs(native.allWindows().map((window) => window.owner)),
+      ...secureInputApp(native),
     };
   const focus = focusGuard(native);
   const guarding = focusGuardFor(request);
@@ -1221,7 +1246,10 @@ async function execute(
     focus.watch(attached.pid);
     if (request.kind === "action") {
       stage("action");
-      return await act(xa11y, native, attached, request);
+      const outcome = await act(xa11y, native, attached, request);
+      return !outcome.ok && outcome.code === "input_requires_foreground"
+        ? { ...outcome, ...secureInputApp(native, attached.pid) }
+        : outcome;
     }
     stage("element_tree");
     return await takeSnapshot(native, attached, request, stage);

@@ -294,6 +294,10 @@ export class ComputerUse extends Context.Service<
         /** macOS only: whether the T3 host process holds these permissions. */
         accessibilityPermission?: boolean;
         screenRecordingPermission?: boolean;
+        /** macOS dialogs waiting for a person. They stop the command that asked, not app steps. */
+        waitingSystemDialogs?: readonly string[];
+        /** The app whose password field or secure keyboard entry keeps others from the front. */
+        secureInputApp?: string;
       },
       ComputerUseError
     >;
@@ -348,6 +352,9 @@ const make = Effect.gen(function* () {
             code: "code" in result ? result.code : "failed",
             ...("detail" in result && result.detail ? { detail: result.detail } : {}),
             ...("available" in result && result.available ? { available: result.available } : {}),
+            ...("secureInputApp" in result && result.secureInputApp
+              ? { secureInputApp: result.secureInputApp }
+              : {}),
           }),
       ),
     );
@@ -356,8 +363,7 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new ComputerUseError({ code: "disabled", cause })),
     );
     // Off macOS, or when the helper cannot start, the permission fields are left out.
-    const granted = yield* execute({ kind: "permissions" }).pipe(
-      Effect.map((result) => result.permissions),
+    const host = yield* execute({ kind: "permissions" }).pipe(
       Effect.orElseSucceed(() => undefined),
     );
     return {
@@ -365,12 +371,14 @@ const make = Effect.gen(function* () {
       allowAllApps: current.computerUseAllowAllApps,
       allowedApps: current.computerUseAllowedApps,
       screenCaptureEnabled: current.enableComputerScreenCapture,
-      ...(granted
+      ...(host?.permissions
         ? {
-            accessibilityPermission: granted.accessibility,
-            screenRecordingPermission: granted.screenRecording,
+            accessibilityPermission: host.permissions.accessibility,
+            screenRecordingPermission: host.permissions.screenRecording,
           }
         : {}),
+      ...(host?.systemDialogs?.length ? { waitingSystemDialogs: host.systemDialogs } : {}),
+      ...(host?.secureInputApp ? { secureInputApp: host.secureInputApp } : {}),
     };
   });
   /**
