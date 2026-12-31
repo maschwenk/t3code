@@ -27,6 +27,7 @@ import {
   type ElementTarget,
   type WorkerResponse,
   type FailureStage,
+  UNNAMED_APP,
 } from "./protocol.ts";
 import {
   childClip,
@@ -858,7 +859,7 @@ async function runPointer(
   );
   return outcome.ok
     ? { ok: true, via: outcome.via, inputAt: outcome.inputAt }
-    : { ok: false, code: outcome.code };
+    : { ok: false, code: outcome.code, ...(outcome.refused ? secureInputApp(native) : {}) };
 }
 
 /** click_at, move_at and drag: pointer gestures between capture pixels and elements. */
@@ -1190,6 +1191,29 @@ async function openApp(
   return { ok: false, code: "app_not_running" };
 }
 
+/** Processes that show macOS's own dialogs, which wait for a person. */
+const SYSTEM_DIALOGS: Readonly<Record<string, string>> = {
+  SecurityAgent: "password prompt",
+  UserNotificationCenter: "permission request or system alert",
+  universalAccessAuthWarn: "accessibility permission request",
+};
+
+/** The macOS dialogs among on-screen windows' owners, one entry a kind, with how many are open. */
+function systemDialogs(owners: ReadonlyArray<string | null>): string[] {
+  return Object.entries(SYSTEM_DIALOGS).flatMap(([owner, label]) => {
+    const open = owners.filter((name) => name === owner).length;
+    return open === 0 ? [] : [open === 1 ? label : `${label} (${open})`];
+  });
+}
+
+/** Names the app holding secure input. */
+function secureInputApp(native: MacNative) {
+  const pid = native.secureInputPid();
+  if (pid === null) return {};
+  const owner = native.ownerName(pid);
+  return { secureInputApp: owner ? (SYSTEM_DIALOGS[owner] ?? owner) : UNNAMED_APP };
+}
+
 let nativeLibrary: Promise<MacNative> | undefined;
 
 async function execute(
@@ -1210,6 +1234,8 @@ async function execute(
         accessibility: native.isAccessibilityTrusted(),
         screenRecording: native.canCaptureScreen(),
       },
+      systemDialogs: systemDialogs(native.allWindows().map((window) => window.owner)),
+      ...secureInputApp(native),
     };
   const focus = focusGuard(native);
   const guarding = focusGuardFor(request);

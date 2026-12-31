@@ -32,7 +32,12 @@ export type Desktop = {
 export type PointerOutcome =
   /** `inputAt` is when the agent's own input ended, for the next step's idle check. */
   | { readonly ok: true; readonly via: "pointer" | "takeover"; readonly inputAt: number }
-  | { readonly ok: false; readonly code: "input_requires_foreground" | "user_active" };
+  /** `refused` when the app was asked to come forward and stayed behind. */
+  | {
+      readonly ok: false;
+      readonly code: "input_requires_foreground" | "user_active";
+      readonly refused?: true;
+    };
 
 /**
  * Runs real pointer input on `pid`: as is when the app is in front and owns every point, else, with
@@ -77,14 +82,18 @@ export async function deliverPointer(
   let quietSince = desktop.now();
   let userMoved = false;
   try {
-    if (!desktop.activate(pid)) return { ok: false, code: "input_requires_foreground" };
+    const refused = { ok: false, code: "input_requires_foreground", refused: true } as const;
+    if (!desktop.activate(pid)) return refused;
     await desktop.raise();
     const deadline = desktop.now() + ACTIVATION_TIMEOUT_MS;
     // macOS reports AXFrontmost before the window server has finished raising
     // the window. Wait for hit-testing to agree before delivering input.
     while ((await desktop.frontmost()) !== pid || !owned()) {
       if ((userMoved = userMovedSince(quietSince))) return { ok: false, code: "user_active" };
-      if (desktop.now() >= deadline) return { ok: false, code: "input_requires_foreground" };
+      if (desktop.now() >= deadline)
+        return (await desktop.frontmost()) === pid
+          ? { ok: false, code: "input_requires_foreground" }
+          : refused;
       await desktop.sleep(50);
     }
     if ((userMoved = userMovedSince(quietSince))) return { ok: false, code: "user_active" };
