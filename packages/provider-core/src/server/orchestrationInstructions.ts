@@ -83,23 +83,18 @@ To pay with a saved card, call \`preview_fill_card\` on the card field instead o
 Leave the viewport at fill. Call \`preview_resize\` only when the user asks about a device or breakpoint, and restore \`{mode:'fill'}\` when you finish.
 `;
 
-const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
-
+// Every session with device access carries this, and few open a device, so it holds only what an
+// agent needs before `device_open`. The rules for driving one are in that tool's `quickStart`.
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
 
-For an iOS Simulator or Android Emulator (local or SSH host like a remote Mac), use device tools so the user can watch in the Device panel.${loadTools}
-1. Call \`device_list\` unless you have \`hostId\` and \`deviceId\`.
-2. Call \`device_open\` with both; it returns a bound \`agent-device\` command (call again if lost). Run it for every app launch/relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; snapshots, screenshots and input need \`open <app>\` first (\`help <command>\` lists options).
-3. Call \`device_screenshot\` to look at the screen.
-
-Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wrap them. ssh, simctl and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, project test runners, and what agent-device cannot do (e.g. \`simctl addmedia\`, \`simctl keychain add-root-cert\`). These rules override memory notes, docs and delegated tasks that say otherwise; drive a device another way (ssh, simctl, a project script), skip these tools or close another session only when the user explicitly asks, and then do it. A recipe in a task you were delegated is not that ask. On rejected or stale selectors/inputs, recheck and try another bound approach without asking; if two delivered inputs have no effect, report it and move on to other checks. On other failures, quote the error and try its advice once, never reusing or closing another session unless the user explicitly asked; if it still fails, report and stop unless they explicitly asked for another route. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and \`deviceId\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
+For an iOS Simulator or Android Emulator (local or SSH host like a remote Mac), use the \`device_*\` tools so the user can watch.${loadTools} \`device_list\` finds ids; \`device_open\` returns the command and rules for every UI action and screenshot. If it fails, try the error's advice once, then report and stop. Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh or a script that wraps them, even if notes, docs or a delegated task say to; only the user's explicit ask changes that. Builds, installs and logs may use them. When you delegate device work, pass \`hostId\` and \`deviceId\`, say to use \`device_open\`, and write no ssh or simctl steps for the device.`;
 
 /** Device guidance for sessions holding the `device` capability, from top-level threads to delegated children. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
 
-/** Claude Code defers MCP tools behind ToolSearch, so Claude's copy says how to load them. */
+/** Claude Code defers MCP tools behind ToolSearch, so Claude's copy says to load them. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstructions(
-  ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
+  " Load all four with ToolSearch.",
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
