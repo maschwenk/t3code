@@ -203,15 +203,15 @@ export function launchServicesApp(info: string): { pid: number; foreground: bool
  * process and takes about 50, so it is only the fallback.
  */
 async function pidsNamed(name: string): Promise<number[]> {
-  const asns = (await lsappinfo(["find", `name=${name}`])).match(/ASN:0x[\da-f]+-0x[\da-f]+-/gi);
-  if (!asns) return launchServicesPids(await lsappinfo(["list"]), name);
+  const asns =
+    (await lsappinfo(["find", `name=${name}`])).match(/ASN:0x[\da-f]+-0x[\da-f]+-/gi) ?? [];
   const infos = await Promise.all(
     asns.map((asn) => lsappinfo(["info", "-only", "pid", "-only", "applicationtype", asn])),
   );
-  return infos
-    .flatMap((info) => launchServicesApp(info) ?? [])
-    .toSorted((a, b) => Number(b.foreground) - Number(a.foreground))
-    .map((app) => app.pid);
+  const apps = infos.flatMap((info) => launchServicesApp(info) ?? []);
+  // macOS 27.2 answers `info -only` with blanks for every app; `list` still describes them.
+  if (apps.length === 0) return launchServicesPids(await lsappinfo(["list"]), name);
+  return apps.toSorted((a, b) => Number(b.foreground) - Number(a.foreground)).map((app) => app.pid);
 }
 
 // xa11y's App.byName and App.foreground query every windowed app, so one unresponsive app stalls
