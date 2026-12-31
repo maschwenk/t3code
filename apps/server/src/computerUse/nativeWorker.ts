@@ -168,6 +168,9 @@ const scrollPageAction = (dx: number, dy: number) =>
       ? "scroll_right_by_page"
       : "scroll_left_by_page";
 
+/** The pid and type `lsappinfo` prints for a GUI app in its descriptive layout. */
+const GUI_PROCESS = /\bpid = (\d+)[^\n]*?\btype="(Foreground|UIElement)"/;
+
 /**
  * Returns pids of running GUI apps whose LaunchServices name is `name`, taken
  * from `lsappinfo list` output. Regular apps come before menu-bar agents, and
@@ -176,7 +179,7 @@ const scrollPageAction = (dx: number, dy: number) =>
 export function launchServicesPids(listing: string, name: string): number[] {
   const matches: { pid: number; foreground: boolean }[] = [];
   for (const entry of listing.split(/^(?=\s*\d+\) ")/m)) {
-    const fields = /\bpid = (\d+)[^\n]*?\btype="(Foreground|UIElement)"/.exec(entry);
+    const fields = GUI_PROCESS.exec(entry);
     if (fields && /^\s*\d+\) "(.*)" ASN:/.exec(entry)?.[1] === name)
       matches.push({ pid: Number(fields[1]), foreground: fields[2] === "Foreground" });
   }
@@ -190,10 +193,14 @@ const lsappinfo = (args: string[]) =>
     (result) => result.stdout,
   );
 
-/** The pid of one app from `lsappinfo info -only pid -only applicationtype`, when it is a GUI app. */
+/**
+ * The pid of one app from `lsappinfo info -only pid -only applicationtype`, when it is a GUI app.
+ * macOS 27.2 answers in the descriptive layout instead of one key per line.
+ */
 export function launchServicesApp(info: string): { pid: number; foreground: boolean } | undefined {
-  const pid = /^"pid"=(\d+)$/m.exec(info)?.[1];
-  const type = /^"ApplicationType"="(Foreground|UIElement)"$/m.exec(info)?.[1];
+  const described = GUI_PROCESS.exec(info);
+  const pid = /^"pid"=(\d+)$/m.exec(info)?.[1] ?? described?.[1];
+  const type = /^"ApplicationType"="(Foreground|UIElement)"$/m.exec(info)?.[1] ?? described?.[2];
   return pid && type ? { pid: Number(pid), foreground: type === "Foreground" } : undefined;
 }
 
