@@ -3058,7 +3058,7 @@ const CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS = `
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
 ### Text the user must read mid-turn
 
-Text before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what your next question refers to, send it with \`send_to_user\`. Put everything else in your final reply.
+Text before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what your next question refers to, send it with \`send_to_user\`. Put the rest in your final reply.
 `;
 
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
