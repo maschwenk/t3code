@@ -190,6 +190,7 @@ export function resolveSpeechPostProcessingModelSelection(
 
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const NEXT_STEP_PILLS_MODEL = "claude-sonnet-5-5";
+const COMPLETION_TRIAGE_MODEL = "claude-sonnet-5-5";
 const CEO_BRIEF_MODEL = "claude-opus-5-5";
 // At max effort a brief took a median 335 s in testing; extra high is meant to take about half.
 const CEO_BRIEF_OPTIONS: ReadonlyArray<ProviderOptionSelection> = [
@@ -229,6 +230,15 @@ function claudeModelSelection(
  */
 export function defaultNextStepPillsModelSelection(settings: ServerSettings): ModelSelection {
   return claudeModelSelection(settings, NEXT_STEP_PILLS_MODEL);
+}
+
+/**
+ * The model that decides whether a run the user did not start has news: Claude Sonnet, placed as
+ * `claudeModelSelection` places it. Haiku, the usual title model, called a passing CI run that
+ * asked how to land its PR "nothing new" in 8 of 10 tries, and that verdict hides the reply.
+ */
+export function completionTriageModelSelection(settings: ServerSettings): ModelSelection {
+  return claudeModelSelection(settings, COMPLETION_TRIAGE_MODEL);
 }
 
 /** The CEO mode brief model until one is picked: Claude Opus at extra-high effort, on the instance `claudeModelSelection` picks. */

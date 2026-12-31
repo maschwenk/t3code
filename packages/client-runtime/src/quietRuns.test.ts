@@ -42,11 +42,29 @@ describe("completedQuietRunIds", () => {
       run("quiet-2", 3, "completed", true),
       run("marked-mid-turn", 4, "running", true),
     ];
-    expect(ids(completedQuietRunIds(runs, null))).toEqual(["quiet-1", "quiet-2"]);
+    expect(ids(completedQuietRunIds([...runs, run("news-2", 5)], null))).toEqual([
+      "quiet-1",
+      "quiet-2",
+    ]);
+  });
+
+  it("keeps the newest completed run in view, even while the next check runs", () => {
+    const runs = [
+      run("quiet-1", 1, "completed", true),
+      run("quiet-2", 2, "completed", true),
+      run("next", 3, "running"),
+    ];
+    expect(ids(completedQuietRunIds(runs, null))).toEqual(["quiet-1"]);
   });
 
   it("reads runs recorded before runs kept their own mark from the thread's quiet streak", () => {
-    const runs = [run("old-quiet", 1), run("news", 2), run("quiet-1", 3), run("quiet-2", 4)];
+    const runs = [
+      run("old-quiet", 1),
+      run("news", 2),
+      run("quiet-1", 3),
+      run("quiet-2", 4),
+      run("news-2", 5),
+    ];
     expect(
       ids(completedQuietRunIds(runs, { runId: RunId.make("quiet-2"), shownRun: shown("news") })),
     ).toEqual(["quiet-1", "quiet-2"]);
@@ -62,7 +80,7 @@ describe("completedQuietRunIds", () => {
   });
 
   it("keeps the legacy streak to the recorded run when the shown run is not loaded", () => {
-    const runs = [run("quiet-1", 7), run("quiet-2", 8)];
+    const runs = [run("quiet-1", 7), run("quiet-2", 8), run("news", 9)];
     expect(
       ids(completedQuietRunIds(runs, { runId: RunId.make("quiet-2"), shownRun: shown("gone") })),
     ).toEqual(["quiet-2"]);
@@ -137,6 +155,16 @@ describe("foldableQuietRunIds", () => {
         item("typed", { prompt: typed }),
       ),
     ).toEqual([]);
+  });
+
+  it("keeps the run a person's message follows in view, since the message may answer it", () => {
+    expect(
+      foldable(
+        ...woken("older", { kind: "monitor" }),
+        ...woken("asked", { kind: "monitor" }),
+        item("answer", { prompt: typed }),
+      ),
+    ).toEqual(["older"]);
   });
 
   it("keeps a run in view when the automation sent it a second message", () => {

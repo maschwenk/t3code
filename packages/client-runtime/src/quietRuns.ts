@@ -14,9 +14,10 @@ import { resolveUserMessagePresentation } from "./userMessage.ts";
 type QuietRunCandidate = Pick<OrchestrationV2Run, "id" | "ordinal" | "status" | "quiet">;
 
 /**
- * Completed runs that found nothing new. A run still working never counts, so its own agent can
- * mark it quiet mid-turn and it folds once it ends. Runs recorded before runs kept their own mark
- * count from the thread's record: every run after `shownRun` up to the recorded one was quiet.
+ * Completed runs that found nothing new, except the newest completed run: the next-step pills
+ * follow it, so its reply stays in view until a later run completes. A run still working never
+ * counts, so its own agent can mark it quiet mid-turn. Runs recorded before runs kept their own
+ * mark count from the thread's record: every run after `shownRun` up to the recorded one was quiet.
  */
 export function completedQuietRunIds(
   runs: ReadonlyArray<QuietRunCandidate>,
@@ -31,9 +32,16 @@ export function completedQuietRunIds(
       : shownRunId === undefined
         ? 0
         : (runs.find((run) => run.id === shownRunId)?.ordinal ?? streakEnd - 1);
+  const newest = runs.reduce<QuietRunCandidate | undefined>(
+    (found, run) =>
+      run.status === "completed" && (found === undefined || run.ordinal > found.ordinal)
+        ? run
+        : found,
+    undefined,
+  );
   const ids = new Set<RunId>();
   for (const run of runs) {
-    if (run.status !== "completed") continue;
+    if (run.status !== "completed" || run === newest) continue;
     if (
       run.quiet === true ||
       (streakStart !== undefined &&
@@ -104,7 +112,13 @@ export function foldableQuietRunIds<Item>(
   if (quietRunIds.size === 0) return quietRunIds;
   const seen = new Set<RunId>();
   const blocked = new Set<RunId>();
+  let previousRunId: RunId | null = null;
   const visit = ({ runId, prompt, notification, foldable }: QuietRunItem) => {
+    // The person's message may answer the run before it, so that run stays in view.
+    if (previousRunId !== null && runId !== previousRunId && prompt && personWrote(prompt)) {
+      blocked.add(previousRunId);
+    }
+    previousRunId = runId ?? previousRunId;
     if (runId === null || !quietRunIds.has(runId) || blocked.has(runId)) return;
     const first = !seen.has(runId);
     seen.add(runId);

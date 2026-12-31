@@ -1,4 +1,5 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { completionTriageModelSelection } from "@t3tools/shared/serverSettings";
 import type { CompletionNotificationTriageInput } from "@t3tools/contracts/notificationTriage";
 import type {
   OrchestrationV2ConversationMessage,
@@ -173,8 +174,9 @@ const make = Effect.gen(function* () {
         .triageCompletion({
           cwd: thread.worktreePath ?? project.value.workspaceRoot,
           ...prompt,
-          modelSelection: resolveProjectSettings(settings, thread.projectId).settings
-            .textGenerationModelSelection,
+          modelSelection: completionTriageModelSelection(
+            resolveProjectSettings(settings, thread.projectId).settings,
+          ),
         })
         .pipe(
           Effect.timeout(TRIAGE_TIMEOUT),

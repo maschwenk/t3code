@@ -951,7 +951,7 @@ export function GeneralSettingsPanel() {
         <SettingsRow
           serverScoped
           {...setting("notification-triage")}
-          description={gt`For turns you didn't start, like a scheduled check-in, the text generation model reads the reply and alerts only on news. Covers desktop, in-app, and phone alerts. Turns you start always alert.`}
+          description={gt`For turns you didn't start, like a scheduled check-in, a model reads the reply and alerts only on news. Covers desktop, in-app, and phone alerts. Turns you start always alert.`}
           settingKeys={["notificationTriage"]}
           control={
             <ScopedSwitch

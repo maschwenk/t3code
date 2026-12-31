@@ -1709,8 +1709,8 @@ export const ServerSettings = Schema.Struct({
   /** Pick an icon for each open thread with the text generation model, and show icons. */
   threadIcons: ThreadIconsMode.pipe(Schema.withDecodingDefault(Effect.succeed("icons" as const))),
   /**
-   * Ask the text generation model whether a turn the user did not start finished with anything
-   * worth an alert, and stay quiet when it did not.
+   * Ask a model (`completionTriageModelSelection`) whether a turn the user did not start finished
+   * with anything worth an alert, and stay quiet when it did not.
    */
   notificationTriage: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
