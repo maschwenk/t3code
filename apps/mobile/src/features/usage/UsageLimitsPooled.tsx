@@ -5,6 +5,9 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  ANTIGRAVITY_SIGN_IN_MESSAGE,
+  type AntigravitySignInGroup,
+  sortUsageWindows,
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
@@ -19,7 +22,7 @@ import {
   collectStaleLimitNotices,
   staleLimitsNotice,
   collectExternalUsageLinks,
-  collectLimitNotices,
+  groupedLimitNotices,
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
@@ -49,6 +52,12 @@ const PACE_LABEL = {
 } as const;
 
 function accountName(account: LimitAccount, resolve: MessageResolver) {
+  if (account.driver === "antigravity") {
+    // An instance nickname can outlive a switch to a different Google login on that Mac.
+    return (
+      account.email?.trim().split("@")[0] || account.displayName?.split("@")[0] || "Antigravity"
+    );
+  }
   if (account.displayName) return account.displayName;
   if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
   return (
@@ -584,6 +593,99 @@ function PoolWindowRow({
   );
 }
 
+function AntigravityAccount({
+  account,
+  now,
+  environmentIds,
+  showUsed,
+}: {
+  readonly account: LimitAccount;
+  readonly now: number;
+  readonly environmentIds: readonly string[] | null;
+  readonly showUsed: boolean;
+}) {
+  const navigation = useNavigation();
+  const m = useMessages();
+  const gt = useGT();
+  return (
+    <View className="gap-1">
+      <View className="flex-row items-center gap-2 py-1">
+        {account.email ? <AccountChip email={account.email} /> : null}
+        <Text className="shrink text-base font-t3-medium text-foreground">
+          {accountName(account, m)}
+        </Text>
+      </View>
+      {sortUsageWindows(account.driver, account.limits.windows).map((window) => {
+        const remaining = remainingPercent(window);
+        const reset = resetLabels(window, now, m);
+        return (
+          <Pressable
+            key={`${window.kind}:${window.id}`}
+            accessibilityRole="button"
+            onPress={() =>
+              navigation.navigate("SettingsUsageAccount", {
+                accountKey: account.key,
+                windowId: window.id,
+                windowKind: window.kind,
+                environmentIds,
+              })
+            }
+            className="min-h-[46px] flex-row items-center gap-3 active:opacity-60"
+          >
+            <Text className="flex-1 text-base text-foreground">{window.label}</Text>
+            <View className="items-end">
+              <Text className="text-sm font-t3-medium tabular-nums text-foreground">
+                {showUsed
+                  ? gt`${{ used: usageLimitDisplayPercent(remaining, true) }}% used`
+                  : gt`${{ remaining }}% left`}
+              </Text>
+              {reset ? (
+                <Text className="text-xs tabular-nums text-foreground-muted">{reset.full}</Text>
+              ) : null}
+            </View>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function AntigravityWarning({ group }: { readonly group: AntigravitySignInGroup }) {
+  const [expanded, setExpanded] = useState(false);
+  const gt = useGT();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      onPress={() => setExpanded(!expanded)}
+      className="min-h-[46px] justify-center gap-2 rounded-xl border border-warning-border bg-warning px-3.5 py-3"
+    >
+      <View className="flex-row items-center gap-2">
+        <SymbolView
+          name="exclamationmark.triangle"
+          size={16}
+          tintColorClassName="accent-warning-foreground"
+        />
+        <Text className="flex-1 text-sm font-t3-medium text-warning-foreground">
+          {gt`${{ device: group.label }} · Google sign-in needed`}
+        </Text>
+        <SymbolView
+          name={expanded ? "chevron.up" : "chevron.down"}
+          size={14}
+          tintColorClassName="accent-warning-foreground"
+        />
+      </View>
+      {expanded ? (
+        <Text className="text-sm text-warning-foreground">
+          {ANTIGRAVITY_SIGN_IN_MESSAGE}
+          {"\n"}
+          {group.profiles.map((name) => `• ${name}`).join("\n")}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function UsageLimitsSection({
   now,
   failedLabels,
@@ -608,10 +710,8 @@ export function UsageLimitsSection({
   const pools = collectLimitPools(accounts, now);
   const quotaSources = collectHttpQuotaSources(selected);
   const m = useMessages();
-  const notices = [
-    ...collectLimitNotices(selected, m),
-    ...collectStaleLimitNotices(accounts, now, m),
-  ];
+  const { notices: messages, signIns } = groupedLimitNotices(selected, m);
+  const notices = [...messages, ...collectStaleLimitNotices(accounts, now, m)];
   const externalLinks = collectExternalUsageLinks(selected, m);
   const colors = useProviderColors();
   const gt = useGT();
@@ -619,6 +719,7 @@ export function UsageLimitsSection({
     <View className="gap-4">
       {pools.length === 0 &&
       notices.length === 0 &&
+      signIns.size === 0 &&
       failedLabels.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 ? (
@@ -654,6 +755,34 @@ export function UsageLimitsSection({
         </View>
       ))}
       {pools.map((pool) => {
+        if (pool.driver === "antigravity") {
+          const environmentIds =
+            selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds];
+          return (
+            <View
+              key={pool.driver}
+              className="gap-3 rounded-[24px] border-continuous bg-grouped-card p-4"
+            >
+              <View className="flex-row items-center gap-2">
+                <ProviderIcon provider={pool.driver} size={20} />
+                <Text className="text-base font-t3-medium text-foreground">Antigravity</Text>
+              </View>
+              {pool.accounts.map((login, index) => (
+                <View
+                  key={login.key}
+                  className={index > 0 ? "border-t border-border-subtle pt-3" : undefined}
+                >
+                  <AntigravityAccount
+                    account={login}
+                    now={now}
+                    environmentIds={environmentIds}
+                    showUsed={showUsed}
+                  />
+                </View>
+              ))}
+            </View>
+          );
+        }
         const windows = displayLimitWindows(pool);
         const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
         const provider = providerClients.get(pool.driver)?.label ?? pool.driver;
@@ -737,6 +866,9 @@ export function UsageLimitsSection({
           </Pressable>
         </View>
       ))}
+      {[...signIns].map(([id, group]) => (
+        <AntigravityWarning key={id} group={group} />
+      ))}
       {notices.length > 0 || failedLabels.length > 0 ? (
         <View
           accessible
@@ -818,9 +950,11 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
               <View className="flex-row items-center gap-2">
                 <ProviderIcon provider={account.driver} size={24} />
                 <Text className="flex-1 text-xl font-t3-bold text-foreground">
-                  {account.displayName ??
-                    providerClients.get(account.driver)?.label ??
-                    account.driver}
+                  {account.driver === "antigravity"
+                    ? accountName(account, m)
+                    : (account.displayName ??
+                      providerClients.get(account.driver)?.label ??
+                      account.driver)}
                 </Text>
               </View>
               {account.email ? (
@@ -880,7 +1014,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   )}
                 </Text>
               ) : null}
-              {reset && reset.restoresPercent > 0 ? (
+              {account.driver !== "antigravity" && reset && reset.restoresPercent > 0 ? (
                 <Text className="text-sm text-foreground-muted">
                   <T>
                     Restores <Var>{reset.restoresPercent}</Var>% of the pool

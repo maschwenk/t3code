@@ -1,6 +1,11 @@
 import { expect, it } from "vite-plus/test";
 
-import { nextPhoneAction, releaseEnvironment, shouldBuild } from "./mobile-fork-release.ts";
+import {
+  nextPhoneAction,
+  releaseEnvironment,
+  shouldBuild,
+  testFlightStatus,
+} from "./mobile-fork-release.ts";
 
 it("builds and publishes from the release file, not the shell's app-config variables", () => {
   const env = releaseEnvironment(
@@ -52,4 +57,44 @@ it("replaces only an older build on the phone, and only once the phone is locked
   expect(nextPhoneAction("202612020900", "202612010243", locked)).toBe("current");
   // A deleted app stays deleted.
   expect(nextPhoneAction("", "202612010243", locked)).toBe("absent");
+});
+
+it("announces only the matching build after Apple opens internal testing", () => {
+  const target = "202612281614";
+  const attributes = {
+    version: target,
+    processingState: "VALID",
+    expired: false,
+    expirationDate: "2027-03-28T16:14:00Z",
+    minOsVersion: "18.1",
+  };
+  const response = (state: string, overrides = {}) =>
+    "200\n" +
+    JSON.stringify({
+      data: [
+        {
+          attributes: { ...attributes, ...overrides },
+          relationships: { buildBetaDetail: { data: { id: "ours" } } },
+        },
+      ],
+      included: [
+        {
+          type: "buildBetaDetails",
+          id: "another",
+          attributes: { internalBuildState: "IN_BETA_TESTING" },
+        },
+        { type: "buildBetaDetails", id: "ours", attributes: { internalBuildState: state } },
+      ],
+    });
+  const ready = "IN_BETA_TESTING";
+  expect(testFlightStatus(target, response("READY_FOR_BETA_TESTING"))).toBe("unavailable");
+  expect(testFlightStatus(target, response(ready, { expired: true }))).toBe("unavailable");
+  expect(testFlightStatus(target, response(ready, { processingState: "PROCESSING" }))).toBe(
+    "unavailable",
+  );
+  expect(testFlightStatus("202612281615", response(ready))).toBe("unavailable");
+  expect(testFlightStatus(target, response(ready))).toBe(
+    `${target}/18.1/${Date.parse(attributes.expirationDate)}`,
+  );
+  expect(() => testFlightStatus(target, "503\n{}")).toThrow();
 });

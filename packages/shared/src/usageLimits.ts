@@ -963,16 +963,24 @@ export function limitsNotice(
   return limits.windows.length === 0 ? copy.noLimitsReported() : null;
 }
 
+export const ANTIGRAVITY_SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
+
+export interface AntigravitySignInGroup {
+  readonly label: string;
+  readonly profiles: string[];
+}
+
 export function collectLimitNotices(
   presentations: LimitPresentations,
   copy: LimitNoticeCopy = DEFAULT_LIMIT_NOTICE_COPY,
+  signIns?: Map<EnvironmentId, AntigravitySignInGroup>,
 ): readonly string[] {
   const label = (environmentLabel: string, subject: string) =>
     presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
   const notices = new Set<string>();
   // A failed hub read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
-  for (const presentation of presentations.values()) {
+  for (const [environmentId, presentation] of presentations) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
@@ -986,6 +994,17 @@ export function collectLimitNotices(
       }
       const notice = limits ? limitsNotice(limits, copy) : null;
       const name = provider.displayName?.trim() || String(provider.driver);
+      if (
+        signIns &&
+        provider.driver === "antigravity" &&
+        limits?.unavailable?.reason === "unsupported" &&
+        notice === ANTIGRAVITY_SIGN_IN_MESSAGE
+      ) {
+        const group = signIns.get(environmentId) ?? { label: environmentLabel, profiles: [] };
+        group.profiles.push(name.split("@")[0] || "Antigravity");
+        signIns.set(environmentId, group);
+        continue;
+      }
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {

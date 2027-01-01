@@ -1,6 +1,9 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   createHourlyCheck,
   fetchAppStoreUpdate,
+  fetchTestFlightUpdate,
+  type TestFlightUpdate,
   storePageUrl,
 } from "@t3tools/client-runtime/app-store";
 import * as Atom from "effect/reactivity/Atom";
@@ -9,11 +12,47 @@ import * as Application from "expo-application";
 import { Platform } from "react-native";
 
 import { subscribeAppActive } from "../../lib/appState";
+import { useDeadlinePassed } from "../../lib/clock";
 import { whenLaunchSettled } from "../../lib/launchSettled";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { appAtomRegistry } from "../../state/atom-registry";
 
 export const storePlatform = Platform.OS === "ios" ? "ios" : "android";
+
+export const isIosFork =
+  Platform.OS === "ios" && Application.applicationId === "com.maschwenk.t3code";
+
+interface ForkCheck {
+  readonly checkedAt: number;
+  readonly failed: boolean;
+  readonly update: TestFlightUpdate | null;
+}
+
+const forkCheckAtom = Atom.make<ForkCheck | null>(null).pipe(Atom.keepAlive);
+
+export function useForkCheck() {
+  const check = useAtomValue(forkCheckAtom);
+  const expired = useDeadlinePassed(check?.update?.expiresAt ?? null);
+  return check && expired ? { ...check, update: null } : check;
+}
+
+async function checkTestFlight() {
+  const build = Application.nativeBuildVersion;
+  if (build === null) return;
+  try {
+    const update = await fetchTestFlightUpdate(build, String(Platform.Version));
+    appAtomRegistry.set(forkCheckAtom, { checkedAt: Date.now(), failed: false, update });
+  } catch (error) {
+    appAtomRegistry.set(forkCheckAtom, { checkedAt: Date.now(), failed: true, update: null });
+    throw error;
+  }
+}
+
+export function openTestFlight(): void {
+  void tryOpenExternalUrl("itms-beta://beta.itunes.apple.com/v1/app/6833945008").then((opened) => {
+    if (!opened) void tryOpenExternalUrl("https://testflight.apple.com/v1/app/6833945008");
+  });
+}
 
 /** The newer store release this device can install, or null. */
 export const storeUpdateAtom = Atom.make<string | null>(null).pipe(
@@ -41,6 +80,7 @@ async function readStoreUpdate(): Promise<string | null> {
 
 export function installStoreUpdateChecks(): () => void {
   const check = createHourlyCheck(async () => {
+    if (isIosFork) return checkTestFlight();
     appAtomRegistry.set(storeUpdateAtom, await readStoreUpdate());
   });
   const checkAfterLaunch = () => void whenLaunchSettled().then(check);

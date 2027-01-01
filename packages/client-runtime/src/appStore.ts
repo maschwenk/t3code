@@ -46,6 +46,57 @@ function isNewerVersion(version: string, than: string): boolean {
   return false;
 }
 
+const FORK_STATUS_PREFIX = "refs/tags/fork-ios-status/";
+
+export interface TestFlightUpdate {
+  readonly build: string;
+  readonly promptAt: number;
+  readonly expiresAt: number;
+}
+
+/** Use the last transition, including withdrawals. Upload time isn't availability time. */
+export function testFlightUpdate(
+  refs: readonly { readonly ref: string }[],
+  device: { readonly build: string; readonly osVersion: string; readonly now: number },
+): TestFlightUpdate | null {
+  const latest = refs
+    .map(({ ref }) => ref)
+    .filter((ref) => ref.startsWith(FORK_STATUS_PREFIX))
+    .sort()
+    .at(-1)
+    ?.slice(FORK_STATUS_PREFIX.length);
+  const match = latest?.match(/^(\d{13})\/(\d{12})\/(\d+(?:\.\d+)*)\/(\d{13})$/);
+  if (!match || !/^\d+$/.test(device.build) || !/^\d+(?:\.\d+)*$/.test(device.osVersion))
+    return null;
+  const [, ready, build, minimum, expiry] = match;
+  if (
+    !build ||
+    !minimum ||
+    Number(build) <= Number(device.build) ||
+    isNewerVersion(minimum, device.osVersion) ||
+    Number(expiry) <= device.now ||
+    Number(ready) > device.now
+  )
+    return null;
+  return { build, promptAt: Number(ready) + HOUR_MS, expiresAt: Number(expiry) };
+}
+
+const decodeForkRefs = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Struct({ ref: Schema.String })),
+);
+
+export async function fetchTestFlightUpdate(build: string, osVersion: string) {
+  const response = await fetch(
+    "https://api.github.com/repos/maschwenk/t3code/git/matching-refs/tags/fork-ios-status/",
+  );
+  if (!response.ok) throw new Error(`TestFlight status lookup failed with ${response.status}.`);
+  return testFlightUpdate(decodeForkRefs(await response.json()), {
+    build,
+    osVersion,
+    now: Date.now(),
+  });
+}
+
 /** The App Store version worth offering from an iTunes lookup response, or null. */
 export function appStoreUpdate(
   lookup: unknown,
