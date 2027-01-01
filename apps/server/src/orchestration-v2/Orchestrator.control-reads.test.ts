@@ -3677,6 +3677,22 @@ it.effect("a scheduled check brings its settled thread back only when it needs t
     yield* settle("failed");
     assert.isNull((yield* check("failed", "failed")).settledOverride);
 
+    // A failure that reopened the thread stays unread through both kinds of quiet check too.
+    const failedAt = (yield* projections.getThreadShell(threadId))?.latestRunCompletedAt;
+    assert.isOk(failedAt);
+    assert.deepEqual((yield* noReply("after-failure")).lastResultAt, failedAt);
+    const noChangeAfterFailure = yield* check(
+      "no-change-after-failure",
+      "completed",
+      { notify: false, quiet: true },
+      "running",
+      "No change.",
+    );
+    assert.deepInclude(noChangeAfterFailure.quietRun?.shownRun, {
+      status: "failed",
+      completedAt: DateTime.formatIso(failedAt),
+    });
+
     yield* settle("asked");
     assert.isNull((yield* check("asked", "asked")).settledOverride);
 

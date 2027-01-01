@@ -8094,7 +8094,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? undefined
               : projection.runs.findLast(
                   (run) =>
-                    run.status === "completed" &&
+                    (run.status === "completed" || run.status === "failed") &&
                     run.quiet !== true &&
                     run.completedAt !== null &&
                     run.ordinal < previous.ordinal &&
@@ -8167,7 +8167,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         unsettleCause: "scheduled_task",
         // This thread reopens after the report finished. The next check would otherwise
         // treat its completion before unsettledAt as a result the user put away.
-        lastResultAt: run.status === "completed" ? run.completedAt : null,
+        lastResultAt:
+          run.status === "completed" || run.status === "failed" ? run.completedAt : null,
         updatedAt: now,
       },
     });
