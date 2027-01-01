@@ -209,6 +209,8 @@ const setup = (calls: WorkerRequest[], enabled = true, failAction = false) =>
               return {
                 ok: true as const,
                 permissions: { accessibility: true, screenRecording: false },
+                systemDialogs: ["password prompt"],
+                secureInputApp: "1Password",
               };
             calls.push(request);
             return request.kind === "snapshot"
@@ -350,7 +352,14 @@ it.effect("blocks native work until enabled, including screen capture's separate
     expect(yield* code(computer.snapshot("a", { app: "Calculator", includeImage: false }))).toBe(
       "disabled",
     );
+    const off = yield* computer.status;
+    expect(off).not.toHaveProperty("waitingSystemDialogs");
+    expect(off).not.toHaveProperty("secureInputApp");
     yield* settings.updateSettings({ enableAgentComputerAccess: true });
+    expect(yield* computer.status).toMatchObject({
+      waitingSystemDialogs: ["password prompt"],
+      secureInputApp: "another app",
+    });
     expect(yield* code(computer.snapshot("a", { app: "Terminal", includeImage: false }))).toBe(
       "app_denied",
     );
@@ -378,6 +387,7 @@ it.effect(
         allowedApps: [],
         accessibilityPermission: true,
         screenRecordingPermission: false,
+        secureInputApp: "1Password",
       });
       const opened = yield* computer.open("a", input);
       const result = yield* computer.act("a", {

@@ -22,6 +22,7 @@ import {
   type SnapshotOptions,
   type WorkerRequest,
   type WorkerResponse,
+  UNNAMED_APP,
 } from "./protocol.ts";
 
 type Receipt = {
@@ -294,6 +295,10 @@ export class ComputerUse extends Context.Service<
         /** macOS only: whether the T3 host process holds these permissions. */
         accessibilityPermission?: boolean;
         screenRecordingPermission?: boolean;
+        /** macOS dialogs waiting for a person. They stop the command that asked, not app steps. */
+        waitingSystemDialogs?: readonly string[];
+        /** The app whose password field or secure keyboard entry keeps others from the front. */
+        secureInputApp?: string;
       },
       ComputerUseError
     >;
@@ -333,6 +338,19 @@ const make = Effect.gen(function* () {
   // The mutex runs one operation at a time.
   let sentBack = false;
   const fail = (code: ComputerUseError["code"]) => new ComputerUseError({ code });
+  /** Keeps the name of an app the user has not allowed from the agent. */
+  const redact = (response: WorkerResponse) =>
+    response.secureInputApp === undefined
+      ? Effect.succeed(response)
+      : settings.getSettings.pipe(
+          Effect.map(
+            (current) =>
+              current.computerUseAllowAllApps ||
+              current.computerUseAllowedApps.includes(response.secureInputApp!),
+          ),
+          Effect.orElseSucceed(() => false),
+          Effect.map((named) => (named ? response : { ...response, secureInputApp: UNNAMED_APP })),
+        );
   const execute = (request: WorkerRequest) =>
     driver.execute(request).pipe(
       Effect.tap((result) =>
@@ -340,6 +358,7 @@ const make = Effect.gen(function* () {
           if (result.sentBack) sentBack = true;
         }),
       ),
+      Effect.flatMap(redact),
       Effect.filterOrFail(
         (result): result is Extract<WorkerResponse, { readonly ok: true }> => result.ok,
         // orFailWith sees the whole union, so the failure fields are read with `in`.
@@ -348,6 +367,9 @@ const make = Effect.gen(function* () {
             code: "code" in result ? result.code : "failed",
             ...("detail" in result && result.detail ? { detail: result.detail } : {}),
             ...("available" in result && result.available ? { available: result.available } : {}),
+            ...("secureInputApp" in result && result.secureInputApp
+              ? { secureInputApp: result.secureInputApp }
+              : {}),
           }),
       ),
     );
@@ -356,8 +378,7 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new ComputerUseError({ code: "disabled", cause })),
     );
     // Off macOS, or when the helper cannot start, the permission fields are left out.
-    const granted = yield* execute({ kind: "permissions" }).pipe(
-      Effect.map((result) => result.permissions),
+    const host = yield* execute({ kind: "permissions" }).pipe(
       Effect.orElseSucceed(() => undefined),
     );
     return {
@@ -365,11 +386,18 @@ const make = Effect.gen(function* () {
       allowAllApps: current.computerUseAllowAllApps,
       allowedApps: current.computerUseAllowedApps,
       screenCaptureEnabled: current.enableComputerScreenCapture,
-      ...(granted
+      ...(host?.permissions
         ? {
-            accessibilityPermission: granted.accessibility,
-            screenRecordingPermission: granted.screenRecording,
+            accessibilityPermission: host.permissions.accessibility,
+            screenRecordingPermission: host.permissions.screenRecording,
           }
+        : {}),
+      // What is on the user's screen is the agent's business only while computer use is on.
+      ...(current.enableAgentComputerAccess && host?.systemDialogs?.length
+        ? { waitingSystemDialogs: host.systemDialogs }
+        : {}),
+      ...(current.enableAgentComputerAccess && host?.secureInputApp
+        ? { secureInputApp: host.secureInputApp }
         : {}),
     };
   });
