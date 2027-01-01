@@ -68,6 +68,8 @@ export interface ConnectorFacts {
   readonly protocol: string | null;
   /** When this tunnel last connected, or was configured if later. Restarts alone keep it. */
   readonly connectedOrConfiguredAt: Effect.Effect<number>;
+  /** Whether the tunnel connected, or was configured again, since these facts were read. */
+  readonly tunnelChanged: Effect.Effect<boolean>;
 }
 
 export interface CloudManagedEndpointRecoveryRequest {
@@ -243,8 +245,14 @@ function classifyRelayClientOutput(
   return /\bINF\b.*\bUnregistered tunnel connection\b/u.test(line) ? "unregistered" : "debug";
 }
 
-/** Edge rejection wording varies; any Unauthorized registration error counts. */
+/**
+ * Edge rejection wording varies; any Unauthorized registration error counts. In post-quantum mode
+ * cloudflared 2026.12 authenticates over HTTP first and retries a 401 without ever registering.
+ */
 export function isRejectedRelayClientTunnelOutput(line: string): boolean {
+  if (/\bBootstrap request failed\b.*\berror="\/v1\/bootstrap returned HTTP 401"/iu.test(line)) {
+    return true;
+  }
   return (
     /\bRegister tunnel error from server side\b/iu.test(line) &&
     /error="(?:Unauthorized:[^"]*|Failed to get tunnel|Tunnel not found|Record for tunnel not found|Invalid tunnel secret)"/iu.test(
@@ -1176,7 +1184,8 @@ export const make = Effect.gen(function* () {
               Effect.andThen(Effect.all([Ref.get(activeRef), Clock.currentTimeMillis])),
               Effect.tap(([active, now]) =>
                 active === connector
-                  ? Ref.update(connectedOrConfiguredAtRef, (at) => Math.max(at, now))
+                  ? // Always moves, so `tunnelChanged` holds when the clock steps back.
+                    Ref.update(connectedOrConfiguredAtRef, (at) => Math.max(at + 1, now))
                   : Effect.void,
               ),
               // Covers our forced HTTP/2 and cloudflared's own fallback under `auto`. A connector
@@ -1540,13 +1549,15 @@ export const make = Effect.gen(function* () {
     );
 
   const inspectConnector = Effect.gen(function* () {
+    const connectedOrConfiguredAt = Ref.get(connectedOrConfiguredAtRef);
+    const inspectedAt = yield* connectedOrConfiguredAt;
+    const tunnelChanged = Effect.map(connectedOrConfiguredAt, (at) => at !== inspectedAt);
     const active = yield* Ref.get(activeRef);
     if (!active || !(yield* active.child.isRunning.pipe(Effect.orElseSucceed(() => false)))) {
       return null;
     }
     const pid = Number(active.child.pid);
     const protocol = yield* Ref.get(active.protocol);
-    const connectedOrConfiguredAt = Ref.get(connectedOrConfiguredAtRef);
     if (!(yield* Deferred.isDone(active.metricsAddress))) {
       return {
         pid,
@@ -1555,6 +1566,7 @@ export const make = Effect.gen(function* () {
         origin: null,
         protocol,
         connectedOrConfiguredAt,
+        tunnelChanged,
       } satisfies ConnectorFacts;
     }
     const metricsUrl = `http://${yield* Deferred.await(active.metricsAddress)}`;
@@ -1573,6 +1585,7 @@ export const make = Effect.gen(function* () {
       origin: hostnameRule?.service ?? null,
       protocol,
       connectedOrConfiguredAt,
+      tunnelChanged,
     } satisfies ConnectorFacts;
   });
 

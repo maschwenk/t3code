@@ -182,7 +182,7 @@ const menuClosed = async (menu: Locator, timeoutMs: number) => {
 export const fillCard = async (
   page: Page,
   input: PreviewAutomationFillCardInput,
-  pointer: PointerReporter,
+  pointer: PointerReporter | undefined,
   options: FillCardOptions,
 ) => {
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -232,7 +232,7 @@ export const fillCard = async (
     const box = await item.boundingBox({ timeout: remaining() });
     if (box === null) break;
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    await pointer(point, "click");
+    await pointer?.(point, "click");
     const prompted = options.nextDialog(PICK_SETTLE_MS);
     const clicked = byPosition
       ? page.mouse.click(point.x, point.y)

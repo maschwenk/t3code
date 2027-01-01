@@ -30,6 +30,7 @@ import { VoiceInputSession, type VoiceInputTarget } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
 import {
   cloudVoiceKeysAtom,
+  disconnectedVoiceDestinationAtom,
   flushVoiceDictationReports,
   reportVoiceDictation,
   voiceGrantAtom,
@@ -322,6 +323,7 @@ export const voiceInputAtom = Atom.make((get) => {
 export function useGlobalVoiceInput() {
   const { session, audioLevels } = useAtomValue(voiceInputAtom);
   const isTranscriberAvailable = useAtomValue(voiceInputAvailableAtom);
+  const disconnectedDestination = useAtomValue(disconnectedVoiceDestinationAtom);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const m = useMessages();
   return {
@@ -329,6 +331,7 @@ export function useGlobalVoiceInput() {
     state: resolveVoiceInputState(snapshot.state, m),
     ownerFocused: snapshot.ownerKey !== null && snapshot.focusedOwners.has(snapshot.ownerKey),
     isAvailable: isTranscriberAvailable,
+    disconnectedDestination,
     canRetry: !snapshot.rawAudio && isTranscriberAvailable,
     audioLevels,
     isBusy: voiceInputBlocksSubmission(snapshot.state),

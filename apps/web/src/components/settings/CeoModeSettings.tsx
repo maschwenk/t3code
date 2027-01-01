@@ -155,7 +155,7 @@ function CeoBriefModelRow() {
               instanceEntries={instanceEntries}
               modelOptionsByInstance={modelOptionsByInstance}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-              triggerAriaLabel={gt`CTO mode brief model`}
+              settingLabel={gt`CTO mode brief model`}
               getModelDisabledReason={modelDisabledReason}
               onInstanceModelChange={(instanceId, model) =>
                 setModel(pickModelSelection(selection, instanceId, model))
