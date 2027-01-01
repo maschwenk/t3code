@@ -43,7 +43,6 @@ import {
   normalizeServerBackgroundActivitySettings,
   resolveBackgroundActivitySettings,
 } from "./backgroundActivitySettings.ts";
-import { resolveProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 
 // Only observability: a value the server migrates on load elsewhere in the file must not drop it.
@@ -190,6 +189,7 @@ export function resolveSpeechPostProcessingModelSelection(
 
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const NEXT_STEP_PILLS_MODEL = "claude-sonnet-5-5";
+const COMPLETION_TRIAGE_MODEL = "claude-sonnet-5-5";
 const CEO_BRIEF_MODEL = "claude-opus-5-5";
 // At max effort a brief took a median 335 s in testing; extra high is meant to take about half.
 const CEO_BRIEF_OPTIONS: ReadonlyArray<ProviderOptionSelection> = [
@@ -207,6 +207,7 @@ function claudeModelSelection(
   settings: ServerSettings,
   model: string,
   options?: ReadonlyArray<ProviderOptionSelection>,
+  projectId: ProjectId | null = null,
 ): ModelSelection {
   const shared = settings.textGenerationModelSelection;
   const sharedDriver = Object.hasOwn(settings.providerInstances, shared.instanceId)
@@ -216,7 +217,13 @@ function claudeModelSelection(
     return createModelSelection(shared.instanceId, model, options);
   }
   const claude = Object.entries(settings.providerInstances).find(
-    ([, instance]) => instance.driver === CLAUDE_DRIVER && resolveProviderInstanceEnabled(instance),
+    ([instanceId, instance]) =>
+      instance.driver === CLAUDE_DRIVER &&
+      resolveProjectProviderInstanceEnabled(
+        settings,
+        projectId,
+        ProviderInstanceId.make(instanceId),
+      ),
   );
   return claude === undefined
     ? shared
@@ -229,6 +236,19 @@ function claudeModelSelection(
  */
 export function defaultNextStepPillsModelSelection(settings: ServerSettings): ModelSelection {
   return claudeModelSelection(settings, NEXT_STEP_PILLS_MODEL);
+}
+
+/**
+ * The model that decides whether a run the user did not start has news: Claude Sonnet, placed as
+ * `claudeModelSelection` places it, on an instance the project allows. Haiku, the usual title
+ * model, called a passing CI run that asked how to land its PR "nothing new" in 8 of 10 tries,
+ * and that verdict hides the reply.
+ */
+export function completionTriageModelSelection(
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+): ModelSelection {
+  return claudeModelSelection(settings, COMPLETION_TRIAGE_MODEL, undefined, projectId);
 }
 
 /** The CEO mode brief model until one is picked: Claude Opus at extra-high effort, on the instance `claudeModelSelection` picks. */

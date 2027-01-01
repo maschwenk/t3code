@@ -16,7 +16,7 @@ Get push alerts, Live Activities, and home-screen widgets on iOS and Android whe
 
 ## Alert content
 
-- **Only alert on news**: Turn it on for your environment in **Settings → General → Notifications** on web or desktop to skip routine check-ins. When an agent finishes a turn you didn't start, such as a scheduled task or a pull request wake-up, your text generation model reads the reply and alerts only when it has news. A quiet result drops off ongoing activity instead of showing as finished. Desktop and in-app alerts follow the same verdict, and turns you start always alert.
+- **Only alert on news**: Turn it on for your environment in **Settings → General → Notifications** on web or desktop to skip routine check-ins. When an agent finishes a turn you didn't start, such as a scheduled task or a pull request wake-up, Claude Sonnet reads the reply and alerts only when it has news. Without a Claude provider, your text generation model reads it instead. A quiet result drops off ongoing activity instead of showing as finished. Desktop and in-app alerts follow the same verdict, and turns you start always alert.
 - **Summarize phone alerts**: On an app signed by your own Apple team, where each computer sends its own alerts, a finished thread's alert says what the agent did in one sentence your text generation model writes from its reply. Turn it off in the same section to show the reply's first sentence instead, with no model call. An alert for a question shows the question, and an approval shows what the agent wants to run or change.
 
 ## Notes

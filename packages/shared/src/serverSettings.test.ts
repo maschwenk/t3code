@@ -32,6 +32,7 @@ import {
 import {
   defaultCeoBriefModelSelection,
   defaultCeoVoiceModelSelection,
+  completionTriageModelSelection,
   defaultNextStepPillsModelSelection,
 } from "./serverSettings.ts";
 
@@ -809,6 +810,28 @@ describe("defaultNextStepPillsModelSelection", () => {
         },
       }),
     ).toEqual(createModelSelection(claude, "claude-sonnet-5-5"));
+  });
+});
+
+describe("completionTriageModelSelection", () => {
+  it("keeps to the project's text model when the project turned Claude off", () => {
+    const claude = ProviderInstanceId.make("claude_work");
+    const project = ProjectId.make("project-without-claude");
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true, config: {} },
+      },
+      projectSettingsOverrides: {
+        [project]: { providerInstances: { [claude]: { enabled: false } } },
+      },
+    };
+    expect(completionTriageModelSelection(settings, ProjectId.make("other"))).toEqual(
+      createModelSelection(claude, "claude-sonnet-5-5"),
+    );
+    expect(completionTriageModelSelection(settings, project)).toEqual(
+      settings.textGenerationModelSelection,
+    );
   });
 });
 
