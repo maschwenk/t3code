@@ -8,6 +8,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { mSource } from "gt-react";
 import {
   resolveThreadListRowStatus,
   resolveThreadListStatus,
@@ -143,7 +144,7 @@ describe("resolveThreadListRowStatus", () => {
   it("shows a muted thread no Done, unread, or failure", () => {
     const done = {
       ...failed,
-      runtime: { ...failedRuntime, status: "idle" as const, lastError: null },
+      runtime: null,
       latestRun: makeLatestRun(),
       lastVisitedAt: "2026-03-09T10:01:00.000Z",
     };
@@ -158,6 +159,16 @@ describe("resolveThreadListRowStatus", () => {
     const mutedFailure = { ...unseenFailure, tags: ["muted"] };
     expect(resolveThreadListRowStatus(mutedFailure)).toBe("ready");
     expect(resolveThreadStatusPill({ thread: mutedFailure })).toBeNull();
+
+    const blocked = {
+      ...done,
+      source: { pendingRuntimeRequest: null, latestRunPermissionDenied: true },
+      lastVisitedAt: undefined,
+    };
+    expect(resolveThreadListRowStatus(blocked)).toBe("action");
+    const mutedBlocked = { ...blocked, tags: ["muted"] };
+    expect(resolveThreadListRowStatus(mutedBlocked)).toBe("ready");
+    expect(resolveThreadStatusPill({ thread: mutedBlocked })).toBeNull();
   });
 });
 
@@ -341,6 +352,15 @@ describe("resolveThreadStatusPill", () => {
     };
     expect(resolveThreadListStatus(blocked)).toBe("waiting");
     expect(resolveThreadStatusPill({ thread: blocked })).toMatchObject({ label: "Waiting" });
+    // Opening the thread clears a failure, but a usage limit still holds, as its sidebar row says.
+    const opened = { ...failed, lastVisitedAt: "2026-03-09T10:06:00.000Z" };
+    expect(resolveThreadStatusPill({ thread: opened })).toBeNull();
+    const limited = {
+      ...opened,
+      runtime: { ...failed.runtime, lastErrorClass: "usage_limit" as const },
+    };
+    expect(resolveThreadListStatus(limited)).toBe("limited");
+    expect(mSource(resolveThreadStatusPill({ thread: limited })?.label)).toBe("Limited");
   });
 });
 

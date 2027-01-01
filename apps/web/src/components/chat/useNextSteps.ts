@@ -28,6 +28,8 @@ export interface NextSteps {
   readonly offer: NonNullable<NextStepOffer> | null;
   /** The first pill or the host's predicted prompt, until Escape dismisses it. */
   readonly suggestion: string | null;
+  /** Names the run `suggestion` belongs to, so a later offer counts as a new one. */
+  readonly offerId: string | null;
   readonly dismissSuggestion: () => void;
 }
 
@@ -70,6 +72,7 @@ export function useNextSteps(
     offer,
     suggestion:
       runId !== undefined && !dismissed.has(dismissKey(environmentId, runId)) ? first : null,
+    offerId: runId ?? null,
     dismissSuggestion: () => {
       if (runId === undefined) return;
       dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, runId));

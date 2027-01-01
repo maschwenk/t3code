@@ -28,7 +28,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
-import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubHostRouting from "./GitHubHostRouting.ts";
 import * as GitHubRest from "./GitHubRest.ts";
@@ -315,7 +315,8 @@ export const makeDiscovery = Effect.gen(function* () {
       const cli = yield* probeSourceControlProvider({
         cwd,
         process: {
-          run: (input) => process.run({ ...input, concurrency: GH_PROCESS_CONCURRENCY }),
+          run: (input) =>
+            process.run({ ...input, concurrency: GitHubCredentials.GH_PROCESS_CONCURRENCY }),
         },
         spec: { ...discovery, parseAuth: (input) => parseGitHubAuth(input, settings) },
       });
@@ -508,7 +509,9 @@ function fromGitHubApiError(
   switch (error._tag) {
     case "GitHubCliMissingError":
       return failure(
-        "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI and run `gh auth login`.",
+        GitHubCredentials.isGitHubDotCom(error.host)
+          ? "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI and run `gh auth login`."
+          : GitHubCredentials.missingCredentialMessage(error.host),
         error,
         "missing-tool",
       );
@@ -518,7 +521,11 @@ function fromGitHubApiError(
       return failure(error.message, error, "unauthenticated");
     case "GitHubApiAuthenticationError":
       return failure(
-        "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.",
+        GitHubCredentials.isGitHubDotCom(error.host) &&
+          error.credential !== "settings" &&
+          error.credential !== "env"
+          ? "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry."
+          : GitHubRequestPolicy.refusedCredentialMessage(error.host, error.credential),
         error,
         "unauthenticated",
       );
@@ -533,7 +540,7 @@ function fromGitHubApiError(
       return failure(
         error.accessHint === undefined
           ? notFound
-          : `${notFound} ${error.accessHint} ${ACCESS_HINT_STAKES}`,
+          : `${notFound} ${error.accessHint} ${GitHubCredentials.ACCESS_HINT_STAKES}`,
         error,
         "not-found",
       );
@@ -675,7 +682,7 @@ function toPullRequestRecord(node: PullRequestNode): NormalizedGitHubPullRequest
   const title = trimmed(node.title);
   const url = trimmed(node.url);
   const baseRefName = trimAsciiWhitespace(node.baseRefName) || null;
-  const headRefName = trimmed(node.headRefName);
+  const headRefName = trimAsciiWhitespace(node.headRefName) || null;
   const updatedAt = DateTime.make(node.updatedAt);
   if (node.number < 1 || !title || !url || !baseRefName || !headRefName) return null;
   if (Option.isNone(updatedAt)) return null;
@@ -743,6 +750,8 @@ export const make = Effect.gen(function* () {
       Effect.map(([remotes, resolved]) => ({
         remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
         resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
+        // `git config` exits 1 when no remote is marked.
+        complete: remotes?.exitCode === 0 && resolved !== null && resolved.exitCode <= 1,
       })),
     );
 
@@ -754,11 +763,22 @@ export const make = Effect.gen(function* () {
         normalizeGitRemoteUrl(remote.url).split("/")[0],
     );
 
+  type Remotes = Effect.Success<ReturnType<typeof readRemotes>>;
+  const remotesByLookup = new WeakMap<object, Remotes>();
+  /** Only the first listing takes them: a later one follows a request, and git may have changed. */
+  const takeLookupRemotes = Effect.map(SourceControlProvider.BranchLookup, (lookup) => {
+    if (lookup === null) return undefined;
+    const remotes = remotesByLookup.get(lookup);
+    remotesByLookup.delete(lookup);
+    return remotes;
+  });
+
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
     function* (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
+      readonly remotes?: Remotes | undefined;
     }) {
       const envRepository = environment.GH_REPO?.trim();
       const hostHint = input.host ?? contextHost(input.context);
@@ -770,7 +790,7 @@ export const make = Effect.gen(function* () {
         const locator = parseGitHubRepositorySelector(envRepository, defaultHost);
         if (locator !== null) return { ...locator, host: canonicalHost(locator.host) };
       }
-      const remoteData = yield* readRemotes(input.cwd);
+      const remoteData = input.remotes ?? (yield* readRemotes(input.cwd));
       const canonicalHost = yield* canonicalHostOf([
         rawDefaultHost,
         ...remoteHostsOf(remoteData.remotes),
@@ -851,6 +871,7 @@ export const make = Effect.gen(function* () {
     readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
     readonly host?: string | undefined;
     readonly repository?: string | undefined;
+    readonly remotes?: Remotes | undefined;
     readonly allowReserve: boolean;
   }) {
     const base = yield* resolveRepository(input);
@@ -860,8 +881,9 @@ export const make = Effect.gen(function* () {
         : parseGitHubRepositorySelector(input.repository, base.host);
     if (locator === null) return yield* failure(`${input.repository} is not a GitHub repository.`);
     const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 100);
-    const ownerMatch = /^([^:/\s]+):(.+)$/u.exec(input.headSelector.trim());
-    const headRefName = ownerMatch?.[2] ?? input.headSelector.trim();
+    const selector = trimAsciiWhitespace(input.headSelector);
+    const ownerMatch = /^([^:/\s]+):([^\r\n]+)$/u.exec(selector);
+    const headRefName = ownerMatch?.[2] ?? selector;
     if (ownerMatch) {
       // GraphQL cannot filter heads by owner, and names like a fork's `main` match thousands.
       const query = new URLSearchParams({
@@ -1340,14 +1362,16 @@ export const make = Effect.gen(function* () {
           const selected = `${owner}/${name}`.toLowerCase();
           return selected === target || (yield* sameRepository(host, selected, target));
         }
-        const remoteData = yield* readRemotes(cwd);
-        const canonicalHost = yield* canonicalHostOf([
-          rawHost,
-          ...remoteHostsOf(remoteData.remotes),
-        ]);
+        const remotes = yield* readRemotes(cwd);
+        const lookup = yield* SourceControlProvider.BranchLookup;
+        if (lookup !== null) {
+          if (remotes.complete) remotesByLookup.set(lookup, remotes);
+          else remotesByLookup.delete(lookup);
+        }
+        const canonicalHost = yield* canonicalHostOf([rawHost, ...remoteHostsOf(remotes.remotes)]);
         const host = rawHost === null ? null : canonicalHost(rawHost);
         const { locator } = resolveGitHubRepository({
-          ...remoteData,
+          ...remotes,
           hostHint: host ?? undefined,
           defaultHost: host ?? "github.com",
           canonicalHost,
@@ -1386,8 +1410,8 @@ export const make = Effect.gen(function* () {
     listChangeRequests: Effect.fn("GitHubSourceControlProvider.listChangeRequests")(
       function (input) {
         // Background branch refreshes also look up open PRs. Only user actions may use the reserve.
-        return SourceControlRateLimit.Interactive.pipe(
-          Effect.flatMap((allowReserve) =>
+        return Effect.all([SourceControlRateLimit.Interactive, takeLookupRemotes]).pipe(
+          Effect.flatMap(([allowReserve, remotes]) =>
             listByHead({
               cwd: input.cwd,
               headSelector: input.headSelector,
@@ -1396,6 +1420,7 @@ export const make = Effect.gen(function* () {
               host: contextHost(input.context),
               context: input.context,
               repository: input.repository,
+              remotes,
               allowReserve,
             }),
           ),

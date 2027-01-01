@@ -34,7 +34,7 @@ import { Label } from "../ui/label";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceSelect } from "./SecretSourceInput";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
 
@@ -44,9 +44,10 @@ export function ReadAloudSettings() {
     (environment) => environment.serverConfig?.environment.capabilities.voiceSynthesis,
   );
   const searchableSetting = useSearchableSetting();
+  const subsection = useSettingsSubsection();
   const gt = useGT();
   return (
-    <SettingsSection id="voice-read-aloud" title={gt`Read aloud on your phone`}>
+    <SettingsSection {...subsection("voice-read-aloud")}>
       {speaking.length === 0 ? (
         <SettingsRow
           {...searchableSetting("read-aloud-voice")}

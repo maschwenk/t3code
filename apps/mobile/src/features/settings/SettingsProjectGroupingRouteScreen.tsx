@@ -17,8 +17,8 @@ import { SettingsSection } from "./components/SettingsSection";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
 import {
   NewThreadSettingsSection,
+  SidebarSettings,
   ThreadListSectionOrderSettings,
-  WorkingSectionSettings,
 } from "./ThreadSettingsSections";
 
 const GROUPING_OPTIONS: ReadonlyArray<{
@@ -79,7 +79,7 @@ export function SettingsProjectGroupingRouteScreen() {
             />
           ))}
         </SettingsSection>
-        <WorkingSectionSettings />
+        <SidebarSettings />
         <ThreadListSectionOrderSettings />
         <NewThreadSettingsSection />
       </ScrollView>

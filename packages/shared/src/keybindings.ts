@@ -205,10 +205,21 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "space", command: "ceo.mic", when: "ceoModeOpen" },
 ];
 
+// Names people write for keys that a browser reports under another name, including the arrow
+// names the shortcut labels show.
+const KEY_TOKEN_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["space", " "],
+  ["esc", "escape"],
+  ["up", "arrowup"],
+  ["down", "arrowdown"],
+  ["left", "arrowleft"],
+  ["right", "arrowright"],
+  ["return", "enter"],
+  ["del", "delete"],
+]);
+
 function normalizeKeyToken(token: string): string {
-  if (token === "space") return " ";
-  if (token === "esc") return "escape";
-  return token;
+  return KEY_TOKEN_ALIASES.get(token) ?? token;
 }
 
 export function parseKeybindingShortcut(value: string): KeybindingShortcut | null {

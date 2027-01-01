@@ -90,8 +90,8 @@ const hostPage = Effect.fn("BrowserExecutorIntegrationTest.hostPage")(function* 
               {
                 page,
                 cdp,
-                includeImage: false,
                 renderScale: 1,
+                zoomFactor: 1,
                 consoleEntries: [],
                 networkEntries: [],
                 actionTimeline: [],

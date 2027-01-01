@@ -15,8 +15,8 @@ try {
   const input = {
     page,
     cdp,
-    includeImage: false,
     renderScale: 1,
+    zoomFactor: 1,
     consoleEntries: [],
     networkEntries: [],
     actionTimeline: [],
