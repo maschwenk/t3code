@@ -5,8 +5,10 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
+import * as Updates from "expo-updates";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -14,7 +16,14 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useDeadlinePassed } from "../../lib/clock";
-import { openStorePage, storePlatform, storeUpdateAtom } from "../app-store/storeUpdate";
+import {
+  isIosFork,
+  openTestFlight,
+  useForkCheck,
+  openStorePage,
+  storePlatform,
+  storeUpdateAtom,
+} from "../app-store/storeUpdate";
 import {
   type AppUpdateCheckState,
   isAppUpdateCheckAvailable,
@@ -38,9 +47,70 @@ export function SettingsAboutRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {isIosFork ? <ForkBuildSection /> : null}
         <AppSettingsSection />
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+function ForkBuildSection() {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const check = useForkCheck();
+  const [release, setRelease] = useState(Application.ApplicationReleaseType.UNKNOWN);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- read the installed provisioning profile, independent of the OTA bundle
+  useEffect(() => {
+    void Application.getIosApplicationReleaseTypeAsync().then(setRelease, () => undefined);
+  }, []);
+  const unknown = gt`Unknown`;
+  // The fork's only Apple distribution is internal TestFlight. The Mac re-signs for development.
+  const source =
+    release === Application.ApplicationReleaseType.DEVELOPMENT
+      ? gt`Mac install`
+      : release === Application.ApplicationReleaseType.APP_STORE
+        ? "TestFlight"
+        : unknown;
+  const commit = process.env.EXPO_PUBLIC_T3CODE_COMMIT_SHA ?? unknown;
+  const bundle = Updates.isEmbeddedLaunch ? gt`Built in` : gt`Over the air`;
+  const checked = check
+    ? new Date(check.checkedAt).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })
+    : null;
+  const rows = [
+    [gt`Installed build`, Application.nativeBuildVersion ?? unknown],
+    [gt`Installed via`, source],
+    [gt`Running commit`, `${commit} · ${bundle}`],
+    [
+      gt`Last update check`,
+      checked === null
+        ? gt`Not checked yet`
+        : check?.failed
+          ? gt`Failed · ${{ checked }}`
+          : checked,
+    ],
+  ] as const;
+  return (
+    <SettingsSection title={gt`Updates`} separated>
+      {rows.map(([label, value]) => (
+        <View
+          key={label}
+          className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1 p-4"
+        >
+          <Text className="text-base text-foreground">{label}</Text>
+          <Text selectable className="text-base tabular-nums text-foreground-muted">
+            {value}
+          </Text>
+        </View>
+      ))}
+      {check?.update ? (
+        <SettingsRow
+          icon="arrow.down.circle"
+          label={gt`Open TestFlight`}
+          value={check.update.build}
+          onPress={openTestFlight}
+        />
+      ) : null}
+    </SettingsSection>
   );
 }
 
@@ -58,12 +128,12 @@ function AppSettingsSection() {
   const updateInFlight = useRef(false);
   const hiddenUpdateTapCount = useRef(0);
 
-  const version = Constants.expoConfig?.version ?? "0.0.0";
+  const version = Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "0.0.0";
   // Match app.config.ts's production fallback to avoid mislabeling builds as development.
   const variant = (Constants.expoConfig?.extra?.appVariant as string | undefined) ?? "production";
   const variantLabel = variant === "production" ? "" : capitalize(variant);
   // EAS assigns build numbers remotely; only the installed binary knows its own.
-  const build = Application.nativeBuildVersion;
+  const build = isIosFork ? null : Application.nativeBuildVersion;
   const versionWithBuild = build ? `${version} (${build})` : version;
   const versionLabel = variantLabel ? `${versionWithBuild} · ${variantLabel}` : versionWithBuild;
   const updateCheckAvailable = isAppUpdateCheckAvailable();
@@ -107,7 +177,7 @@ function AppSettingsSection() {
           ? gt`Update ready`
           : updateState === "restarting"
             ? gt`Restarting…`
-            : updateState === "current" && storeUpdate === null
+            : updateState === "current" && storeUpdate === null && !isIosFork
               ? gt`Up to date`
               : null;
 
@@ -141,11 +211,13 @@ function AppSettingsSection() {
           onPress={openStorePage}
         />
       )}
-      <SettingsRow
-        icon="star"
-        label={gt`Rate T3 Code`}
-        onPress={() => void tryOpenExternalUrl(storeReviewUrl(storePlatform))}
-      />
+      {!isIosFork ? (
+        <SettingsRow
+          icon="star"
+          label={gt`Rate T3 Code`}
+          onPress={() => void tryOpenExternalUrl(storeReviewUrl(storePlatform))}
+        />
+      ) : null}
       <SettingsRow icon="internaldrive" label={gt`Client Storage`} target="SettingsClientStorage" />
       <SettingsRow icon="stethoscope" label={gt`Diagnostics`} target="SettingsDiagnostics" />
       <SettingsRow

@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   ProviderConsumeResetCreditInput,
   ServerProviderResetCredits,
@@ -10,6 +11,7 @@ import {
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   collectLimitNotices as collectLimitNoticesWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
+  type AntigravitySignInGroup,
   type LimitPool,
   type LimitPresentations,
   limitsNotice as limitsNoticeWith,
@@ -90,6 +92,12 @@ export function collectLimitNotices(
   resolve: M = mSource,
 ): readonly string[] {
   return collectLimitNoticesWith(presentations, limitNoticeCopy(resolve));
+}
+
+export function groupedLimitNotices(presentations: LimitPresentations, resolve: M = mSource) {
+  const signIns = new Map<EnvironmentId, AntigravitySignInGroup>();
+  const notices = collectLimitNoticesWith(presentations, limitNoticeCopy(resolve), signIns);
+  return { notices, signIns };
 }
 
 /** @public */

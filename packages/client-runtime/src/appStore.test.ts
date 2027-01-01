@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { appStoreUpdate, createReviewPrompt, type ReviewPromptHistory } from "./appStore.ts";
+import {
+  appStoreUpdate,
+  testFlightUpdate,
+  createReviewPrompt,
+  type ReviewPromptHistory,
+} from "./appStore.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse("2026-12-20T00:00:00Z");
@@ -38,6 +43,26 @@ describe("appStoreUpdate", () => {
   ])("on %s", (_case, response, on, expected) => {
     expect(appStoreUpdate(response, on)).toBe(expected);
   });
+});
+
+it("gives Wi-Fi one hour from TestFlight readiness and drops installed, unsupported or withdrawn builds", () => {
+  const device = { build: "202612181457", osVersion: "18.10", now: NOW };
+  const prefix = "refs/tags/fork-ios-status/";
+  const build = "202612191930";
+  const ready = { ref: `${prefix}${NOW}/${build}/18.2/${NOW + DAY}` };
+  const pending = { ref: `${prefix}${NOW - DAY}/unavailable` };
+  const withdrawn = { ref: `${prefix}${NOW + 1}/unavailable` };
+  expect(testFlightUpdate([ready, pending], device)).toEqual({
+    build,
+    promptAt: NOW + 3_600_000,
+    expiresAt: NOW + DAY,
+  });
+  expect(testFlightUpdate([pending], device)).toBeNull();
+  expect(testFlightUpdate([withdrawn, ready], { ...device, now: NOW + 2 })).toBeNull();
+  expect(testFlightUpdate([ready], { ...device, build })).toBeNull();
+  expect(testFlightUpdate([ready], { ...device, build: "202612201000" })).toBeNull();
+  expect(testFlightUpdate([ready], { ...device, osVersion: "18.1" })).toBeNull();
+  expect(testFlightUpdate([ready], { ...device, now: NOW + DAY })).toBeNull();
 });
 
 describe("createReviewPrompt", () => {
