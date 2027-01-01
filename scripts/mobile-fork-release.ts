@@ -14,6 +14,8 @@ import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
+import { testFlightExport } from "./lib/fork-testflight.ts";
+
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
 const RELEASE_ENV_FILE = NodePath.join(MOBILE_ROOT, "fork-release.env");
@@ -51,9 +53,11 @@ function run(
     readonly cwd?: string;
     readonly env?: NodeJS.ProcessEnv;
     readonly capture?: boolean;
+    // Command failures are sent to the phone. Keep Apple account details out of those messages.
+    readonly privateArgs?: ReadonlyArray<string>;
   } = {},
 ): string {
-  const result = NodeChildProcess.spawnSync(command, args, {
+  const result = NodeChildProcess.spawnSync(command, [...args, ...(options.privateArgs ?? [])], {
     cwd: options.cwd ?? REPO_ROOT,
     env: options.env ?? NodeProcess.env,
     encoding: "utf8",
@@ -162,6 +166,15 @@ function shipToTestFlight(env: NodeJS.ProcessEnv): Build {
 const MISSING_WORKSPACE = Symbol("missing Xcode workspace");
 
 function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
+  const home = NodeOS.homedir();
+  const settings = NodePath.join(home, ".config/t3-fork-phone/testflight.env");
+  const upload = testFlightExport(
+    env,
+    home,
+    NodeFS.existsSync(settings)
+      ? NodeUtil.parseEnv(NodeFS.readFileSync(settings, "utf8"))
+      : undefined,
+  );
   const hash = fingerprint(env);
   const number = buildNumber(new Date());
   const ios = NodePath.join(MOBILE_ROOT, "ios");
@@ -229,32 +242,22 @@ function archiveAndUpload(env: NodeJS.ProcessEnv, scratch: string): Build {
   }
 
   const exportOptions = NodePath.join(scratch, "ExportOptions.plist");
-  NodeFS.writeFileSync(
-    exportOptions,
-    `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>method</key><string>app-store-connect</string>
-  <key>destination</key><string>upload</string>
-  <key>teamID</key><string>${env.T3CODE_IOS_TEAM_ID}</string>
-  <key>signingStyle</key><string>automatic</string>
-  <key>manageAppVersionAndBuildNumber</key><false/>
-  <key>uploadSymbols</key><true/>
-</dict>
-</plist>
-`,
+  NodeFS.writeFileSync(exportOptions, JSON.stringify(upload.options));
+  run("plutil", ["-convert", "xml1", exportOptions]);
+  run(
+    "xcodebuild",
+    [
+      "-exportArchive",
+      "-archivePath",
+      archive,
+      "-exportOptionsPlist",
+      exportOptions,
+      "-exportPath",
+      NodePath.join(scratch, "export"),
+      "-allowProvisioningUpdates",
+    ],
+    { privateArgs: upload.authentication },
   );
-  run("xcodebuild", [
-    "-exportArchive",
-    "-archivePath",
-    archive,
-    "-exportOptionsPlist",
-    exportOptions,
-    "-exportPath",
-    NodePath.join(scratch, "export"),
-    "-allowProvisioningUpdates",
-  ]);
 
   const tag = `${BUILD_TAG_PREFIX}/${hash}/${number}`;
   const commit = run("git", ["rev-parse", "HEAD"], { capture: true }).trim();

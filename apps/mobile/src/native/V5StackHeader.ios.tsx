@@ -170,6 +170,7 @@ export function V5StackHeader(props: {
   const deviceType = useDeviceType();
   const workspaceTabCount = nativeWorkspaceTabCount(useEnabledNavigationTabs());
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const searchRef = useRef<SearchBarCommands>(null);
   const itemProps = { tintColor: options.headerTintColor, canGoBack: props.canGoBack };
   const leading = convertItems(options.unstable_headerLeftItems?.(itemProps) ?? [], "leading");
@@ -264,7 +265,7 @@ export function V5StackHeader(props: {
         leading,
         trailing,
         compose: false,
-        keyboardVisible,
+        keyboardHeight,
       },
       messages,
     );

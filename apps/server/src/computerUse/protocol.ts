@@ -263,6 +263,10 @@ export const FailureDetail = Schema.Struct({
   output: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
 });
 
+/** Stands in for an app that has no name to give, or that the user has not allowed. */
+export const UNNAMED_APP = "another app";
+/** The app holding secure input, such as one with a password field focused. */
+const SecureInputApp = { secureInputApp: Schema.optionalKey(Schema.String) };
 /** Set when the target app came forward on its own and was sent back behind the user's app. */
 const SentBack = { sentBack: Schema.optionalKey(Schema.Literal(true)) };
 export const WorkerResponse = Schema.Union([
@@ -273,6 +277,9 @@ export const WorkerResponse = Schema.Union([
     permissions: Schema.optionalKey(
       Schema.Struct({ accessibility: Schema.Boolean, screenRecording: Schema.Boolean }),
     ),
+    /** macOS dialogs waiting for a person, reported with `permissions`. */
+    systemDialogs: Schema.optionalKey(Schema.Array(Schema.String)),
+    ...SecureInputApp,
     /** How an action was delivered. */
     via: Schema.optionalKey(
       Schema.Literals([
@@ -307,6 +314,7 @@ export const WorkerResponse = Schema.Union([
     detail: Schema.optionalKey(FailureDetail),
     /** Menu titles available where a menu path stopped matching. */
     available: Schema.optionalKey(Schema.Array(Schema.String)),
+    ...SecureInputApp,
   }),
 ]);
 export type WorkerResponse = typeof WorkerResponse.Type;
@@ -337,6 +345,7 @@ export class ComputerUseError extends Schema.TaggedError<ComputerUseError>()("Co
   cause: Schema.optional(Schema.Defect()),
   detail: Schema.optionalKey(FailureDetail),
   available: Schema.optionalKey(Schema.Array(Schema.String)),
+  ...SecureInputApp,
 }) {
   override get message(): string {
     switch (this.code) {
@@ -369,6 +378,8 @@ export class ComputerUseError extends Schema.TaggedError<ComputerUseError>()("Co
       case "capture_requires_foreground":
         return "The app has no visible window to capture. Open or unminimize one, or use includeImage=false.";
       case "input_requires_foreground":
+        if (this.secureInputApp)
+          return `This step needs the user's real pointer (foreground: true), but the app could not come to the front: macOS secure input is on for ${this.secureInputApp}, as while a password field is focused, and until that ends macOS refuses to let T3 bring another app forward. Prefer a click on an element listing press, type, press, menu, perform, or the same pointer step without foreground; those still work in the background. Otherwise ask the user to finish or close it on that machine. computer_open with activate=true would get past it, but use that only when the user says so: it moves the keyboard away from a password they may be typing. Never enter a password yourself.`;
         return "This step needs the user's real pointer (foreground: true), and the target was not reachable: the app has no window there, or it is in the background and pointer takeover is off, or another window still covers the target. Prefer a click on an element listing press, type, press, menu, perform, or the same pointer step without foreground; those run in the background. Otherwise ask the user to bring the app forward or turn on pointer takeover in Settings > Integrations > Computer use, then take a fresh snapshot.";
       case "user_active":
         return "The user is using this machine right now, so the agent did not take over the pointer for this foreground step. Prefer a click on an element listing press, type, press, menu, perform, or the same pointer step without foreground; those run in the background. Otherwise ask the user to leave the mouse and keyboard alone for a few seconds, or to bring the app forward, and retry later.";

@@ -1,7 +1,9 @@
+import * as Atom from "effect/reactivity/Atom";
 import { createContext, use, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { deriveDeviceType, isDuoDevice, type DeviceType } from "../lib/device-type";
 import type { NativeLayoutMetrics } from "../lib/reserved-regions";
+import { appAtomRegistry } from "../state/atom-registry";
 import { NativeLayoutObserver } from "./NativeLayoutObserver";
 
 const IS_PAD = Platform.OS === "ios" && Platform.isPad;
@@ -36,6 +38,12 @@ export function firstNativeLayoutMetrics(timeoutMs: number) {
   });
 }
 
+/** Whether this is an iPhone Duo, for atoms; components use `useDeviceType`. */
+export const duoDeviceAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:duo-device"),
+);
+
 export function currentNativeLayoutMetrics() {
   return latestMetrics;
 }
@@ -45,6 +53,10 @@ export function NativeLayoutMetricsProvider(props: { readonly children: ReactNod
   const [metricsDeadline] = useState(() => Date.now() + NATIVE_METRICS_TIMEOUT_MS);
   const publish = (next: NativeLayoutMetrics) => {
     latestMetrics = next;
+    appAtomRegistry.set(
+      duoDeviceAtom,
+      isDuoDevice(deriveDeviceType({ isPad: IS_PAD, metrics: next })),
+    );
     for (const settle of metricsWaiters) settle(next);
     setMetrics(next);
   };

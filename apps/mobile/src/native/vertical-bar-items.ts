@@ -25,8 +25,14 @@ function verticalBarGroupSizes(items: readonly HeaderItem[]) {
 }
 
 function foldIntoMoreMenu(items: readonly HeaderItem[], resolve: MessageResolver): HeaderItem {
-  const children = items.flatMap<StackHeaderMenuElementIOS>((item) => {
+  // The rail stacks its items upwards, so buttons read top to bottom in reverse.
+  const buttons = items.filter((item) => item.type === "item" && !item.menu).reverse();
+  const menus = items.filter((item) => item.type === "item" && item.menu);
+  const children = [...buttons, ...menus].flatMap<StackHeaderMenuElementIOS>((item) => {
     if (item.type !== "item" || "render" in item) return [];
+    // A menu that is already "more" opens in place, so its tools stay one tap away.
+    if (item.menu && item.icon?.type === "sfSymbol" && item.icon.name === "ellipsis")
+      return [{ ...item.menu, title: undefined, displayInline: true }];
     if (item.menu) return [{ ...item.menu, title: item.title ?? item.menu.title, icon: item.icon }];
     return [
       {
@@ -77,7 +83,8 @@ export function fitColumnVerticalBarItems(
     readonly leading: readonly HeaderItem[];
     readonly trailing: readonly HeaderItem[];
     readonly compose: boolean;
-    readonly keyboardVisible: boolean;
+    /** Zero while the keyboard is closed. */
+    readonly keyboardHeight: number;
   },
   resolve: MessageResolver = mSource,
 ) {
@@ -87,12 +94,12 @@ export function fitColumnVerticalBarItems(
   return fitVerticalBarItems(
     bar.trailing,
     (groupSizes) =>
-      verticalBarGroupsFitAboveTabBar(metrics, tabCount, [
-        ...leadingGroupSizes,
-        ...groupSizes,
-        bar.compose ? 1 : 0,
-        bar.keyboardVisible ? 1 : 0,
-      ]),
+      verticalBarGroupsFitAboveTabBar(
+        metrics,
+        tabCount,
+        [...leadingGroupSizes, ...groupSizes, bar.compose ? 1 : 0, bar.keyboardHeight > 0 ? 1 : 0],
+        bar.keyboardHeight,
+      ),
     resolve,
   );
 }

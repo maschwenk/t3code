@@ -22,6 +22,8 @@ const Status = Tool.make("computer_status", {
     screenCaptureEnabled: Schema.Boolean,
     accessibilityPermission: Schema.optionalKey(Schema.Boolean),
     screenRecordingPermission: Schema.optionalKey(Schema.Boolean),
+    waitingSystemDialogs: Schema.optionalKey(Schema.Array(Schema.String)),
+    secureInputApp: Schema.optionalKey(Schema.String),
   }),
   failure,
   dependencies,
