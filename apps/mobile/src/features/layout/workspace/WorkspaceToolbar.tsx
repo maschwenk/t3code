@@ -1,5 +1,4 @@
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useActiveNewTask } from "../../../state/active-new-task";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigation/native";
 import { use, useCallback, useEffect, useRef } from "react";
@@ -39,16 +38,14 @@ export function WorkspaceToolbar(props: {
   const gt = useGT();
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
-  const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
   const sidebarTabs = useSidebarWorkspaceTabs();
   const floatingTabs = useFloatingWorkspaceTabs();
   const duoSearch = NATIVE_LIQUID_GLASS_SUPPORTED && isDuoDevice(deviceType);
   const bottomSearch = duoSearch && sidebarTabs !== "picker";
   const compose = useWorkspaceCompose();
-  // The folded Duo has no tab dock, so compose sits in the list's bar.
-  const nativeToolbarCompose =
-    deviceType === "duo-folded" && compose !== null && activeNewTask === null;
+  // UIKit reveals the list before the draft route closes. Keep Compose in place so Search stays put.
+  const nativeToolbarCompose = deviceType === "duo-folded" && compose !== null;
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const focused = useIsFocused();
   const { layout, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
