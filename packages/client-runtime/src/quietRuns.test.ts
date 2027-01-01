@@ -167,6 +167,28 @@ describe("foldableQuietRunIds", () => {
     ).toEqual(["older"]);
   });
 
+  it("keeps the answered run in view when the person's message also switched the provider", () => {
+    // The switch records a handoff in the new run, ahead of the message.
+    expect(
+      foldable(
+        ...woken("older", { kind: "monitor" }),
+        ...woken("asked", { kind: "monitor" }),
+        item("answer"),
+        item("answer", { prompt: typed }),
+      ),
+    ).toEqual(["older"]);
+  });
+
+  it("folds the run before one automation started, even when a person steered that later run", () => {
+    expect(
+      foldable(
+        ...woken("quiet", { kind: "monitor" }),
+        item("steered", { prompt: scheduled }),
+        item("steered", { prompt: typed }),
+      ),
+    ).toEqual(["quiet"]);
+  });
+
   it("keeps a run in view when the automation sent it a second message", () => {
     expect(
       foldable(item("quiet", { prompt: scheduled }), item("quiet", { prompt: scheduled })),

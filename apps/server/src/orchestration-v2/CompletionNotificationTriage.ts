@@ -176,6 +176,7 @@ const make = Effect.gen(function* () {
           ...prompt,
           modelSelection: completionTriageModelSelection(
             resolveProjectSettings(settings, thread.projectId).settings,
+            thread.projectId,
           ),
         })
         .pipe(

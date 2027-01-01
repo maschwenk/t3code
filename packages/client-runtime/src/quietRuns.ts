@@ -112,13 +112,22 @@ export function foldableQuietRunIds<Item>(
   if (quietRunIds.size === 0) return quietRunIds;
   const seen = new Set<RunId>();
   const blocked = new Set<RunId>();
-  let previousRunId: RunId | null = null;
+  let currentRunId: RunId | null = null;
+  // The run before the current one, until automation is seen starting the current one.
+  let answerableRunId: RunId | null = null;
   const visit = ({ runId, prompt, notification, foldable }: QuietRunItem) => {
-    // The person's message may answer the run before it, so that run stays in view.
-    if (previousRunId !== null && runId !== previousRunId && prompt && personWrote(prompt)) {
-      blocked.add(previousRunId);
+    if (runId !== null && runId !== currentRunId) {
+      answerableRunId = currentRunId;
+      currentRunId = runId;
     }
-    previousRunId = runId ?? previousRunId;
+    if (prompt && personWrote(prompt)) {
+      // The message may answer the run before it, so that run stays in view. A provider switch
+      // records a handoff in the message's own run first, so the run's first item can't decide.
+      const answered = runId === null ? currentRunId : answerableRunId;
+      if (answered !== null) blocked.add(answered);
+    } else if (runId !== null && (prompt ?? notification) !== undefined) {
+      answerableRunId = null;
+    }
     if (runId === null || !quietRunIds.has(runId) || blocked.has(runId)) return;
     const first = !seen.has(runId);
     seen.add(runId);
