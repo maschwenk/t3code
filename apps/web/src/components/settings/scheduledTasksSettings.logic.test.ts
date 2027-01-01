@@ -164,6 +164,23 @@ it("merges days changed elsewhere into an open form unless its days were edited"
   expect(days({ ...opened, weekdays: new Set([1, 3]) })).toEqual(new Set([1, 3]));
 });
 
+it("merges end conditions changed elsewhere into an open form unless they were edited", () => {
+  const opened = taskToDraft({ ...legacyTask, maxRuns: 5 });
+  const ended = { ...legacyTask, maxRuns: 9, endsAt: "2026-12-01T12:00:00.000Z" };
+  const merge = (draft: typeof opened) => rebaseTaskDraft({ base: opened, draft }, ended).draft;
+  expect(merge({ ...opened, title: "Renamed" })).toMatchObject({
+    maxRuns: taskToDraft(ended).maxRuns,
+    endMode: "at",
+    endAt: taskToDraft(ended).endAt,
+  });
+  expect(merge({ ...opened, maxRuns: "3" })).toMatchObject({ maxRuns: "3", endMode: "at" });
+  expect(merge({ ...opened, endMode: "duration", endAfterHours: "2" })).toMatchObject({
+    maxRuns: taskToDraft(ended).maxRuns,
+    endMode: "duration",
+    endAfterHours: "2",
+  });
+});
+
 describe("one-time scheduled tasks", () => {
   afterEach(() => vi.unstubAllEnvs());
 

@@ -528,6 +528,8 @@ export function rebaseTaskDraft(
           ["sendMode"],
           ["gateScript"],
           ["modelSelection"],
+          ["endMode", "endAfterHours", "endAt", "savedEndsAt"],
+          ["maxRuns"],
         ],
         destination: ["projectId", "threadId", "threadMode"],
         workspace: ["workspaceMode", "baseRef", "startFromOrigin", "existingWorktreePath"],

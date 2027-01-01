@@ -217,6 +217,47 @@ do {
   check((size?["width"] as? CGFloat ?? 0) > 210, "A one-line suggestion must retain its width after expansion")
 }
 
+// A suggestion must look and measure like the same text once typed.
+do {
+  func laidOut(typed: String, placeholder: String, fontSize: CGFloat = 17) -> T3ComposerEditorView {
+    let view = makeEditor(typed)
+    view.setFontSize(fontSize)
+    view.setLineHeight(23)
+    view.setPlaceholder(placeholder)
+    view.setGrowsWithPlaceholder(true)
+    view.frame.size.width = 200
+    view.setNeedsLayout()
+    view.layoutIfNeeded()
+    return view
+  }
+  func height(_ view: T3ComposerEditorView) -> CGFloat {
+    view.onComposerContentSizeChange.payloads.last?["height"] as? CGFloat ?? 0
+  }
+  /// The first row with ink, in points.
+  func inkTop(_ view: T3ComposerEditorView) -> CGFloat? {
+    let scale = 3, width = Int(view.bounds.width) * scale, rows = Int(view.bounds.height) * scale
+    view.subviews.forEach { $0.contentScaleFactor = CGFloat(scale) }
+    var pixels = [UInt8](repeating: 0, count: width * rows * 4)
+    let context = CGContext(data: &pixels, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: width * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    context.translateBy(x: 0, y: CGFloat(rows))
+    context.scaleBy(x: CGFloat(scale), y: CGFloat(-scale))
+    view.layer.render(in: context)
+    let first = (0..<rows).first { row in (0..<width).contains { pixels[(row * width + $0) * 4 + 3] > 60 } }
+    return first.map { CGFloat($0) / CGFloat(scale) }
+  }
+  let long = "Fix the failing tests, then open a draft pull request and wait for its checks"
+  let typed = laidOut(typed: long, placeholder: ""), suggested = laidOut(typed: "", placeholder: long)
+  check(height(typed) > 46 && height(typed) == height(suggested),
+        "A suggestion must keep all its lines: \(height(suggested)), typed \(height(typed))")
+  for fontSize: CGFloat in [16, 17] {
+    let typedTop = inkTop(laidOut(typed: "Hg", placeholder: "", fontSize: fontSize)) ?? -1
+    let suggestedTop = inkTop(laidOut(typed: "", placeholder: "Hg", fontSize: fontSize)) ?? -1
+    check(typedTop > 0 && abs(typedTop - suggestedTop) <= 1,
+          "A suggestion must sit where typed text does: \(suggestedTop), typed \(typedTop)")
+  }
+}
+
 // The placeholder label is hidden from VoiceOver, so the text view must carry it.
 do {
   let view = makeEditor("")

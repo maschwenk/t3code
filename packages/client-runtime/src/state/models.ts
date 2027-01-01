@@ -330,6 +330,7 @@ export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeS
     !hasUnseenPermissionDenial({
       source: thread,
       latestRun: { completedAt: nullableIso(thread.latestRunCompletedAt ?? null) },
+      tags: thread.tags,
       lastVisitedAt: nullableIso(thread.lastVisitedAt ?? null),
     });
   // A provider-native subagent's work has no run; the server reports it as activity alone.

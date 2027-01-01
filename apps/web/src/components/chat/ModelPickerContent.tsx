@@ -395,8 +395,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     onOpenProviderSetup,
   } = props;
   const [searchQuery, setSearchQuery] = useState("");
-  // The picker mounts on open; reset countdowns are read against that moment.
-  const [openedAt] = useState(Date.now);
+  // Reset countdowns are read against the moment the picker opens. It can mount well before that.
+  const preparing = props.preparing === true;
+  const readOpening = () => ({ preparing, at: Date.now() });
+  const [opening, setOpening] = useState(readOpening);
+  if (opening.preparing !== preparing) setOpening(readOpening);
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
   const view = useOwnerWindow();
@@ -624,7 +627,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           continue;
         }
         seenKeys.add(key);
-        const usage = claudeUsageSummary(entry.snapshot, model.slug, openedAt);
+        const usage = claudeUsageSummary(entry.snapshot, model.slug, opening.at);
         out.push({
           slug: model.slug,
           name: model.name,

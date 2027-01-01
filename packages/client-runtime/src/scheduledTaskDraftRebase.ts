@@ -129,6 +129,8 @@ type MobileTaskDraft = {
   readonly baseRef: unknown;
   readonly checkoutPath: unknown;
   readonly startFromOrigin: unknown;
+  /** When the schedule stops. Only one mobile client edits it. */
+  readonly end?: unknown;
   readonly schedule: MobileScheduleDraft;
 };
 
@@ -147,6 +149,7 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
         ["sendMode"],
         ["gateScript"],
         ["modelSelection", "modelSelectionIsExplicit"],
+        ["end"],
       ],
       destination: ["projectId", "threadId", "threadMode"],
       workspace: ["workspace", "baseRef", "checkoutPath", "startFromOrigin"],

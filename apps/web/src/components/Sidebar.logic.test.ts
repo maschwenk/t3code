@@ -159,6 +159,16 @@ describe("resolveThreadListRowStatus", () => {
     const mutedFailure = { ...unseenFailure, tags: ["muted"] };
     expect(resolveThreadListRowStatus(mutedFailure)).toBe("ready");
     expect(resolveThreadStatusPill({ thread: mutedFailure })).toBeNull();
+
+    const blocked = {
+      ...done,
+      source: { pendingRuntimeRequest: null, latestRunPermissionDenied: true },
+      lastVisitedAt: undefined,
+    };
+    expect(resolveThreadListRowStatus(blocked)).toBe("action");
+    const mutedBlocked = { ...blocked, tags: ["muted"] };
+    expect(resolveThreadListRowStatus(mutedBlocked)).toBe("ready");
+    expect(resolveThreadStatusPill({ thread: mutedBlocked })).toBeNull();
   });
 });
 

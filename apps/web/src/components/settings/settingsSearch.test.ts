@@ -209,6 +209,12 @@ describe("searchSettings", () => {
     });
   });
 
+  it("finds the fork's rows by the heading they sit under", () => {
+    const ids = (query: string) => searchSettings(query).map((item) => item.id);
+    expect(ids("Notifications")).toContain("notification-summaries");
+    expect(ids("Auto-settle")).toContain("auto-settle-reply-check");
+  });
+
   it("lists exactly the fork settings when searching for fork", () => {
     const forkIds = SETTINGS_SEARCH_ITEMS.flatMap((item: SettingsSearchItem) =>
       item.fork ? [item.id] : [],

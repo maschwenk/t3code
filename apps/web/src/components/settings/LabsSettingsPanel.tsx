@@ -469,7 +469,7 @@ function NextStepPillsModelRow() {
               settingLabel={gt`Next-step pills model`}
               getModelDisabledReason={modelDisabledReason}
               onInstanceModelChange={(instanceId, model) =>
-                setModel(pickModelSelection(selection, instanceId, model))
+                setModel(pickModelSelection(selection, instanceId, model, instanceEntries))
               }
             />
             <TraitsPicker
@@ -569,7 +569,7 @@ function WatchReviewModelRow() {
               settingLabel={gt`Watch check model`}
               getModelDisabledReason={modelDisabledReason}
               onInstanceModelChange={(instanceId, model) =>
-                setModel(pickModelSelection(selection, instanceId, model))
+                setModel(pickModelSelection(selection, instanceId, model, instanceEntries))
               }
             />
             <TraitsPicker

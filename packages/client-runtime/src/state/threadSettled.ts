@@ -601,10 +601,11 @@ export function hasUnseenRunFailure(
 /** The latest run ended on tool calls the provider blocked, and the user has not opened it since. */
 export function hasUnseenPermissionDenial(thread: {
   readonly latestRun: Pick<ThreadRunSummary, "completedAt"> | null;
+  readonly tags?: EnvironmentThreadShell["tags"] | undefined;
   readonly lastVisitedAt?: string | null | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunPermissionDenied"> | undefined;
 }): boolean {
-  if (thread.source?.latestRunPermissionDenied !== true) return false;
+  if (thread.source?.latestRunPermissionDenied !== true || isThreadMuted(thread.tags)) return false;
   const endedAtMs = Date.parse(thread.latestRun?.completedAt ?? "");
   return !(Date.parse(thread.lastVisitedAt ?? "") >= endedAtMs);
 }

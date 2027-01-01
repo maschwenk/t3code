@@ -879,6 +879,8 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     // A growing placeholder fills the lines the editor has room for and truncates the last;
     // others keep one line. The draft's line height keeps the text still when it's filled in.
     let placeholderY = textView.textContainerInset.top
+    // TextKit raises typed text by whole points.
+    let raise = max(0, (lineHeight - placeholderLabel.font.lineHeight) / 2).rounded(.down)
     let width = placeholderWidth()
     var lines = 1
     if growsWithPlaceholder || !placeholderHint.isEmpty, value.isEmpty, lineHeight > 0 {
@@ -889,7 +891,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     placeholderLabel.numberOfLines = lines
     placeholderLabel.frame = CGRect(
       x: textView.textContainerInset.left + textView.textContainer.lineFragmentPadding,
-      y: placeholderY,
+      y: placeholderY - raise,
       width: width,
       height: lines == 1
         ? lineFrameHeight
@@ -921,6 +923,8 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
 
   private func applyPlaceholder() {
     var attributes = baseAttributes()
+    // The offset shortens the measured height; layoutSubviews moves the label up instead.
+    attributes[.baselineOffset] = nil
     attributes[.foregroundColor] = UIColor(composerHex: theme.placeholder) ?? .placeholderText
     let text = NSMutableAttributedString(string: placeholder, attributes: attributes)
     if !placeholderHint.isEmpty {

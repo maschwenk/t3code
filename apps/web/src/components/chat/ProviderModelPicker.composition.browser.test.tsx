@@ -1,6 +1,6 @@
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { useState } from "react";
+import { createRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -9,6 +9,7 @@ import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { act, render } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { PortalContainerContext } from "../ui/portal-container";
+import { ModelPickerContent } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -161,4 +162,60 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
   expect(wheel(popout.document.body)).toBe(false);
   expect(popout.document.body.style.overflow).toBe("");
+});
+
+it("counts usage resets from when the picker opens, not from when it was prepared", async () => {
+  using now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-01T10:00:00.000Z"));
+  const claude = ProviderInstanceId.make("claude");
+  const instanceEntries = deriveProviderInstanceEntries([
+    {
+      instanceId: claude,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T10:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: "2026-01-01T10:00:00.000Z",
+        windows: [
+          {
+            id: "five_hour",
+            kind: "session",
+            label: "Session",
+            usedPercent: 40,
+            windowDurationMins: 300,
+            resetsAt: "2026-01-01T13:00:00.000Z",
+          },
+        ],
+      },
+    },
+  ]);
+  const modelOptionsByInstance = new Map([[claude, [{ slug: "opus", name: "Opus" }]]]);
+  const searchInputRef = createRef<HTMLInputElement>();
+  const picker = (preparing: boolean) => (
+    <div style={{ height: 400 }}>
+      <ModelPickerContent
+        preparing={preparing}
+        environmentId={null}
+        activeInstanceId={claude}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={instanceEntries}
+        modelOptionsByInstance={modelOptionsByInstance}
+        terminalOpen={false}
+        searchInputRef={searchInputRef}
+        onInstanceModelChange={() => {}}
+      />
+    </div>
+  );
+  await using screen = await render(picker(true));
+  await expect.element(screen.getByText("60% left, resets in 3h 0m")).toBeInTheDocument();
+  now.mockReturnValue(Date.parse("2026-01-01T12:00:00.000Z"));
+  await screen.rerender(picker(false));
+  await expect.element(screen.getByText("60% left, resets in 1h 0m")).toBeInTheDocument();
 });

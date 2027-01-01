@@ -14288,7 +14288,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     });
 
     const unusedSweepPaths = sql.literal(unusedThreadPaths(SweepThread.fields));
-    // Matches the client's hasUnseenPermissionDenial.
+    // Matches the client's hasUnseenPermissionDenial, but a muted thread's denial counts here too.
     const unseenPermissionDenial = (alias: string) => sql`(
       ${permissionDeniedShellRun(alias)}
       AND COALESCE(
