@@ -558,6 +558,8 @@ it.effect("sql: blocked tool calls hold settlement until the user opens the thre
       lastVisitedAt: DateTime.subtract(old, { minutes: 1 }),
     });
     yield* createRun(reopened, "completed", 1, { permissionDenied: true });
+    const muted = yield* createThread("denied-muted", { tags: ["muted"] });
+    yield* createRun(muted, "completed", 1, { permissionDenied: true });
     const answered = yield* createThread("denied-answered");
     yield* createRun(answered, "completed", 1, { permissionDenied: true });
     const answer = yield* createRun(answered, "completed", 2);
@@ -571,10 +573,11 @@ it.effect("sql: blocked tool calls hold settlement until the user opens the thre
         autoSettleAfterDays: 7,
         autoSettleOnMerge: false,
       }) !== null;
-    assert.deepEqual([denied, held, reopened, opened, answered].map(settles), [
+    assert.deepEqual([denied, held, reopened, opened, muted, answered].map(settles), [
       false,
       false,
       false,
+      true,
       true,
       true,
     ]);

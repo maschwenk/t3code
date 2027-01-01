@@ -366,6 +366,7 @@ export function SourceControlWritingSettingsSection() {
                             mixedReviewGuideModel ? null : reviewGuideSelection,
                             instanceId,
                             model,
+                            instanceEntries,
                           ),
                         });
                       }}

@@ -213,6 +213,7 @@ describe("searchSettings", () => {
     const ids = (query: string) => searchSettings(query).map((item) => item.id);
     expect(ids("Notifications")).toContain("notification-summaries");
     expect(ids("Auto-settle")).toContain("auto-settle-reply-check");
+    expect(ids("Read aloud on your phone")).toContain("read-aloud-voice");
   });
 
   it("lists exactly the fork settings when searching for fork", () => {

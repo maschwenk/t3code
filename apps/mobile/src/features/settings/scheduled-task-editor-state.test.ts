@@ -111,7 +111,18 @@ describe("a live update of the task being edited", () => {
       title: "Renamed",
       end: scheduleEndDraftForTask(ended),
     });
-    const end = scheduleEndDraftForTask({ maxRuns: 3 });
-    expect(open({ end })?.end).toEqual(end);
+    const opened = scheduleEndDraftForTask({});
+    expect(open({ end: { ...opened, maxRuns: "3" } })?.end).toEqual({
+      ...scheduleEndDraftForTask(ended),
+      maxRuns: "3",
+    });
+    // The saved end still follows, so a save sends the user's end as a change.
+    expect(open({ end: { ...opened, mode: "duration", afterHours: "2" } })?.end).toEqual({
+      ...opened,
+      mode: "duration",
+      afterHours: "2",
+      savedEndsAt: ended.endsAt,
+      maxRuns: "9",
+    });
   });
 });

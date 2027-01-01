@@ -112,6 +112,14 @@ type MobileScheduleDraft = WebhookDedupeDraft & {
   readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
 };
 
+type MobileEndDraft = {
+  readonly mode: unknown;
+  readonly afterHours: unknown;
+  readonly endAt: unknown;
+  readonly savedEndsAt: unknown;
+  readonly maxRuns: unknown;
+};
+
 type MobileTaskDraft = {
   readonly task: unknown;
   readonly title: unknown;
@@ -130,7 +138,7 @@ type MobileTaskDraft = {
   readonly checkoutPath: unknown;
   readonly startFromOrigin: unknown;
   /** When the schedule stops. Only one mobile client edits it. */
-  readonly end?: unknown;
+  readonly end?: MobileEndDraft;
   readonly schedule: MobileScheduleDraft;
 };
 
@@ -149,7 +157,6 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
         ["sendMode"],
         ["gateScript"],
         ["modelSelection", "modelSelectionIsExplicit"],
-        ["end"],
       ],
       destination: ["projectId", "threadId", "threadMode"],
       workspace: ["workspace", "baseRef", "checkoutPath", "startFromOrigin"],
@@ -174,8 +181,21 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
     { base: session.base.schedule, draft: session.draft.schedule },
     remote.schedule,
   );
+  const end =
+    session.base.end && session.draft.end && remote.end
+      ? rebaseFields<MobileEndDraft>(
+          [["mode", "afterHours", "endAt", "savedEndsAt"], ["maxRuns"]],
+          { base: session.base.end, draft: session.draft.end },
+          remote.end,
+        )
+      : null;
   return {
-    base: { ...base, task: remote.task, schedule: schedule.base },
-    draft: { ...draft, task: remote.task, schedule: schedule.draft },
+    base: { ...base, task: remote.task, schedule: schedule.base, ...(end && { end: end.base }) },
+    draft: {
+      ...draft,
+      task: remote.task,
+      schedule: schedule.draft,
+      ...(end && { end: end.draft }),
+    },
   };
 }

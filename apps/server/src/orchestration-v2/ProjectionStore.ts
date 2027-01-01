@@ -85,6 +85,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
+import { MUTED_THREAD_TAG } from "@t3tools/contracts/threadTags";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
@@ -14288,9 +14289,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     });
 
     const unusedSweepPaths = sql.literal(unusedThreadPaths(SweepThread.fields));
-    // Matches the client's hasUnseenPermissionDenial, but a muted thread's denial counts here too.
+    // Matches the client's hasUnseenPermissionDenial.
     const unseenPermissionDenial = (alias: string) => sql`(
       ${permissionDeniedShellRun(alias)}
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(t.payload_json, '$.tags') tag WHERE tag.value = ${MUTED_THREAD_TAG}
+      )
       AND COALESCE(
         julianday(json_extract(t.payload_json, '$.lastVisitedAt'))
           < julianday(${sql.literal(alias)}.completed_at),

@@ -2279,6 +2279,7 @@ const SETTINGS_SUBSECTIONS = {
       "ceo-voice-daily-cap",
     ],
   },
+  "voice-read-aloud": { title: msg("Read aloud on your phone"), rows: ["read-aloud-voice"] },
   "hidden-settings": { title: hiddenSettingsTitle, rows: ["fold-background-updates"] },
   about: {
     title: msg("App"),
