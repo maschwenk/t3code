@@ -14,6 +14,8 @@ export function useCollapsedSplitColumn(input: {
   readonly hostRef: RefObject<SplitHostCommands | null>;
   readonly usesSplitView: boolean;
   readonly compactColumn: CollapsedSplitColumn["visible"];
+  /** The detail column's mounted screens, including closed ones it is still removing. */
+  readonly detailScreens: readonly { readonly key: string }[];
   readonly primaryKey: string;
   readonly navigation: {
     readonly getState: () => Pick<NavigationState, "key" | "index" | "routes">;
@@ -23,9 +25,19 @@ export function useCollapsedSplitColumn(input: {
   const { hostRef, usesSplitView, compactColumn } = input;
   const collapsed = useRef(!usesSplitView);
   const column = useRef<CollapsedSplitColumn>({ visible: compactColumn, leaving: null });
+  const onScreen = useRef(new Set<string>());
 
   const showCompactColumn = () => {
     if (usesSplitView || column.current.visible === compactColumn) return;
+    // The detail column holds a pop until its running animation ends. If UIKit hides the column
+    // first, that late pop replaces the bar item UIKit is removing, and the list keeps a dead Back.
+    // Don't wait for a screen that never appeared: opened and closed during that animation, it
+    // never gets on the native stack, so it never reports leaving it.
+    if (
+      compactColumn === "primary" &&
+      input.detailScreens.some(({ key }) => onScreen.current.has(key))
+    )
+      return;
     column.current = { ...column.current, visible: compactColumn };
     hostRef.current?.show(compactColumn);
   };
@@ -36,6 +48,8 @@ export function useCollapsedSplitColumn(input: {
 
   return {
     followAppearance: (type: Appearance, key: string) => {
+      if (type === "willAppear") onScreen.current.add(key);
+      if (type === "didDisappear") onScreen.current.delete(key);
       if (!collapsed.current || usesSplitView) return;
       const transition = collapsedSplitTransition(
         column.current,
